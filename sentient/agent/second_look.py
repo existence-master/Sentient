@@ -44,7 +44,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from email.utils import getaddresses
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from sentient import paths
@@ -601,9 +601,18 @@ def deterministic(arguments: dict, ev: Evidence, *, untrusted: str = "", known: 
 # write mode
 _DELETES = frozenset({"remove", "unlink", "rmdir", "removedirs", "rmtree"})
 _CHANGES = frozenset({"truncate", "rename", "replace", "move", "write_text", "write_bytes", "file_write"})
+_MOVES = frozenset({"rename", "replace"})  # ``Path(a).replace(b)`` also overwrites ``b``
 _MODULES = frozenset({"os", "shutil", "io", "codecs", "tools"})
 _PATHS = frozenset({"Path", "PurePath", "PosixPath", "WindowsPath"})
 _WRITE_MODE = re.compile(r"[wax+]")
+
+
+def _value(name: ast.Name, assigned: dict[str, list[ast.AST]]) -> ast.AST | None:
+    """What a plain name was last set to before this use of it: in ``p = "a"; p = "b"; open(p, "w")``, "b". A name
+    only set further down (a function that runs later) gets its last value."""
+    values = assigned.get(name.id, [])
+    before = [v for v in values if (v.lineno, v.col_offset) < (name.lineno, name.col_offset)]
+    return (before or values or [None])[-1]
 
 
 def _walk_names(node: ast.AST | None, assigned: dict[str, list[ast.AST]], depth: int = 0) -> Iterable[ast.AST]:
@@ -613,13 +622,34 @@ def _walk_names(node: ast.AST | None, assigned: dict[str, list[ast.AST]], depth:
     for n in ast.walk(node):
         yield n
         if isinstance(n, ast.Name):
-            for value in assigned.get(n.id, []):
-                yield from _walk_names(value, assigned, depth + 1)
+            yield from _walk_names(_value(n, assigned), assigned, depth + 1)
 
 
 def _strings(node: ast.AST | None, assigned: dict[str, list[ast.AST]]) -> list[str]:
     """The text an expression is built from: "old_results.csv" in ``os.path.join(folder, "old_results.csv")``."""
     return [n.value for n in _walk_names(node, assigned) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+
+def _whole_path(node: ast.AST | None, assigned: dict[str, list[ast.AST]], depth: int = 0) -> str | None:
+    """The whole path when the code builds it from text alone (``Path("/x") / "a.csv"``, ``Path("/x", "a.csv")``,
+    ``os.path.join("/x", "a.csv")``, through plain names too), else None."""
+    if node is None or depth > 4:
+        return None
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        return _whole_path(_value(node, assigned), assigned, depth + 1)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        parts = [node.left, node.right]
+    elif isinstance(node, ast.Call) and not node.keywords and (
+        _call_name(node) in _PATHS
+        or (_call_name(node) == "join" and not isinstance(getattr(node.func, "value", None), ast.Constant))  # not ",".join
+    ):
+        parts = node.args
+    else:
+        return None
+    texts = [_whole_path(part, assigned, depth + 1) for part in parts]
+    return str(PurePath(*texts)) if texts and None not in texts else None
 
 
 def _call_name(node: ast.AST) -> str:
@@ -660,11 +690,15 @@ def code_changes(code: str) -> list[tuple[str, str]]:
                 continue  # reading, or a mode worked out at run time
             file = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "file"), None)
             targets = [func.value] if method else [file]
+        elif method:  # the path itself, and for a rename or replace where it goes
+            targets = [func.value, *(n.args + [k.value for k in n.keywords] if name in _MOVES else [])]
         else:
-            targets = [func.value] if method else [*n.args, *(k.value for k in n.keywords if k.arg != "content")]
+            targets = [*n.args, *(k.value for k in n.keywords if k.arg != "content")]
         verb = "deletes" if name in _DELETES else "changes"
         for target in targets:
-            found += [(verb, s) for s in _strings(target, assigned) if s.strip() and "\n" not in s]
+            whole = _whole_path(target, assigned)
+            texts = [whole] if whole is not None else _strings(target, assigned)  # pieces only when it can't be joined
+            found += [(verb, s) for s in texts if s.strip() and "\n" not in s]
     return found
 
 
@@ -689,7 +723,10 @@ def code_warning(arguments: dict, request: str) -> str:
         path = Path(written).expanduser()
         if not path.name or mentions(request, path.name) or mentions(request, written):
             continue
-        if any(_there(p, verb) for p in ([path] if path.is_absolute() else [root / path, root / path.name])):
+        places = [path] if path.is_absolute() else [root / path]
+        if not path.is_absolute() and path.parts[:1] == ("files",):  # a script that spells out the files folder
+            places.append(root.joinpath(*path.parts[1:]))
+        if any(_there(p, verb) for p in places):
             return f"This code {verb} {path.name}, a file that's already there and that you didn't mention."
     return ""
 

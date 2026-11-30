@@ -2657,8 +2657,10 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     is already there and that the user's words don't name is flagged: `"This code changes old_results.csv, a file
     that's already there and that you didn't mention."` (`second_look.code_warning`). It reads the paths the code
     spells out in `open(..., "w"/"a"/"x"/"+")`, `os.remove`/`unlink`/`rename`/`replace`/`truncate`,
-    `shutil.rmtree`/`move`, `Path(...).unlink()`/`write_text()`... and `tools.file_write(name=...)`; a relative path
-    counts as one in the files folder. A new file passes. In a task run the user's words are its brief
+    `shutil.rmtree`/`move`, `Path(...).unlink()`/`write_text()`... and `tools.file_write(name=...)`, and where a
+    `rename`/`replace` puts the file. A path built from text (`Path("/x") / "a.csv"`, `os.path.join("/x", "a.csv")`)
+    is checked whole, and a plain name by its latest value before the call. A relative path counts as one in the files
+    folder (`files/a.csv` too). A new file passes. In a task run the user's words are its brief
     (`TASK_REQUEST_KEY`), so a file the task or its plan names passes. Code gets none of the checks below but the model's.
   - **Always, no model** (`second_look.deterministic`, skipped for effective risk `exec`): every email address or phone
     number in an argument whose key names a recipient (`to`, `cc`, `bcc`, `recipient_email`, `attendees`, `guests`,
