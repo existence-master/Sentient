@@ -8,21 +8,21 @@ license = { text = "AGPL-3.0-only" }
 authors = [{ name = "Existence" }]
 dependencies = [
     # core daemon
-    "fastapi>=0.162.0",
+    "fastapi>=0.165.0",
     "uvicorn[standard]>=0.54.0",
-    "pydantic>=2.14.1",
-    "pydantic-settings>=2.16.2",
-    "pyyaml>=6.0.3",
-    "httpx>=0.28.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.3",
+    "pyyaml>=6.0.4",
+    "httpx>=0.29.0",
     # llm providers (one SDK, every provider, native tool calling)
-    "litellm>=1.106.6",
+    "litellm>=1.111.0",
     # storage: one sqlite file, vectors + full-text search inside it
     "aiosqlite>=0.22.1",
     "sqlite-vec>=0.1.9",
     # secrets live in the OS keychain, never in config files
     "keyring>=25.7.0",
     # cli
-    "typer>=0.27.3",
+    "typer>=0.29.3",
     "rich>=15.0.0",
     # scheduling helpers (rrule)
     "python-dateutil>=2.9.0.post0",
@@ -30,9 +30,9 @@ dependencies = [
     "tzdata>=2026.6",
     "tzlocal>=5.4.5",
     # last-resort repair of malformed JSON from small local models
-    "json-repair>=0.64.2",
+    "json-repair>=0.64.9",
     # file uploads in the gateway
-    "python-multipart>=0.0.32",
+    "python-multipart>=0.0.34",
     # integrations: external MCP servers, keyless web search, news feeds
     "mcp>=2.3.0",
     "ddgs>=9.16.1",
@@ -41,10 +41,10 @@ dependencies = [
     "pypdf>=6.21.4",
     "python-docx>=1.2.0",
     # browser control, IMAP push, device TLS + discovery, pairing QR codes
-    "playwright>=1.64.1",
+    "playwright>=1.65.2",
     "aioimaplib>=2.0.3",
     "cryptography>=50.0.2",
-    "zeroconf>=0.151.5",
+    "zeroconf>=0.154.0",
     "segno>=1.6.6",
     # local vision models through Ollama: LiteLLM converts images with Pillow
     "pillow>=12.3.0",
@@ -52,7 +52,7 @@ dependencies = [
 
 [project.optional-dependencies]
 voice = [
-    "numpy>=2.5.4",
+    "numpy>=2.5.5",
     "soundfile>=0.14.0",
     "faster-whisper>=1.2.1",
     "pyttsx3>=2.99",
@@ -63,22 +63,22 @@ voice = [
 ]
 # optional: webcam for the reference device node (sentient node --camera 0)
 node = [
-    "opencv-python-headless>=5.0.0.93",
+    "opencv-python-headless>=5.1.0.95",
 ]
 # optional: WhatsApp as a messaging channel (a linked device on your own account, ADR 0020).
 # neonize wraps whatsmeow and ships it as a shared library in its wheel: nothing else to install.
 whatsapp = [
-    "neonize>=0.5.2",
+    "neonize>=0.12.4",
 ]
 # optional: run faster-whisper on an NVIDIA GPU without a system CUDA install
 voice-gpu = [
-    "nvidia-cublas-cu12>=12.9.2.10",
-    "nvidia-cudnn-cu12>=9.27.0.42",
+    "nvidia-cublas-cu12>=12.9.3.13",
+    "nvidia-cudnn-cu12>=9.28.1.4",
 ]
 dev = [
     "pytest>=9.2.0",
-    "pytest-asyncio>=1.4.1",
-    "ruff>=0.17.3",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
     "respx>=0.23.1",
     "pytest-timeout>=2.4.0",
     # runs the tests in parallel (pytest -n auto); CI uses it to keep the Windows job short
