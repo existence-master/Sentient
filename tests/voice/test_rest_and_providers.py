@@ -227,7 +227,7 @@ async def test_openai_tts_request(fake_keys):
 @respx.mock
 async def test_elevenlabs_tts_request(fake_keys):
     pcm = tone(200, sr=22050)
-    route = respx.post("https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM").mock(
+    route = respx.post("https://api.elevenlabs.io/v1/text-to-speech/OZ0L6eISlOejga3XjDFt").mock(
         return_value=httpx.Response(200, content=pcm)
     )
     wav = await ElevenLabsTTS("", 1.5).synthesize("Hi.")

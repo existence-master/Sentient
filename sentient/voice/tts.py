@@ -453,16 +453,16 @@ class KokoroTTS(TTSProvider):
 
 # ----------------------------------------------------------------------------- cloud
 OPENAI_VOICES = ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"]
-ELEVENLABS_DEFAULT_VOICE = "21m00Tcm4TlvDq8ikWAM"  # Rachel
+ELEVENLABS_DEFAULT_VOICE = "OZ0L6eISlOejga3XjDFt"  # Talia (official Infinity replacement for Sarah/Rachel)
 ELEVENLABS_PREMADE = {
-    "21m00Tcm4TlvDq8ikWAM": "Rachel",
-    "EXAVITQu4vr4xnSDxMaL": "Sarah",
-    "ErXwobaYiN019PkySvjV": "Antoni",
-    "TxGEqnHWrfWFTfGW9XjX": "Josh",
-    "pNInz6obpgDQGcFmaJgB": "Adam",
-    "XB0fDUnXU5powFXDhCwa": "Charlotte",
-    "onwK4e9ZLuTAKqWW03F9": "Daniel",
-    "pFZP5JQG7iQjIQuC4Bku": "Lily",
+    "OZ0L6eISlOejga3XjDFt": "Talia",
+    "8dEUmyPMdDdK91vboYih": "Sawyer",
+    "ktkP7Nsj67dw2zcplQYt": "Lawrence",
+    "l7kNoIfnJKPg7779LI2t": "Eddie",
+    "fnYMz3F5gMEDGMWcH1ex": "Finley",
+    "22N9cF8z0o7y23njdyaY": "Florence",
+    "6WwXjDDEMyNmFG95zycZ": "Eldrin",
+    "QtY3JBOUKEB5xzrRfOKc": "Maisie",
 }
 
 
