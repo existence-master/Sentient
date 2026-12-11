@@ -58,7 +58,11 @@ async def bootstrap(request: Request):
         "memory_enabled": s.memory is not None,
         "unread_notifications": await s.notifications.unread_count(),
         "ui": cfg.ui.model_dump(),
-        "features": {"voice": True, "proactivity": cfg.proactivity.enabled},
+        "features": {
+            "voice": True, "proactivity": cfg.proactivity.enabled,
+            "task_wake": s.tasks.wake.platform is not None,
+            "task_wake_needs_setup": s.tasks.wake.platform == "macos",
+        },
         "stop": dict(s.stop_state),
     }
 

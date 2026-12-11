@@ -94,6 +94,7 @@ from sentient.tasks.schedule import (
 )
 from sentient.tasks.scripts import ScriptInvalid, normalize_script, tools_named, validate_code
 from sentient.tasks.triggers import event_matches_filter
+from sentient.tasks.wake import TaskWake
 from sentient.tools.base import Risk
 
 log = logging.getLogger(__name__)
@@ -231,6 +232,7 @@ class TaskService(Service):
         self._catch_up_reason: str | None = "start"  # what the next catch-up notice says it caught up after
         self.away = AwayWatch(self)  # pause routines while the user is away (#163)
         self.inbox = email_inbox.EmailInbox(self)  # tasks by email (#159)
+        self.wake = TaskWake(self)
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -254,11 +256,15 @@ class TaskService(Service):
             if not self.app.stopped:  # stopped: interrupted work is picked up on resume (app.resume)
                 await self.recover_interrupted()
             self.run_every(cfg.tick_seconds, self._tick_job, name="scheduler", initial_delay=min(5, cfg.tick_seconds))
+            if self.wake.platform:
+                self._loops.append(asyncio.create_task(self.wake.run(min(cfg.tick_seconds, 15)), name="tasks:wake"))
             # the first check waits so a user opening the app after a long break counts as back first
             self.run_every(away.CHECK_EVERY_S, self.away.check_job, name="away", initial_delay=away.CHECK_EVERY_S)
 
     async def stop(self) -> None:
         await super().stop()
+        if self.app.enable_background and self.wake.platform:
+            await self.wake.sync(cancel=True)
         if self._bus_subscription is not None:
             await self._bus_subscription.__aexit__(None, None, None)
             self._bus_subscription = None
@@ -284,6 +290,8 @@ class TaskService(Service):
 
         Cancelled runs can be retried from where they stopped; tasks left planning are planned again on resume."""
         self._catch_up_reason = "resume"
+        if self.app.enable_background and self.wake.platform:
+            await self.wake.sync(cancel=True)
         runs = [t for t in self._runs.values() if not t.done()]
         cancelled = 0
         for run in await self.repo.processing_runs():
@@ -342,6 +350,7 @@ class TaskService(Service):
     async def publish(self, task_id: str) -> dict | None:
         data = await self.repo.serialize(task_id)
         if data is not None:
+            self.wake.changed.set()
             self.app.bus.publish("task.updated", data)
         return data
 
@@ -651,7 +660,9 @@ class TaskService(Service):
         rows.sort(key=lambda t: t.get("priority", 1))  # stable: newest first within a priority (v2)
         return await self.repo.serialize_many(rows[:limit])
 
-    async def update(self, task_id: str, fields: dict, *, reapprove_script: bool = False) -> dict:
+    async def update(
+        self, task_id: str, fields: dict, *, reapprove_script: bool = False, allow_wake: bool = False,
+    ) -> dict:
         """PATCH semantics. With ``reapprove_script`` (chat tools) a changed check script goes back to
         ``approval_pending`` when plans need approval, because script code runs without a model."""
         task = await self._require(task_id)
@@ -710,7 +721,7 @@ class TaskService(Service):
         schedule = task.get("schedule")
         if "schedule" in data:
             schedule = (
-                normalize_schedule(data["schedule"], self.tz_name(), override_timezone=False)
+                normalize_schedule(data["schedule"], self.tz_name(), override_timezone=False, allow_wake=allow_wake)
                 if data["schedule"] else None
             )
             changes["schedule"] = schedule
@@ -781,6 +792,7 @@ class TaskService(Service):
                 self._cancel_requested.add(run["id"])
                 t.cancel()
         await self.repo.delete_task(task_id)
+        self.wake.changed.set()
         await self._delete_notifications(task_id)
         if self.app.approvals.grants is not None:  # "Allow for this task" ends with the task (#139)
             await self.app.approvals.grants.revoke_task(task_id)
@@ -864,6 +876,8 @@ class TaskService(Service):
                 "assignee", "model", "browser_profile", "memory_scope", "deliver_to", "original_context",
                 "chat_history", "setup")
         fields = {k: task.get(k) for k in keep}
+        if fields["schedule"]:
+            fields["schedule"] = {k: v for k, v in fields["schedule"].items() if k != "wake_computer"}
         fields.update(status="planning", enabled=True, plan=[], clarifying_questions=[], error=None,
                       created_at=now, updated_at=now)
         if task.get("task_type") == "script" and task.get("script"):
@@ -1172,14 +1186,18 @@ class TaskService(Service):
     async def _answer_stuck(self, task_id: str, run: dict, pending: dict, text: str) -> dict:
         """A stuck run: "Cancel" cancels it; "Try again", "Skip this step" or the user's own words carry it on."""
         run_id = run["id"]
-        if stuck.choice(text) == "cancel":
+        choice = stuck.choice(text)
+        if choice == "cancel":
             await self._resolve_question_notifications(run_id, "answered", answer=text)
             return await self.cancel_run(task_id, run_id, note="Cancelled after getting stuck.")
         reason = str(pending.get("reason") or "something went wrong")
         messages = [*(run.get("messages") or []), {"role": "user", "content": stuck.note(reason, text)}]
         if not await self.repo.resume_run(run_id, messages):
             raise TaskConflict("This run is not waiting for an answer.")  # answered or cancelled meanwhile
-        await self.progress(task_id, run_id, {"type": "info", "content": f"You answered: {text}"})
+        await self.progress(task_id, run_id, {
+            "type": "info", "content": f"You answered: {text}",
+            "not_verified": f"A step was skipped at your request: {reason}" if choice == "skip" else None,
+        })
         await self._running_again(task_id, run)
         await self._resolve_question_notifications(run_id, "answered", answer=text)
         self._dispatch(task_id, run_id, resume=True, answered=True)

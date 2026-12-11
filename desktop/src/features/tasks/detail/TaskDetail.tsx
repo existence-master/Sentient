@@ -754,6 +754,7 @@ function ScheduleCard({ task, tz, onSave, saving }: { task: Task; tz: string; on
             )}
             {task.last_execution_at && <span>Last ran {relativeTime(task.last_execution_at, now.getTime())}</span>}
             {!task.enabled && <span className="text-warning">Paused</span>}
+            {task.schedule?.type !== 'triggered' && task.schedule?.wake_computer && <span>Wake computer requested</span>}
           </div>
         </div>
       )}

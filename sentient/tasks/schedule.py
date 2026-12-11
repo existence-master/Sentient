@@ -308,7 +308,7 @@ def calculate_next_run(schedule: dict | None, after: datetime | None = None) -> 
 
 
 # ---------------------------------------------------------------------------- normalization
-def normalize_schedule(schedule: Any, tz_name: str, *, override_timezone: bool = True) -> dict:
+def normalize_schedule(schedule: Any, tz_name: str, *, override_timezone: bool = True, allow_wake: bool = False) -> dict:
     """Coerce a model- or user-provided schedule into one of the three documented shapes."""
     if isinstance(schedule, str):
         try:
@@ -318,6 +318,7 @@ def normalize_schedule(schedule: Any, tz_name: str, *, override_timezone: bool =
     if not isinstance(schedule, dict):
         return {"type": "once", "run_at": None, "timezone": tz_name}
     out = dict(schedule)
+    wake_computer = out.pop("wake_computer", None)
     kind = str(out.get("type") or "").lower()
     if kind not in {"once", "recurring", "triggered"}:
         if out.get("frequency"):
@@ -327,6 +328,8 @@ def normalize_schedule(schedule: Any, tz_name: str, *, override_timezone: bool =
         else:
             kind = "once"
     out["type"] = kind
+    if kind == "recurring" and allow_wake and wake_computer is True:
+        out["wake_computer"] = True
     catch_up = str(out.pop("catch_up", None) or "").strip().lower()
     if kind != "triggered" and catch_up in {"run", "skip"}:  # missed while asleep (tasks/catchup.py); default auto
         out["catch_up"] = catch_up
@@ -366,4 +369,6 @@ def normalize_schedule(schedule: Any, tz_name: str, *, override_timezone: bool =
             out["filter"] = {}
     if override_timezone or not out.get("timezone"):
         out["timezone"] = tz_name
+    if kind == "once" and allow_wake and wake_computer is True and parse_run_at(out):
+        out["wake_computer"] = True
     return out

@@ -1629,6 +1629,7 @@ export interface OnceSchedule {
   run_at: string | null
   timezone?: string
   catch_up?: CatchUpPolicy
+  wake_computer?: boolean
 }
 export interface RecurringSchedule {
   type: 'recurring'
@@ -1641,6 +1642,7 @@ export interface RecurringSchedule {
   window?: ScheduleWindow
   timezone?: string
   catch_up?: CatchUpPolicy
+  wake_computer?: boolean
 }
 export type ScheduleWindow = 'morning' | 'afternoon' | 'evening' | 'night'
 
@@ -1703,6 +1705,7 @@ export interface LinkRef {
 
 export interface TaskRunResult {
   summary: string
+  not_verified?: string[]
   links_created: LinkRef[]
   links_found: LinkRef[]
   files_created: Array<{ filename: string; description: string }>

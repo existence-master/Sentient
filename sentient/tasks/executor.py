@@ -727,13 +727,22 @@ def _file_list(value: Any) -> list[dict]:
     return out
 
 
-def normalize_result(data: Any, fallback_summary: str) -> dict:
+MAX_NOT_VERIFIED = 6
+
+
+def normalize_result(data: Any, fallback_summary: str, *, recorded_gaps: list[str] | None = None) -> dict:
     data = data if isinstance(data, dict) else {}
     summary = data.get("summary")
     if not isinstance(summary, str) or not summary.strip():
         summary = fallback_summary
+    suggested = data.get("not_verified")
+    gaps: dict[str, str] = {}
+    for item in [*(recorded_gaps or []), *(suggested if isinstance(suggested, list) else [])]:
+        if isinstance(item, str) and (clean := " ".join(item.split())[:400]):
+            gaps.setdefault(clean.casefold(), clean)
     return {
         "summary": summary,
+        "not_verified": list(gaps.values())[:MAX_NOT_VERIFIED],
         "links_created": _link_list(data.get("links_created")),
         "links_found": _link_list(data.get("links_found")),
         "files_created": _file_list(data.get("files_created")),
@@ -771,12 +780,16 @@ async def generate_result(
     updates = await svc.repo.events(run_id)
     execution_log: list[dict] = []
     final_answer = ""
+    checks = run.get("checks") or []
+    recorded_gaps = [str(check["message"]) for check in outcomes.failures(checks) if check.get("message")]
     for u in updates:
         msg = dict(u.get("message") or {})
         if msg.get("type") == "thought":
             continue
         if msg.get("type") == "final_answer":
             final_answer = str(msg.get("content") or "")
+        if msg.get("not_verified"):
+            recorded_gaps.append(str(msg["not_verified"]))
         for key in ("content", "result"):
             if key in msg:
                 msg[key] = truncate(msg[key], 1500)
@@ -787,8 +800,10 @@ async def generate_result(
         "execution_log": execution_log[-80:],
         "aggregated_results": truncate(aggregated, 12000) if aggregated is not None else None,
     }
-    if checked := outcomes.summary(run.get("checks") or []):  # what code found really happened beats the log (#165)
+    if checked := outcomes.summary(checks):  # what code found really happened beats the log (#165)
         context["checked_outcome"] = checked
+    if recorded_gaps:
+        context["recorded_gaps"] = recorded_gaps[:MAX_NOT_VERIFIED]
     data: Any = None
     try:
         data = await complete_json_object(app.llm,
@@ -806,7 +821,7 @@ async def generate_result(
         fallback = f"{len(aggregated)} agents finished" + (f", {failed} with errors." if failed else ".")
     else:
         fallback = final_answer or "The task finished."
-    result = normalize_result(data, fallback)
+    result = normalize_result(data, fallback, recorded_gaps=recorded_gaps)
 
     # ground truth from the transcript beats what a small model remembers
     plugin_ids = {p.id for p in app.registry.plugins()}

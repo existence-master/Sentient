@@ -68,6 +68,26 @@ suggest actions in **Notifications**; approve one and it becomes a task.
 
 ## Troubleshooting
 
+### Optional: Wake the computer for a task
+
+In a task's schedule, turn on **Wake the computer for this task** for a specific time or a recurring routine.
+Keep Sentient open. The app asks the system to wake one minute before the earliest opted-in task is due. The **If
+the run is missed** setting applies if the computer stays asleep or Sentient is unavailable.
+
+- **Windows:** Scheduled Tasks must allow wake timers under the active power plan.
+- **macOS:** Scheduling wake events needs administrator authorization. On systems with sudo 1.9.10 or later,
+  an administrator can use `sudo visudo -f /etc/sudoers.d/sentient-wake` to authorize only Sentient-named
+  one-time wake events. Replace `YOUR_SHORT_USERNAME` with the account that runs Sentient:
+
+  ```sudoers
+  YOUR_SHORT_USERNAME ALL=(root) NOPASSWD: /usr/bin/pmset ^schedule (cancel )?wake [0-9]{2}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} com[.]sentient[.]taskwake[.][0-9a-f]{16}$
+  ```
+
+  To remove access, turn off wake requests or quit Sentient before removing the rule so Sentient can clear its alarm.
+  Use `pmset -g sched` to check the registered alarms.
+
+### Common issues
+
 | What you see | What to do |
 |---|---|
 | "Ollama isn't running" | Start Ollama, then click **Check again**. Or use a cloud key instead. |
