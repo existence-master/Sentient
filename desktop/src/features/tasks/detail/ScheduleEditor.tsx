@@ -2,7 +2,8 @@
 import { IconBolt, IconBraces, IconCalendarRepeat, IconCalendarTime, IconListDetails, IconPlus, IconTrash, IconWebhook } from '@tabler/icons-react'
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { Alert, Button, Combobox, IconButton, Input, SegmentedControl, Select, Textarea } from '@/components/ui'
+import { Alert, Button, Combobox, IconButton, Input, SegmentedControl, Select, Switch, Textarea } from '@/components/ui'
+import { useBootstrap } from '@/hooks/core'
 import { useIntegrations } from '@/hooks/integrations'
 import { useHooks } from '@/hooks/automations'
 import type { OnceSchedule, RecurringSchedule, ScheduleWindow, TaskSchedule, TriggeredSchedule, Weekday } from '@/lib/types'
@@ -41,8 +42,10 @@ const TRIGGER_EVENTS: Record<string, Array<{ value: string; label: string }>> = 
 type Kind = 'once' | 'recurring' | 'triggered'
 
 export function ScheduleEditor({ value, onChange, defaultTimezone }: { value: TaskSchedule | null; onChange: (s: TaskSchedule) => void; defaultTimezone: string }) {
+  const { data: boot } = useBootstrap()
   const schedule: TaskSchedule = value ?? { type: 'once', run_at: null, timezone: defaultTimezone }
   const tz = ('timezone' in schedule && schedule.timezone) || defaultTimezone
+  const timedSchedule = (schedule.type === 'once' && schedule.run_at) || schedule.type === 'recurring'
 
   const switchKind = (kind: Kind) => {
     if (kind === schedule.type) return
@@ -94,8 +97,22 @@ export function ScheduleEditor({ value, onChange, defaultTimezone }: { value: Ta
 
       {schedule.type === 'recurring' && <RecurringFields schedule={schedule} tz={tz} onChange={onChange} />}
       {schedule.type === 'triggered' && <TriggeredFields schedule={schedule} onChange={onChange} />}
-      {((schedule.type === 'once' && schedule.run_at) || (schedule.type === 'recurring' && !isIntervalSchedule(schedule))) && (
-        <MissedPicker schedule={schedule as OnceSchedule | RecurringSchedule} onChange={onChange} />
+      {timedSchedule && (
+        <>
+          {!isIntervalSchedule(schedule) && <MissedPicker schedule={schedule} onChange={onChange} />}
+          {boot?.features.task_wake && (
+            <div className="space-y-1">
+              <label className="flex items-center gap-2 text-sm">
+                <Switch checked={schedule.wake_computer === true} onCheckedChange={(wake) => onChange({ ...schedule, wake_computer: wake })} />
+                Wake the computer for this task
+              </label>
+              <p className="text-xs text-fg-subtle">
+                Wake from sleep one minute before the run while Sentient is open.
+                {boot.features.task_wake_needs_setup && ' macOS needs administrator setup first.'}
+              </p>
+            </div>
+          )}
+        </>
       )}
 
       <div className="rounded-lg border border-border bg-sunken/50 px-3 py-2 text-sm text-fg-muted">

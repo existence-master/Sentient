@@ -125,7 +125,7 @@ Everything the renderer needs on launch.
   "memory_enabled": true,
   "unread_notifications": 3,
   "ui": {"theme": "dark", "accent": "sentient", "launch_at_login": false, "minimize_to_tray": true},
-  "features": {"voice": true, "proactivity": true},
+  "features": {"voice": true, "proactivity": true, "task_wake": true, "task_wake_needs_setup": false},
   "stop": {"stopped": false, "stopped_at": null, "source": null}
 }
 ```
@@ -901,9 +901,9 @@ Routes:
   "task_id": "hex", "name": "Weekly inbox digest", "description": "...",
   "status": "planning|clarification_pending|approval_pending|pending|active|processing|waiting_for_user|completed|completed_with_errors|error|declined|cancelled|archived",
   "priority": 0, "assignee": "ai", "task_type": "single|swarm|script",
-  "schedule": {"type": "once", "run_at": "2026-09-16T09:00|null", "timezone": "Asia/Kolkata", "catch_up?": "run|skip"}
-            | {"type": "recurring", "frequency": "daily|weekly", "days": ["Monday"], "time": "09:00", "window?": "morning|afternoon|evening|night", "timezone": "...", "catch_up?": "run|skip"}
-            | {"type": "recurring", "frequency": "interval", "interval_minutes": 60, "timezone": "..."}
+  "schedule": {"type": "once", "run_at": "2026-09-16T09:00|null", "timezone": "Asia/Kolkata", "catch_up?": "run|skip", "wake_computer?": true}
+            | {"type": "recurring", "frequency": "daily|weekly", "days": ["Monday"], "time": "09:00", "window?": "morning|afternoon|evening|night", "timezone": "...", "catch_up?": "run|skip", "wake_computer?": true}
+            | {"type": "recurring", "frequency": "interval", "interval_minutes": 60, "timezone": "...", "wake_computer?": true}
             | {"type": "triggered", "source": "gmail|gcalendar|webhook|...", "event": "new_email|new_event|<hook id>|...", "filter": {}, "timezone": "..."},
   "script": {"code": "...", "condition": "alert|changed|noteworthy|every_run", "then": "notify|run", "last_result": null, "last_run_at": "...|null", "last_error": "...|null",
              "checks": [{"at": "...", "outcome": "baseline|nothing_new|changed|minor|alert|quiet|reported|failed|skipped", "note?": "...", "count?": 3, "last_at?": "..."}]} | null,
@@ -947,7 +947,7 @@ task-creation prompt sets it for requests like "every morning"; a window the req
 ```json
 {"run_id": "hex", "status": "processing|waiting_for_user|completed|completed_with_errors|error|cancelled|skipped", "created_at": "...", "execution_start_time": "...", "finished_at": "...",
  "plan": [...], "trigger_event_data": {}|null, "progress_updates": [ProgressUpdate],
- "result": {"summary": "markdown", "links_created": [{"url": "", "description": ""}], "links_found": [...], "files_created": [{"filename": "", "description": ""}], "tools_used": ["gmail"]},
+ "result": {"summary": "markdown", "not_verified": ["An inaccessible source, a skipped step, or an unconfirmed assumption."], "links_created": [{"url": "", "description": ""}], "links_found": [...], "files_created": [{"filename": "", "description": ""}], "tools_used": ["gmail"]},
  "error": null, "retry_of": "run id this run retries|null",
  "pending_question": {"question": "Which flight should I book?", "options": ["IndiGo 07:10", "Air India 09:40"], "asked_at": "...",
                       "kind": "question|limit|stuck", "reason": "...|null"} | null,
@@ -1345,6 +1345,20 @@ chat work as for any question. Checked deterministically; no model decides.
 - Tools can say a step needs the user by returning `{"error": "...", "needs_user": "<plain reason>"}`.
 - The executor is told to call `ask_user` when only the user can get past a step (a login, a CAPTCHA, a code).
 - Swarm workers and fixed-call runs are not watched; they have their own time limit.
+
+The optional `result.not_verified` field contains up to six plain-text items. Earlier runs and result paths that do
+not produce this list may omit it. The desktop shows a separate section when the list contains items.
+
+### Wake the computer
+
+- Set `schedule.wake_computer: true` in a desktop task update for an explicit one-off time or a recurring
+  schedule. Existing tasks default to off. The assistant's planner and chat tools cannot opt in.
+- `features.task_wake` describes Windows/macOS support. `features.task_wake_needs_setup` identifies macOS
+  administrator setup. A platform capability does not imply that permissions or hardware wake timers are available.
+- While Sentient is open, it keeps one operating-system alarm per profile for the next eligible task, one minute
+  before that task is due. Schedule changes, pauses, completion and deletion cause a new check. Stop everything and
+  normal shutdown clear the alarm. The normal scheduler still controls task execution and missed runs.
+- System registration failures produce a local task notification. Setup is described in [Getting started](GETTING_STARTED.md#optional-wake-the-computer-for-a-task).
 
 ### Missed runs (catch-up)
 Scheduled runs (`active` recurring and `pending` one-off tasks) whose time passed while the computer was off or asleep,

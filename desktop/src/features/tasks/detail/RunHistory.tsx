@@ -480,6 +480,14 @@ export function RunResult({
           <Markdown className="text-sm">{result.summary}</Markdown>
         </div>
       )}
+      {!!result.not_verified?.length && (
+        <section className="rounded-xl border border-border bg-surface px-4 py-3">
+          <h4 className="mb-1.5 text-2xs font-semibold uppercase tracking-wider text-fg-subtle">Not verified</h4>
+          <ul className="list-disc space-y-1 pl-4 text-sm">
+            {result.not_verified.map((item) => <li key={item}>{item}</li>)}
+          </ul>
+        </section>
+      )}
       {(links.length > 0 || (result.files_created?.length ?? 0) > 0) && (
         <div className="grid gap-3 @5xl:grid-cols-2">
           {(result.files_created?.length ?? 0) > 0 && (
