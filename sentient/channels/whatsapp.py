@@ -409,11 +409,12 @@ class WhatsAppChannel(Channel):
         return self.bridge
 
     async def send_markdown(
-        self, chat_id: str, md: str, buttons: list[list[Button]] | None = None, reply_to: str | None = None
+        self, chat_id: str, md: str, buttons: list[list[Button]] | None = None, reply_to: str | None = None,
+        thread: bool = False,
     ) -> list[str]:
         if buttons:
             md = md.replace("Tap an option, or reply", "Reply with an option's number, or reply")
-        return await super().send_markdown(chat_id, md, buttons, reply_to)
+        return await super().send_markdown(chat_id, md, buttons, reply_to, thread)
 
     def _signed(self, chat_id: str, text: str) -> str:
         """In the self chat every message shows as the user's own, so Sentient's start with its name."""

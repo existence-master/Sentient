@@ -214,6 +214,7 @@ class NodeService(Service):
         self._schema_ready = False
         self._sends: set[asyncio.Task] = set()  # sensor and running-task updates on their way to devices
         self._task_activity: dict[str, str] = {}  # task id -> its latest progress, in words (#182)
+        self._activity_run: dict[str, str] = {}  # task id -> the run that line came from
 
     @property
     def cfg(self) -> NodesConfig:
@@ -336,10 +337,14 @@ class NodeService(Service):
             activity = self._activity((data.get("update") or {}).get("message") or {})
             if activity:
                 self._task_activity[task_id] = activity
+                self._activity_run[task_id] = str(data.get("run_id") or "")
+        elif event.get("type") == "task.run_finished" and str(data.get("run_id") or "") != self._activity_run.get(task_id, ""):
+            return  # another run of this task is still working: its line stays
         elif event.get("type") in ("task.run_finished", "task.deleted") or (
             event.get("type") == "task.updated" and data.get("status") not in BUSY_STATUSES
         ):
             self._task_activity.pop(task_id, None)
+            self._activity_run.pop(task_id, None)
 
     async def apply_config(self) -> None:
         cfg = self.cfg
@@ -674,8 +679,10 @@ class NodeService(Service):
         self._sync_sensors(conn)
         if conn.node_id == DESKTOP_ID:  # the tray shows live microphones and cameras (#170)
             await self._safe_send(conn, {"type": "sensors", **self.app.sensors.state()})
-        if "tasks" in conn.subscribe and (tasks := await self._tasks_message()):  # phone page and tray (#182)
-            await self._safe_send(conn, tasks)
+        if "tasks" in conn.subscribe:  # phone page and tray (#182); not awaited, so a stuck device still gets read
+            task = asyncio.get_running_loop().create_task(self._send_first_tasks(conn), name="nodes:tasks")
+            self._sends.add(task)
+            task.add_done_callback(self._sends.discard)
         self.app.bus.publish("node.updated", self._node_dict(row))
         log.info("device connected: %s (%s, %s)", conn.name, conn.kind, "lan" if lan else "local")
 
@@ -736,6 +743,18 @@ class NodeService(Service):
                 await asyncio.wait_for(conn.send(message), timeout or STOP_STATE_SEND_S)
 
         await asyncio.gather(*(one(c) for c in list(self._conns.values())))
+
+    async def _send_first_tasks(self, conn: NodeConnection) -> None:
+        """The running tasks for a device that just connected. Tries again when they can't be read yet."""
+        for wait in (0, TASKS_RETRY_S, 3 * TASKS_RETRY_S):
+            await asyncio.sleep(wait)
+            message = await self._tasks_message()
+            if conn.latest_tasks is not None:  # the watcher sent a newer list meanwhile
+                return
+            if message is not None:
+                conn.latest_tasks = message
+                await self._send_tasks(conn, message)
+                return
 
     async def _send_tasks(self, conn: NodeConnection, message: dict) -> None:
         """Send a running-tasks list within a deadline. One that timed out goes once more a little later while it

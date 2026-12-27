@@ -136,3 +136,41 @@ def test_a_timed_out_list_is_sent_once_more_only_while_it_is_the_newest(nodes_cl
 
     assert client.portal.call(run, False) == [{"type": "tasks", "running": []}]
     assert client.portal.call(run, True) == []  # the newer list carries the update instead
+
+
+def test_a_finished_run_leaves_the_line_of_another_run_of_the_same_task(nodes_client):
+    client = nodes_client()
+    nodes = client.core.nodes
+
+    def event(kind, **data):
+        nodes._note_task_event({"type": kind, "data": {"task_id": "t1", **data}})
+
+    say = {"message": {"type": "tool_call", "tool_name": "web_search"}}
+    event("task.run_progress", run_id="r1", update=say)
+    event("task.run_progress", run_id="r2", update=say)
+    event("task.run_finished", run_id="r1")
+    assert "t1" in nodes._task_activity
+    event("task.run_finished", run_id="r2")
+    assert "t1" not in nodes._task_activity
+
+
+async def test_the_first_list_is_read_again_when_it_fails(monkeypatch):
+    from types import SimpleNamespace
+
+    from sentient.nodes import service
+
+    monkeypatch.setattr(service, "TASKS_RETRY_S", 0)
+    answers, sent = [None, {"type": "tasks", "tasks": []}], []
+
+    async def read():
+        return answers.pop(0)
+
+    async def send(conn, message):
+        sent.append(message)
+
+    nodes = SimpleNamespace(_tasks_message=read, _send_tasks=send)
+    await service.NodeService._send_first_tasks(nodes, SimpleNamespace(latest_tasks=None))
+    assert sent == [{"type": "tasks", "tasks": []}]
+    answers[:] = [{"type": "tasks", "tasks": ["old"]}]
+    await service.NodeService._send_first_tasks(nodes, SimpleNamespace(latest_tasks={"newer": True}))
+    assert len(sent) == 1  # the watcher's newer list wins

@@ -133,3 +133,48 @@ async def test_a_reply_in_the_thread_never_answers_an_approval(tg, llm):
     await tg.app.tasks.drain()
     assert (await tg.app.tasks.get(task_id))["status"] == "waiting_for_user"
     assert await tg.app.approvals.grants.list() == []
+
+
+async def test_a_long_first_message_threads_its_own_later_parts(tg, monkeypatch):
+    await tg.pair(42)
+    monkeypatch.setattr(tg.ch, "render", lambda md: ["one", "two", "three"])
+    replies = []
+
+    async def chunk(chat_id, text, buttons=None, reply_to=None):
+        replies.append((text, reply_to))
+        return f"m-{text}"
+
+    monkeypatch.setattr(tg.ch, "send_chunk", chunk)
+    await tg.ch.send_markdown("42", "x", thread=True)
+    assert replies == [("one", None), ("two", "m-one"), ("three", "m-one")]
+    replies.clear()
+    await tg.ch.send_markdown("42", "x")  # an ordinary reply doesn't thread
+    assert [r for _, r in replies] == [None, None, None]
+
+
+async def test_a_first_message_cut_off_halfway_still_starts_the_thread(tg, monkeypatch):
+    await tg.pair(42)
+    monkeypatch.setattr(tg.ch, "render", lambda md: ["one", "two"])
+
+    async def chunk(chat_id, text, buttons=None, reply_to=None):
+        if text == "two":
+            raise RuntimeError("the network went away")
+        return "7100"
+
+    async def where(note):
+        return "default"
+
+    monkeypatch.setattr(tg.app.channels, "_task_delivery", where)
+    monkeypatch.setattr(tg.ch, "send_chunk", chunk)
+    note = {"id": "n1", "kind": "task", "title": "T", "message": "long", "payload": {"task_id": "t-1", "event": "run_completed"}}
+    assert await tg.app.channels.deliver_notification(note) == 0  # still a failed delivery
+    assert await tg.app.channels.store.task_thread("telegram", "42", "t-1") == "7100"
+
+
+async def test_a_long_lived_task_keeps_the_start_of_its_thread(tg):
+    store = tg.app.channels.store
+    await store.add_task_messages("telegram", "42", ["1", "2"], task_id="t-1")
+    await store.store.execute("UPDATE channel_task_messages SET created_at = '2020-01-01T00:00:00+00:00'")
+    await store.add_task_messages("telegram", "42", ["3"], task_id="t-1")
+    assert await store.task_thread("telegram", "42", "t-1") == "1"
+    assert await store.task_for_message("telegram", "42", "2") is None  # the rest is still cleaned up

@@ -152,9 +152,12 @@ class ChannelStore:
                 " VALUES(?,?,?,?,?)",
                 (channel, str(chat_id), str(mid), task_id, now),
             )
-        # bounded like the questions: rows older than 90 days are dropped
+        # bounded like the questions: rows older than 90 days are dropped, except each thread's first message
         cutoff = (datetime.now(UTC) - timedelta(days=90)).isoformat()
-        await self.store.execute("DELETE FROM channel_task_messages WHERE created_at < ?", (cutoff,))
+        await self.store.execute(
+            "DELETE FROM channel_task_messages WHERE created_at < ? AND rowid NOT IN"
+            " (SELECT MIN(rowid) FROM channel_task_messages GROUP BY channel, chat_id, task_id)", (cutoff,)
+        )
 
     async def task_thread(self, channel: str, chat_id: str, task_id: str) -> str | None:
         """The first message a task sent to this chat: the one its later messages reply to."""

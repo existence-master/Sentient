@@ -635,9 +635,13 @@ class ChannelService(Service):
                 with contextlib.suppress(Exception):  # without its thread the message still goes out
                     root = await self.store.task_thread(ch.id, chat["chat_id"], thread_task)
             try:
-                ids = await ch.send_markdown(chat["chat_id"], md, buttons, reply_to=root)
+                ids = await ch.send_markdown(chat["chat_id"], md, buttons, reply_to=root, thread=bool(thread_task))
             except Exception as exc:
                 log.warning("delivering to %s failed: %s", ch.id, ch.redact(str(exc)))
+                if thread_task and (arrived := getattr(exc, "sent_ids", None)):  # the thread starts at what did arrive
+                    with contextlib.suppress(Exception):
+                        await self.store.add_task_messages(
+                            ch.id, chat["chat_id"], [str(i) for i in arrived], task_id=thread_task)
                 await self.record_delivery(ch, chat, md, what=what, reason=reason, ref=ref,
                                            error=self._delivery_error(ch, exc))
                 continue
