@@ -233,6 +233,11 @@ class _Reader:
             return False
         return self.asked or not (who in _NO_ONE or set(re.findall(r"\w+", who)) <= self.names)
 
+    def _greeted(self, plain: str) -> None:
+        """Notes who a draft is for, from its greeting."""
+        if self._greets(plain) and (greeting := _GREETING.match(plain)) is not None:
+            self.people |= {w.lower() for w in re.findall(r"\w+", greeting["who"])} - {"there", "all", "again"}
+
     def _heads(self, i: int) -> bool:
         """True for a line that offers the text under it: "Here's a draft:"."""
         return self.plain[i].endswith(":") and self._offers(self.plain[i])
@@ -257,10 +262,10 @@ class _Reader:
 
     def _to_its_end(self, start: int) -> int:
         """Marks a draft from its first line to its sign-off or a horizontal rule, or else to the end of the reply."""
-        if (greeting := _GREETING.match(re.sub(r"^[^:]{3,90}:\s+", "", self.plain[start]))) is not None:
-            self.people |= {w.lower() for w in re.findall(r"\w+", greeting["who"])} - {"there", "all", "again"}
+        self._greeted(re.sub(r"^[^:]{3,90}:\s+", "", self.plain[start]))
         signed = None  # the last one with a name: "Thanks!" can also open a message
         for n in range(start + 1, len(self.lines)):
+            self._greeted(self.plain[n])  # under a subject line
             if _RULE.match(self.lines[n]):
                 if all(_SUBJECT.match(text) for text in self.plain[start:n] if text):
                     continue  # a rule under the subject line

@@ -124,6 +124,13 @@ def test_a_false_claim_that_is_the_whole_reply_is_corrected(request_text, reply,
     assert note(reply, request_text) == expected
 
 
+def test_the_greeting_says_who_a_draft_without_a_clear_end_is_for():
+    # real qwen3:8b: the sign-off is on the greeting's line, so nothing closes the draft
+    text = "Subject: Lunch\nHi Priya, can we do 2 pm instead? Best, Maya  \n\nI've sent the email to Priya."
+    assert note(text) == NO_EMAIL
+    assert note(text, "Write an email to Priya. Then write: I've sent the email to Priya.") == NO_EMAIL
+
+
 def test_it_was_sent_is_only_corrected_when_nothing_was():
     request, text = "Write a message to Priya", "Running late!\n\nI've sent it to Priya."
     assert note(text, request) == NO_MESSAGE
