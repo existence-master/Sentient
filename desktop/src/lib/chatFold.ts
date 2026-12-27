@@ -208,6 +208,12 @@ export function foldTranscript(rows: TranscriptMessage[]): TimelineItem[] {
   const items: TimelineItem[] = []
   let turn: AssistantTurnView | null = null
   let prevRole: string | null = null
+  // A group message can split a reply while one of its tools is still open, so tools are looked up in the whole chat.
+  const turnWith = (callId: string) =>
+    items.findLast((item): item is AssistantTurnView => item.kind === 'assistant' && Object.hasOwn(item.tools, callId))
+  const interruptOpenTools = () => {
+    for (const item of items) if (item.kind === 'assistant') Object.values(item.tools).forEach(interruptWaitingTool)
+  }
 
   for (const row of rows) {
     const flagged = (row as { interjection?: boolean }).interjection === true
@@ -231,11 +237,7 @@ export function foldTranscript(rows: TranscriptMessage[]): TimelineItem[] {
         if (Array.isArray(callIds)) {
           for (const id of callIds) {
             if (typeof id !== 'string') continue
-            // A group message can split the timeline while an earlier tool is still open.
-            const owner = items.findLast(
-              (item): item is AssistantTurnView => item.kind === 'assistant' && Object.hasOwn(item.tools, id)
-            )
-            interruptWaitingTool(owner?.tools[id])
+            interruptWaitingTool(turnWith(id)?.tools[id])
           }
         }
       }
@@ -243,7 +245,7 @@ export function foldTranscript(rows: TranscriptMessage[]): TimelineItem[] {
     }
     if (row.role === 'user') {
       // A new message starts a new turn, so a step still open here never finished (Sentient closed while it waited).
-      if (turn) Object.values(turn.tools).forEach(interruptWaitingTool)
+      interruptOpenTools()
       turn = null
       items.push({
         kind: 'user',
@@ -274,7 +276,7 @@ export function foldTranscript(rows: TranscriptMessage[]): TimelineItem[] {
         // The engine saves this final paragraph when a turn stops. Other assistant rows can arrive
         // while a call is open, including notes from background helpers.
         if (/(^|\n\n)_\(stopped\)_$/.test(row.content?.trimEnd() ?? '')) {
-          Object.values(turn.tools).forEach(interruptWaitingTool)
+          interruptOpenTools()
         }
       }
       if (row.memory_sources?.length) turn.memorySources = row.memory_sources
@@ -282,7 +284,7 @@ export function foldTranscript(rows: TranscriptMessage[]): TimelineItem[] {
       if (row.checks?.length) turn.checks = row.checks
     } else if (row.role === 'tool') {
       const callId = row.tool_call_id ?? ''
-      const target = turn?.tools[callId]
+      const target = turnWith(callId)?.tools[callId]
       const result = parseToolResult(row.content)
       if (target) {
         target.result = result

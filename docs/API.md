@@ -362,7 +362,8 @@ accept or loosen a rule.
   `event` describes the chat for the window and stays outside the model history. `name: "trusted"` with `content`
   JSON `{event: "trusted", was, via: "desktop"|<channel id>}` is "trusted this chat again".
   `name: "turn_interrupted"` carries a JSON array of unfinished call IDs when a turn ends early. The window shows
-  these steps as interrupted after a reload.
+  these steps as interrupted after a reload. A reply ended with Stop has no such event: its saved text ends in
+  `_(stopped)_`, which settles its unfinished calls the same way.
   `approval` (tool messages, #147) is how the user answered that call's approval request, `null` when it did not ask:
   `{decision: "allow"|"allow_session"|"allow_timed"|"allow_always"|"deny", asked_at, answered_at, target, risk_label,
   untrusted, rule, warning}` (a request nobody answered in time is `deny`; `rule` is the lasting rule then, e.g.

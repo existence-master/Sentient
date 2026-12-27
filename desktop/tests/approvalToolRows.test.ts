@@ -186,3 +186,17 @@ test('a step left open when Sentient closed is interrupted once the chat continu
   const [open] = foldTranscript([savedFileCall, steer])
   assert.match(fileRow(open), /Waiting for result/)
 })
+
+test('a group message does not leave a finished, stopped or abandoned step waiting', () => {
+  const at = savedFileCall.created_at
+  const split: TranscriptMessage[] = [savedFileCall, { id: 'group', role: 'other', name: 'Priya', content: 'Hello', created_at: at }]
+  const endings: [TranscriptMessage, RegExp][] = [
+    [{ id: 'result', role: 'tool', tool_call_id: call.call_id, content: JSON.stringify({ saved: fileArgs.name }), created_at: at }, /Wrote file/],
+    [{ id: 'stopped', role: 'assistant', content: '_(stopped)_', created_at: at }, /Step interrupted/],
+    [{ id: 'next', role: 'user', content: 'Are you there?', created_at: at }, /Step interrupted/]
+  ]
+  for (const [ending, expected] of endings) {
+    const [earlier] = foldTranscript([...split, ending])
+    assert.match(fileRow(earlier), expected)
+  }
+})
