@@ -86,7 +86,7 @@ def test_look_alikes_are_left_alone(text):
 
 def test_random_order_numbers_ids_and_amounts_hardly_ever_match():
     """A fixed seed over the everyday formats. The only accepted slip is a bare 16-digit number that has a card
-    issuer's prefix and passes the card check by chance, about 1 in 40."""
+    issuer's prefix and passes the card check by chance, about 1 in 35."""
     rnd = random.Random(575)
 
     def digits(n: int) -> str:

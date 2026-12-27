@@ -35,9 +35,11 @@ time: a question about every order number would teach people to press Allow.
 ## Consequences
 
 A card number can't leave through a tool call unnoticed, whatever was allowed before. People who often send such
-numbers get one question each time, and no setting turns it off. About 1 in 40 random 16-digit numbers look exactly
-like a card number and ask unless the text calls them an order, tracking or reference number; naming a number that
-way is the price for not asking about every order. Not covered: the contents of attached files and forwarded
+numbers get one question each time, and no setting turns it off. Some false alarms remain. About 1 in 35 random
+16-digit numbers look exactly like a card number, and 1 in 11 random 12-digit numbers written 4-4-4 pass the Aadhaar
+check; any number written 3-2-4 with dashes looks like a Social Security number. They ask unless the text calls them
+an order, tracking or reference number. The cost of that exception: a card number written without spaces and called
+"order number" goes out without a question. Not covered: the contents of attached files and forwarded
 emails, a number split over several arguments or spelled out, a chat reply the model writes, bank account numbers
 that aren't IBANs, and passwords Sentient doesn't keep. Typing into a web page keeps the browser's own rules; only a
 browser action that sends is also checked, for ID and bank numbers.
