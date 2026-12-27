@@ -28,8 +28,11 @@ DRAFTS = {
     "greeting on the same line": f"Hi Priya, {CLAIMS} See you there!",
     "dear": f"Dear Dr. Rao,\n\n{CLAIMS}\n\nYours sincerely,\nMaya Rao\nHead of Sales",
     "thanks at the start": f"Hi Nisha,\n\nThank you!\n\n{CLAIMS}\n\nBest,\nMaya",
+    "thanks, then the claim": f"Hey Priya,\nThanks!\n{CLAIMS}",
+    "thanks on its own, then the claim": f"Hey Priya,\n\nThanks!\n\n{CLAIMS}",
     "postscript": f"Hi Nisha,\n\nLunch on Friday?\n\nCheers,\nMaya\n\nP.S. {CLAIMS}",
     "subject line": f"**Subject:** Invoice\n\n{CLAIMS}",
+    "subject line and a rule": f"Subject: Invoice\n\n---\n\n{CLAIMS}",
     "horizontal rules": f"Here's a draft:\n\n---\n\n{CLAIMS}\n\n---\n\nWant it shorter?",
     "offered": f"Here's a draft:\n\n{CLAIMS}",
     "you could say": f"You could say:\n{CLAIMS}",
@@ -67,6 +70,7 @@ def test_the_same_claims_outside_a_draft_are_still_corrected():
     ("Priya ko message likho ki invoice bhej diya", "Hey, I've sent the email with the invoice."),
     ("make it shorter", "I emailed you the invoice yesterday."),
     ("Add that I booked the meeting room", "Running late. I've booked the meeting room for us."),
+    ("Write a WhatsApp to Priya, and add that I've booked the meeting", "Running late.\n\nI've booked the meeting for Friday."),
     ("Write a WhatsApp to Arjun that I've saved the contract as contract.pdf", "I've saved the file contract.pdf for you."),
 ])
 def test_the_whole_reply_is_a_draft_when_the_user_asked_for_one(request_text, reply):

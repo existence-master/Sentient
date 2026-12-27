@@ -39,7 +39,7 @@ _SIGN_OFF = re.compile(
     r"^(?i:(?:(?:kind|best|warm|warmest|many)\s+)?(?:regards|wishes|thanks)|best|thanks(?:\s+(?:again|so much|a lot|"
     r"and regards))?|thank you|thx|cheers|sincerely|yours(?:\s+\w+)?|respectfully|love|take care|talk soon|"
     r"see you(?:\s+\w+)?|with (?:thanks|regards|love)|dhanyavaad|shukriya)\s*[,.!]?"
-    r"(?:\s*[\u2013\u2014-]?\s*(?:\[[^\]]+\]|[A-Z][\w'.-]*(?:\s+[A-Z][\w'.-]*){0,2}))?\s*$"
+    r"(?P<name>\s*[\u2013\u2014-]?\s*(?:\[[^\]]+\]|[A-Z][\w'.-]*(?:\s+[A-Z][\w'.-]*){0,2}))?\s*$"
 )
 _POSTSCRIPT = re.compile(r"^p\.?\s?s\b", re.I)
 
@@ -81,7 +81,7 @@ _ASKS_FOR_TEXT = re.compile(
 _ASKS_FOR_REWRITE = re.compile(
     r"\b(?:re-?word|re-?phrase|re-?write|paraphrase|proof-?read|polish|translate|shorten|likh\w*)\b|"
     r"\bfix\s+(?:the|my|this)\s+(?:grammar|spelling|wording|english)\b|"
-    r"\b(?:reply|respond|answer)\s+(?:to|for|back)\b|"
+    r"\b(?<!\ba )(?<!\bthe )(?:reply|respond|answer)\s+(?:to|for|back)\b|"
     r"\bhow\s+(?:do|should|would|can|could)\s+i\s+(?:say|word|phrase|put|reply|respond|answer|write)\b|"
     r"\bwhat\s+(?:should|can|do|could)\s+i\s+(?:say|write|reply|respond|answer|text)\b",
     re.I,
@@ -97,7 +97,7 @@ _ASKS_TO_ACT: dict[str, re.Pattern] = {
     **dict.fromkeys(SENDS, re.compile(rf"{_THEN}(?:send|e-?mail|mail|text|message|post|forward|dm|share)\s+{_THING}", re.I)),
     "file": re.compile(rf"{_THEN}(?:save|store|put|export)\s+{_THING}|\b(?:to|in|into|as)\s+(?:a|the)\s+file\b|"
                        r"\bwrite\s+(?:\S+\s+){0,4}?(?:files?\b|\S+\.(?:md|txt|docx?|pdf|csv|html)\b)", re.I),
-    "event": re.compile(rf"{_THEN}(?:add|put|book|schedule|create|set up)\s+{_THING}", re.I),
+    "event": re.compile(rf"{_THEN}(?:add|put|book|schedule|create|set up)\s+(?!that\s+(?:i|we)\b){_THING}", re.I),
     "home": re.compile(rf"{_THEN}(?:turn|switch|set|run|lock|unlock|open|close)\s+(?:on\b|off\b|{_THING})", re.I),
     "click": re.compile(rf"{_THEN}(?:click|press|tap)\b", re.I),
     "memory": re.compile(rf"{_THEN}(?:remember|save|note|keep)\b", re.I),
@@ -164,8 +164,7 @@ class _Reader:
         self.asked = any(asks_for_text(r) for r in self.requests)
         self.names = {w.lower() for w in re.findall(r"\w+", user_name or "")}
         self.people = set().union(*(_recipients(r) for r in self.requests)) if self.requests else set()
-        act = _ASKS_TO_ACT.get(kind)
-        self.act = bool(act) and any(act.search(re.sub(_QUOTED, " ", r)) for r in self.requests)
+        self.act = any(_ASKS_TO_ACT[kind].search(re.sub(_QUOTED, " ", r)) for r in self.requests)
         self.kept: dict[int, str] = {}  # line number of drafted text -> what stays of the line
 
     def read(self) -> dict[int, str]:
@@ -258,15 +257,20 @@ class _Reader:
         """Marks a draft from its first line to its sign-off or a horizontal rule, or else to the end of the reply."""
         if (greeting := _GREETING.match(re.sub(r"^[^:]{3,90}:\s+", "", self.plain[start]))) is not None:
             self.people |= {w.lower() for w in re.findall(r"\w+", greeting["who"])} - {"there", "all", "again"}
-        signed = None  # the last one: "Thanks!" can also open a message
+        signed = None  # the last one with a name: "Thanks!" can also open a message
         for n in range(start + 1, len(self.lines)):
             if _RULE.match(self.lines[n]):
+                if all(_SUBJECT.match(text) for text in self.plain[start:n] if text):
+                    continue  # a rule under the subject line
                 return self._mark(start, n + 1 if signed is None else self._after_sign_off(signed + 1))
             if signed is not None and (_SUBJECT.match(self.plain[n]) or self._greets(self.plain[n])):
                 break  # another draft
             if len(self.plain[n].split()) <= 6 and self._heads(n) and not self.claim.search(self.plain[n]):
+                if signed is not None:
+                    break
                 return self._mark(start, n)  # "Option 2:"
-            if _SIGN_OFF.match(self.plain[n]):
+            sign_off = _SIGN_OFF.match(self.plain[n])
+            if sign_off and (sign_off["name"] or self._signature_after(n + 1) is not None):
                 signed = n
         if signed is not None:
             return self._mark(start, self._after_sign_off(signed + 1))
@@ -274,8 +278,7 @@ class _Reader:
 
     def _after_sign_off(self, i: int) -> int:
         """Past the name under a sign-off, a title or phone number below it, and a "P.S."."""
-        first = self._next_text(i)
-        if first is not None and first <= i + 1 and self._is_signature(first):
+        if (first := self._signature_after(i)) is not None:
             i = first + 1
             while i < len(self.lines) and self.plain[i] and self._is_signature(i):
                 i += 1
@@ -286,9 +289,17 @@ class _Reader:
                 i += 1
         return i
 
+    def _signature_after(self, i: int) -> int | None:
+        """The line with the name under a sign-off that ends before line ``i``."""
+        n = self._next_text(i)
+        return n if n is not None and n <= i + 1 and self._is_signature(n) else None
+
     def _is_signature(self, i: int) -> bool:
         text = self.plain[i]
-        return bool(text) and len(text.split()) <= 6 and text[-1] not in ".!?:" and not re.match(r"(?:i|we|it|the)\b", text, re.I)
+        return (
+            len(text.split()) <= 6 and text[-1:] not in {".", "!", "?", ":"} and not self.claim.search(text)
+            and not re.match(r"(?:i|we|it|the)\b", text, re.I)
+        )
 
     def _open_draft(self, start: int, end: int, *, first_too: bool = False) -> int:
         """Marks a draft that nothing closes, except lines after it that are clearly Sentient's own."""
@@ -320,9 +331,10 @@ class _Reader:
         if self._greets(text):
             return False
         if self.kind not in SENDS:
-            # the user asked for the action too; a text that only says so may be what they asked to write
-            told = any(_ASKS_FOR_REWRITE.search(r) or self.claim.search(r) for r in self.requests)
-            return last and self.act and not (alone and told)
+            # the user asked for the action too, and never told it to write that it was done
+            act = _ASKS_TO_ACT[self.kind]
+            told = any(_ASKS_FOR_REWRITE.search(r) or self.claim.search(act.sub(" ", r)) for r in self.requests)
+            return last and self.act and not told
         for claim in _OWN_SEND.finditer(text):
             rest = (claim["rest"] if claim["rest"] is not None else claim["passive_rest"]) or ""
             if self._to_them(rest):
