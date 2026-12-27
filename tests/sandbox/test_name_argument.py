@@ -7,6 +7,7 @@ from tests.conftest import FakeProvider
 
 
 async def test_a_script_writes_and_reads_a_file_by_name(config, isolated_home):
+    config.sandbox.backend = "process"  # no Docker image to download
     app = SentientApp(config, llm=FakeProvider(), enable_background=False)
     await app.start()
     try:
