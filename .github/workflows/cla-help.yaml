@@ -1,0 +1,29 @@
+# When the CLA check fails, tells the author once, in a comment, how to sign. The check itself runs with a read-only
+# token on forks and can't comment. workflow_run always runs the default branch's code; nothing from the pull request
+# is checked out or run, and what is missing is looked up again here.
+name: CLA help
+
+on:
+  workflow_run:
+    workflows: ["CLA Assistant"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  explain:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: await require('./.github/scripts/cla.js').explain({ github, context, core });

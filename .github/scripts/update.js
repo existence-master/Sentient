@@ -15,11 +15,10 @@
 //   - it may not (a fork without maintainer edits, or GitHub refuses) -> points the author at GitHub's own
 //                                "Update branch" button and adds the label so a maintainer can follow up
 // Whenever update-branch fails, GitHub's status and message go into the run log (as a warning) and the job summary.
-// When the branch is pushed again and is up to date, the label comes off by itself (clearLabel).
+// When the branch is pushed again and is up to date, labeler.yaml takes the label off (clearLabel).
 //
 // After its own merge commit the bot restarts the checks, because GitHub treats a commit made with the workflow
-// token differently from a person's push: the pull_request runs (CI, Changelog) wait for approval, and
-// pull_request_target workflows (the CLA check) don't run at all. So the bot
+// token differently from a person's push: the pull_request runs (CI, Changelog, CLA) wait for approval. So the bot
 //   - approves the waiting runs, but only when GitHub had already run the checks on the commit before its merge
 //     (otherwise, for example for a first-time contributor, a maintainer still approves them by hand), and then
 //   - copies the CLAAssistant result from that commit, which is exactly what the CLA action would decide again:
@@ -468,7 +467,7 @@ async function run({ github, context, core, checkMerge, sleep, poll = POLL, work
 }
 
 /**
- * On a push to a labelled pull request (pull_request_target, synchronize): take "needs update" off once the
+ * For one labelled pull request (labeler.yaml calls it for each open one): take "needs update" off once the
  * branch has everything from the base branch. Says nothing.
  */
 async function clearLabel({ github, context, core }) {
