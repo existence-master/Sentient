@@ -247,6 +247,11 @@ def _normalize_tool_calls(calls: Any) -> list[dict]:
     return out
 
 
+SUMMARY_MIN_TURNS = 10  # messages past the history window before they are folded into the chat's summary
+SUMMARY_MAX_TURNS = 60  # and the most folded at once, so a small model can read them
+UNFOLDED_MAX_CHARS = 12_000  # older messages the model still reads itself while their summary keeps failing (#576)
+
+
 def history_to_openai(rows: list[dict], *, api_turn: bool = False) -> list[dict]:
     """Stored transcript rows -> OpenAI-format messages every provider accepts.
 
@@ -2068,7 +2073,7 @@ class Agent:
             system, sources, notes = await self._system_prompt_with_sources(
                 user_text, channel, session, memory_allowed=memory_allowed
             )
-            history = await self.store.recent_messages(session_id, self.config.chat.history_window)
+            history = await self.store.recent_messages(session_id, await self._history_limit(session_id, session))
             convo = self.mark_outside_messages(history_to_openai(history, api_turn=bool(api_source)))
             result.browser_click_history.extend(browser_click_history(history))
 
@@ -2710,27 +2715,58 @@ class Agent:
         except Exception as exc:
             log.warning("memory flush before compression failed: %s", exc)
 
+    async def _unfolded(self, session_id: str, upto: str) -> list[Any]:
+        """The user and assistant messages of a chat that are not in its summary yet, oldest first."""
+        after, params = after_watermark(upto, "created_at", "rowid")  # same-tick messages are not skipped (#236)
+        return await self.store.fetchall(
+            f"SELECT rowid, role, name, content, created_at FROM messages WHERE session_id = ? AND {after}"
+            " AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY created_at, rowid",
+            (session_id, *params),
+        )
+
+    def _summary_due(self, total: int) -> bool:
+        return total > max(self.config.chat.compress_after_messages, self.config.chat.history_window + 10)
+
+    async def _history_limit(self, session_id: str, session: dict | None) -> int:
+        """How many stored messages the model reads this turn: ``chat.history_window``, and also the older turns a
+        summary should hold by now but doesn't, because it failed (#576). Bounded, so a model that keeps failing
+        can't fill a small context; what is left out is still stored and waits for the next summary."""
+        window = self.config.chat.history_window
+        # without the message this turn just stored: it can't have been summarised yet
+        if not self._summary_due(await self.store.count_messages(session_id) - 1):
+            return window
+        rows = await self._unfolded(session_id, (session or {}).get("context_upto") or "")
+        older = rows[: max(0, len(rows) - 1 - window)]
+        if len(older) < SUMMARY_MIN_TURNS:
+            return window
+        first, chars = older[-1], 0
+        for row in reversed(older):
+            chars += len(row["content"] or "")
+            if chars > UNFOLDED_MAX_CHARS:
+                break
+            first = row
+        count = await self.store.fetchone(
+            "SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND (created_at > ? OR (created_at = ? AND rowid >= ?))",
+            (session_id, first["created_at"], first["created_at"], first["rowid"]),
+        )
+        return max(window, int(count["n"]))
+
     async def _maybe_compress(self, session_id: str, *, flush: bool = True, private: bool = False) -> None:
         """Hermes-style context compression: fold turns that fell out of the history
         window into a running summary injected into the system prompt. ``flush=False`` (an incognito chat) keeps
         no facts from the folded turns. ``private``: a chat without memory, so Claude Code's own account details stay
-        out of the summary (#533)."""
+        out of the summary (#533). A failed or empty summary changes nothing: the turns stay unfolded, the next
+        turns still read them (``_history_limit``), and the next reply tries again (#576)."""
         try:
-            total = await self.store.count_messages(session_id)
-            window = self.config.chat.history_window
-            if total <= max(self.config.chat.compress_after_messages, window + 10):
+            if not self._summary_due(await self.store.count_messages(session_id)):
                 return
             session = await self.store.get_session(session_id)
             upto = (session or {}).get("context_upto") or ""
-            after, params = after_watermark(upto, "created_at", "rowid")  # same-tick messages are not skipped (#236)
-            rows = await self.store.fetchall(
-                f"SELECT rowid, role, name, content, created_at FROM messages WHERE session_id = ? AND {after}"
-                " AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY created_at, rowid",
-                (session_id, *params),
-            )
-            older = rows[: max(0, len(rows) - window)]
-            if len(older) < 10:
+            rows = await self._unfolded(session_id, upto)
+            older = rows[: max(0, len(rows) - self.config.chat.history_window)]
+            if len(older) < SUMMARY_MIN_TURNS:
                 return
+            older = older[:SUMMARY_MAX_TURNS]  # after failures there can be many: the rest goes into the next one
             # Trusting a chat does not turn another app's words into the owner's statements when they are
             # compressed later. Keep their source in the transcript and hold any extracted facts for review.
             api_source = API_SOURCE if any(r["role"] == "user" and r["name"] == API_SOURCE for r in older) else ""
@@ -2753,14 +2789,17 @@ class Agent:
                         {"role": "user", "content": f"Current summary:\n{prev or '(none)'}\n\nNew turns:\n{transcript}"},
                     ],
                 )
+            if not summary.strip():
+                log.warning("the summary of the older part of chat %s came back empty; it is tried again later", session_id)
+                return
             await self.store.execute(
                 "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?",
                 (summary.strip(), next_watermark(upto, older, "created_at", "rowid"), session_id),
             )
-        except ModelRefused as exc:  # #474: the older turns drop out of the chat's history without a summary
-            log.warning("no model could summarise the older part of the chat, so it is left out unsummarised: %s", exc)
+        except ModelRefused as exc:  # #474
+            log.warning("no model could summarise the older part of the chat; it is tried again later: %s", exc)
         except Exception as exc:
-            log.debug("context compression skipped: %s", exc)
+            log.warning("summary of the older part of chat %s failed; it is tried again later: %s", session_id, exc)
 
     def drop_queued(self) -> dict[str, list[str]]:
         """Stop everything: take the messages waiting for running replies (steers) so they are never sent.
