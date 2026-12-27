@@ -215,13 +215,17 @@ class SentientApp:
 
     def _carry_name_into_persona(self, previous: str, current: str) -> None:
         """SOUL.md is written with the user's name (#552): when the name changes in settings, the persona follows it,
-        so a turn without memory never shows the old name. Only that name is replaced; the rest of the file stays."""
+        so a turn without memory never shows the old name. Only that name is replaced, and only as it was written: this
+        is the user's file, and "will" is not the name of someone called Will."""
         if not previous.strip() or previous.strip() == current.strip() or not self.workspace.soul.exists():
             return
-        text = self.workspace.soul.read_text(encoding="utf-8")
-        updated = replace_name(text, previous, current.strip() or "the user")
-        if updated != text:
-            self.workspace.write("soul", updated)
+        try:
+            text = self.workspace.soul.read_text(encoding="utf-8")
+            updated = replace_name(text, previous, current.strip() or "the user", any_case=False)
+            if updated != text:
+                self.workspace.write("soul", updated)
+        except (OSError, UnicodeError):  # the settings are saved already, so a persona that can't be read doesn't fail that
+            log.exception("could not carry the new name into the persona")
 
     def _claude_code_switched(self) -> list[dict]:
         """Claude Code doing everything (#444, ADR 0032) was just turned off: move the roles still on it that refuse it

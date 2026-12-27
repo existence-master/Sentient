@@ -28,12 +28,14 @@ TOOL_RULES = """## Working rules
 """
 
 
-def replace_name(text: str, name: str, replacement: str) -> str:
-    """``text`` with the user's ``name`` replaced by ``replacement``. Whole-word, any case."""
+def replace_name(text: str, name: str, replacement: str, *, any_case: bool = True) -> str:
+    """``text`` with the user's ``name`` replaced by ``replacement``. Whole-word, in any case unless ``any_case`` is
+    off."""
     name = (name or "").strip()
     if not name:
         return text
-    return re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _: replacement, text, flags=re.IGNORECASE)
+    return re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _: replacement, text,
+                  flags=re.IGNORECASE if any_case else 0)
 
 
 def without_name(text: str, name: str) -> str:

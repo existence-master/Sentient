@@ -252,6 +252,26 @@ async def test_renaming_the_user_in_settings_moves_the_persona_to_the_new_name(a
     assert "Maya" not in await app.agent.system_prompt("what's my name?", "api")
 
 
+async def test_renaming_the_user_leaves_ordinary_words_in_the_persona(app):
+    """SOUL.md is the user's file: renaming Will must not turn its "will" into the new name."""
+    cfg = app.config.model_copy(deep=True)
+    cfg.assistant.user_name = "Will"
+    app.save_config(cfg)
+    app.workspace.write("soul", "You are Will's assistant. You will be brief.\n")
+    cfg = app.config.model_copy(deep=True)
+    cfg.assistant.user_name = "Sam"
+    app.save_config(cfg)
+    assert app.workspace.snapshot()["soul"].strip() == "You are Sam's assistant. You will be brief."
+
+
+async def test_a_persona_that_cannot_be_read_does_not_stop_a_rename(app):
+    app.workspace.soul.write_bytes(b"\xff\xfe broken")
+    cfg = app.config.model_copy(deep=True)
+    cfg.assistant.user_name = "Sam"
+    app.save_config(cfg)
+    assert app.config.assistant.user_name == "Sam"
+
+
 def test_without_name_replaces_whole_words_in_any_case():
     from sentient.agent.prompt import without_name
 
