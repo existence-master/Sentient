@@ -124,8 +124,8 @@ class RedactSecrets(logging.Filter):
             return True
         try:
             message = record.getMessage()
-        except Exception:
-            return True
+        except Exception:  # arguments that don't fit the message: logging would print them raw to stderr, so drop them
+            message, record.msg, record.args = "", f"{redact(str(record.msg))} (this log message could not be formatted)", ()
         hidden = redact(message)
         if hidden != message:
             record.msg, record.args = hidden, ()

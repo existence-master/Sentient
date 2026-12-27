@@ -25,9 +25,14 @@ def test_redact_replaces_known_values_only():
 
 
 def test_get_secret_from_env_is_remembered(monkeypatch):
+    monkeypatch.setattr(secrets, "_keyring", lambda: None)  # never this computer's own keychain
     monkeypatch.setenv("MY_TEST_KEY", "tok-1234567890")
     assert secrets.get_secret("nope-not-in-keychain", env_var="MY_TEST_KEY") == "tok-1234567890"
     assert secrets.redact("x tok-1234567890 y") == "x <secret> y"
+
+
+def _fail():
+    raise RuntimeError(f"bad key {KEY}")
 
 
 def test_log_filter_hides_values_in_message_args_and_traceback():
@@ -41,12 +46,13 @@ def test_log_filter_hides_values_in_message_args_and_traceback():
     try:
         logger.error("call with %s", KEY)
         try:
-            raise RuntimeError(f"bad key {KEY}")
+            _fail()
         except RuntimeError:
             logger.exception("tool failed")
+        logger.error("credential %d", KEY)  # doesn't fit: logging would print the raw argument to stderr
     finally:
         logger.removeHandler(handler)
-    assert len(lines) == 2
+    assert len(lines) == 3
     assert all(KEY not in line for line in lines)
     assert "<secret>" in lines[0] and "<secret>" in lines[1]
 
