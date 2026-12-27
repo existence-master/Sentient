@@ -1069,6 +1069,30 @@ async def test_i_saved_it_after_a_declined_file_write_gets_one_correction(config
         await s.stop()
 
 
+def test_a_claim_about_the_email_that_went_out_is_not_read_as_a_message():
+    """An email has a text and was sent "in this chat", so a true reply about it got "I didn't send the message" on
+    Claude Sonnet (#495). A clear claim about the other kind is still corrected."""
+    email = _action_call("email", targets=["arjun@example.com"])
+    message = _action_call("message", targets=["arjun"])
+    no_email = _action_call("email", declined=True, ok=False, targets=["arjun@example.com"])
+    no_message = _action_call("message", declined=True, ok=False, targets=["arjun"])
+    for text in (
+        'The only email I sent in this chat was to Arjun ("Lunch").', "I sent the email to Arjun earlier in this chat.",
+        'I sent the email to Arjun with the text "Lunch on Friday?".', "I sent your lunch message to Arjun by email.",
+    ):
+        for calls in ([email], [no_email, email], [no_message, email]):
+            assert outcomes.unmade_action_note(text, [], calls) == "", text
+            assert outcomes.unmade_action_note(text, calls) == "", text
+    assert outcomes.unmade_action_note("I sent it to Arjun on Telegram instead.", [no_email, message]) == ""
+    for text, calls, note in (
+        ("I sent the message to Priya on Telegram.", [email], "I didn't send the message, so nothing changed."),
+        ("I sent the message to Arjun on Telegram.", [no_message, email],
+         "I didn't send the message: you declined, so nothing changed."),
+        ("I emailed Arjun.", [message], "I didn't send the email, so nothing changed."),
+    ):
+        assert outcomes.unmade_action_note(text, [], calls) == note, text
+
+
 def test_an_action_done_by_another_tool_is_never_called_not_done():
     """A script, a helper, the browser or an app's own tool may have done it without a tracked call (#495)."""
     from types import SimpleNamespace

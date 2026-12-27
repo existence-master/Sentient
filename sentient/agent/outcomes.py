@@ -716,6 +716,17 @@ def _turn_names(kind: str, claim_text: str, target: str, turn_calls: list[dict])
     )
 
 
+def _about_other_send(kind: str, claim_text: str, calls: list[dict]) -> bool:
+    """True when only the other kind of send went out and the claim may be about that one. Emails and messages are both
+    "sent", often to the same person, and an email has a text and was sent "in this chat": the claim is about this
+    kind only when it says so clearly ("the email", "on Telegram") and doesn't name the other one (#495 review)."""
+    other = {"email": "message", "message": "email"}.get(kind)
+    if other is None or not any(call.get("kind") == other and call.get("ok") for call in calls):
+        return False
+    clear = _MESSAGE_APPS if kind == "message" else _ACTION_NAMERS["email"]
+    return bool(_KIND_NOUNS[other].search(claim_text)) or not clear.search(claim_text)
+
+
 def _action_note(
     kind: str,
     target: str,
@@ -735,6 +746,8 @@ def _action_note(
     if not target and has_success:
         # A targetless claim could refer to any completed action. A later
         # declined call is not enough evidence to contradict it.
+        return ""
+    if not has_success and _about_other_send(kind, claim_text, calls):
         return ""
     if not target:
         # An empty target matches every recorded call of the kind, so it may only use them when the
