@@ -116,6 +116,7 @@ async function sign({ github, context, core, wait = (ms) => new Promise((done) =
       } catch (err) {
         if (err.status !== 409 || tries <= 1) throw err; // someone else signed at the same moment
         result = await status(github, repo, issue.number);
+        if (!result.unsigned.some((u) => u.id === comment.user.id)) break; // their other comment got there first
       }
     }
     await github.rest.reactions.createForIssueComment({ ...repo, comment_id: comment.id, content: 'heart' });
