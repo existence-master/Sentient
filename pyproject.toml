@@ -91,6 +91,13 @@ dev = [
     "towncrier>=26.9.0",
 ]
 
+[dependency-groups]
+# CI machines have no keychain; a file-backed keyring stands in for it. Not in the dev extra, which the installers are
+# built from: PyInstaller would bundle it, and an engine without a keychain would then write secrets to a plain file.
+ci = [
+    "keyrings.alt>=5.0.2",
+]
+
 [project.scripts]
 sentient = "sentient.cli:app"
 

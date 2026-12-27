@@ -1,0 +1,38 @@
+# TEMPORARY (#581): makes uv.lock on GitHub, because PyPI is slow from the maintainer's laptop. Deleted before review.
+name: tmp-581
+on:
+  push:
+    branches: [build/581-lock-dependencies]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - run: uv lock
+      - run: head -30 uv.lock; grep -c '^\[\[package' uv.lock; grep -A1 -E '^name = "(mcp|ruff|litellm|neonize|keyrings-alt|openwakeword|tflite-runtime)"' uv.lock
+      - uses: actions/upload-artifact@v7
+        with:
+          name: uv-lock
+          path: uv.lock
+  installable:
+    needs: lock
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: uv-lock
+      - run: uv sync --locked --extra dev --extra voice --extra node --extra whatsapp --group ci
+      - run: uv sync --locked --all-extras --group ci --dry-run
