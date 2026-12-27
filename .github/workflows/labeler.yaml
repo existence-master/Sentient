@@ -1,19 +1,42 @@
-# Adds area labels to pull requests from the files they touch. pull_request_target lets it label PRs from forks;
-# it never checks out or runs the PR's code.
+# Keeps pull request labels up to date every two hours: area labels from the files a pull request touches, and
+# "needs update" comes off once the branch is up to date. On a schedule because GitHub blocks pull_request_target by
+# default since December 2026, and a pull_request run from a fork can't write labels. Never runs a PR's code.
 name: Label pull requests
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 
 jobs:
   label:
+    if: github.repository == 'existence-master/Sentient'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
-      - uses: actions/labeler@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - id: open
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { clearLabel } = require('./.github/scripts/update.js');
+            const all = await github.paginate(github.rest.pulls.list, { ...context.repo, state: 'open', per_page: 100 });
+            for (const pull_request of all) {
+              await clearLabel({ github, core, context: { repo: context.repo, payload: { pull_request } } });
+            }
+            const day = Date.now() - 24 * 3600 * 1000;
+            const recent = all.filter((p) => Date.parse(p.updated_at) > day || !p.labels.length);
+            core.setOutput('numbers', recent.map((p) => p.number).join('\n'));
+      - if: steps.open.outputs.numbers != ''
+        uses: actions/labeler@v7
         with:
           sync-labels: false
+          pr-number: ${{ steps.open.outputs.numbers }}
