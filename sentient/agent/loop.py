@@ -26,6 +26,7 @@ import asyncio
 import base64
 import contextlib
 import inspect
+import itertools
 import json
 import logging
 import mimetypes
@@ -250,7 +251,7 @@ def _normalize_tool_calls(calls: Any) -> list[dict]:
 
 
 SUMMARY_MIN_TURNS = 10  # messages past the history window before they are folded into the chat's summary
-SUMMARY_MAX_TURNS = 60  # and the most folded at once, so a small model can read them
+SUMMARY_MAX_CHARS = 16_000  # and the most text folded at once, so it fits a small model's context
 UNFOLDED_MAX_CHARS = 12_000  # older messages the model still reads itself while their summary keeps failing (#576)
 
 
@@ -637,6 +638,7 @@ class Agent:
         self.app = app  # SentientApp; gives tools access to feature services via ctx.extra["app"]
         self.tool_selector = ToolSelector(self)
         self._background: set[asyncio.Task] = set()
+        self._compressing: set[str] = set()  # chats whose older part is being summarised
         self._steers: dict[str, SteerQueue] = {}
         self._turn_tasks: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()  # tasks running a chat reply
         # session id -> chat turns not finished yet, counted until their last write (incognito cleanup waits, #154)
@@ -2783,6 +2785,9 @@ class Agent:
         no facts from the folded turns. ``private``: a chat without memory, so Claude Code's own account details stay
         out of the summary (#533). A failed or empty summary changes nothing: the turns stay unfolded, the next
         turns still read them (``_history_limit``), and the next reply tries again (#576)."""
+        if session_id in self._compressing:  # one is waiting for the model already (#149): the next reply covers the rest
+            return
+        self._compressing.add(session_id)
         try:
             if not self._summary_due(await self.store.count_messages(session_id)):
                 return
@@ -2792,7 +2797,9 @@ class Agent:
             older = rows[: max(0, len(rows) - self.config.chat.history_window)]
             if len(older) < SUMMARY_MIN_TURNS:
                 return
-            older = older[:SUMMARY_MAX_TURNS]  # after failures there can be many: the rest goes into the next one
+            # after failures there can be many: the rest goes into the next summary
+            sizes = itertools.accumulate(min(800, len(r["content"] or "")) for r in older)
+            older = older[: max(SUMMARY_MIN_TURNS, sum(size <= SUMMARY_MAX_CHARS for size in sizes))]
             # Trusting a chat does not turn another app's words into the owner's statements when they are
             # compressed later. Keep their source in the transcript and hold any extracted facts for review.
             api_source = API_SOURCE if any(r["role"] == "user" and r["name"] == API_SOURCE for r in older) else ""
@@ -2831,6 +2838,8 @@ class Agent:
             log.warning("no model could summarise the older part of the chat; it is tried again later: %s", exc)
         except Exception as exc:
             log.warning("summary of the older part of chat %s failed; it is tried again later: %s", session_id, exc)
+        finally:
+            self._compressing.discard(session_id)
 
     def drop_queued(self) -> dict[str, list[str]]:
         """Stop everything: take the messages waiting for running replies (steers) so they are never sent.

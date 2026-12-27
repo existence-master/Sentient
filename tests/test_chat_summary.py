@@ -199,3 +199,14 @@ async def test_an_old_free_text_summary_is_updated(start):
     await app.agent._maybe_compress(sid)
     assert "Maya lives in Pune." in app.llm.prompts[0]
     assert await _summary(app, sid) == "Goal: plan the trip\nFacts and names: Maya, Pune"
+
+
+async def test_many_waiting_turns_are_folded_in_parts(start):
+    app = await start(Summariser())
+    sid = await app.store.create_session(channel="cli")
+    await _fill(app, sid, 60, text="turn {i} " + "x" * 900)
+    await app.agent._maybe_compress(sid)
+    await app.agent._maybe_compress(sid)
+    first, second = app.llm.prompts
+    assert "turn 0 " in first and "turn 19 " in first and "turn 20 " not in first
+    assert "turn 19 " not in second and "turn 20 " in second  # nothing skipped, nothing read twice
