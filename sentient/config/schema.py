@@ -809,7 +809,7 @@ class DailyBriefConfig(BaseModel):
         description="What the Evening Brief includes: done (tasks finished or failed today), sent (emails sent today), "
         "files (files made today), waiting (still waiting for you), tomorrow (tomorrow's first events).",
     )
-    max_items: int = Field(7, ge=1, le=20, description="At most this many lines in one brief.")
+    max_items: int = Field(7, ge=1, le=20, description="At most this many lines in one brief (suggestions kept for it are extra).")
     news_topics: list[str] = Field(
         default_factory=list,
         description="Topics for the news section, for example 'climate' or 'cricket'. No topics means no news.",
@@ -850,6 +850,10 @@ class ProactivityConfig(BaseModel):
     suggestion_ttl_hours: int = Field(
         48, ge=1, le=720,
         description="Suggestions you have not acted on expire after this long (calendar ones when the event starts).",
+    )
+    dismissed_quiet_days: int = Field(
+        14, ge=1, le=365,
+        description="Something you dismissed stays quiet for this many days, unless it really changes.",
     )
     webhook_suggestions: bool = Field(
         True, description="Also suggest actions for webhook calls that no triggered task handles."

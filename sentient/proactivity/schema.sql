@@ -45,15 +45,18 @@ INSERT OR IGNORE INTO proactive_suggestion_types(type_name, description, builtin
     ('create_follow_up_task', 'Creates a new task in the user''s task list to follow up on a specific item or conversation.', 1, '2026-09-15T00:00:00+00:00'),
     ('summarize_document_or_thread', 'Summarizes a long document, email thread, or message chain for the user.', 1, '2026-09-15T00:00:00+00:00'),
     ('follow_up_reply', 'Drafts a reply to an email that has been waiting on the user for days.', 1, '2026-10-09T00:00:00+00:00'),
+    ('calendar_change', 'Points out that something on today''s calendar moved or changed.', 1, '2026-12-27T00:00:00+00:00'),
     ('follow_up_nudge', 'Drafts a polite nudge when someone has not answered the user''s question for days.', 1, '2026-10-09T00:00:00+00:00');
 
--- Every suggestion produced (delivered, deferred by quiet hours, approved, dismissed).
+-- Every suggestion produced: sent, held for quiet hours or for the next brief (#574), answered, or dropped.
+-- notification_id is reserved with the row, before anything is sent: a restart finds the note or makes it, once.
 CREATE TABLE IF NOT EXISTS proactive_suggestions (
     id              TEXT PRIMARY KEY,
     notification_id TEXT UNIQUE,
     suggestion_type TEXT NOT NULL,
     description     TEXT NOT NULL,
-    status          TEXT NOT NULL,        -- deferred | pending | approved | dismissed
+    -- deferred (quiet hours) | held (next brief) | pending | approved | dismissed | expired | replaced | dropped
+    status          TEXT NOT NULL,
     confidence      REAL,
     threshold       REAL,
     source          TEXT,
@@ -63,6 +66,12 @@ CREATE TABLE IF NOT EXISTS proactive_suggestions (
     context         TEXT,                 -- JSON pruned cognitive scratchpad
     task_id         TEXT,
     created_at      TEXT NOT NULL,
-    actioned_at     TEXT
+    actioned_at     TEXT,
+    decision        TEXT,                 -- now | brief | quiet
+    reason          TEXT,                 -- why, in plain words (Activity)
+    fingerprint     TEXT,                 -- changes only when something real about the item does
+    due_at          TEXT,                 -- when it starts or is due (UTC ISO)
+    brief_id        TEXT,                 -- the brief that shows it (reserved before that brief is posted)
+    delivered_at    TEXT                  -- when it was sent or shown
 );
 CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_created ON proactive_suggestions(created_at);

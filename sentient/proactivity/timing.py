@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 NOW, BRIEF, QUIET, ASK = "now", "brief", "quiet", "ask"
+DAY_END = time(23, 59)      # how a date without a time is read
 LEAD = timedelta(hours=1)   # something starting just after the brief can't wait for it: there would be no time to act
 DISLIKED_SCORE = -3         # a kind of suggestion dismissed this often no longer interrupts
 _BULK_RE = re.compile(
@@ -50,10 +51,11 @@ class Decision:
 
 
 def when(value: datetime, now: datetime, tz: tzinfo) -> str:
-    """ "today at 15:00", "tomorrow at 07:30" or "Tue 29 Dec at 09:00" in the user's timezone."""
+    """ "today at 15:00", "tomorrow at 07:30" or "Tue 29 Dec at 09:00" in the user's timezone; only the day when the
+    time is DAY_END (a date without a time)."""
     local, today = value.astimezone(tz), now.astimezone(tz).date()
     day = {0: "today", 1: "tomorrow"}.get((local.date() - today).days, f"{local:%a} {local.day} {local:%b}")
-    return f"{day} at {local:%H:%M}"
+    return day if local.time() == DAY_END else f"{day} at {local:%H:%M}"
 
 
 def decide(f: Facts) -> Decision:
@@ -97,7 +99,7 @@ def parse_time(value: Any, tz: tzinfo = UTC) -> datetime | None:
     text = value.strip().replace("Z", "+00:00")
     try:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-            return datetime.combine(date.fromisoformat(text), time(23, 59), tz)
+            return datetime.combine(date.fromisoformat(text), DAY_END, tz)
         dt = datetime.fromisoformat(text)
     except ValueError:
         return None
@@ -122,18 +124,14 @@ def reads_like_bulk(item: dict) -> bool:
     return "list-id" in headers or bool(_BULK_RE.search(text))
 
 
-def subject_key(item: dict, kind: str) -> str | None:
-    """What an item is about, the same across its versions: the email thread or the calendar event."""
-    value = (item.get("thread_id") if kind == "gmail" else None) or item.get("id")
-    return str(value) if value else None
-
-
 def fingerprint(item: dict, kind: str) -> str:
-    """Changes only when something real about the item does: an event's name, time or place, a message's words."""
+    """Changes only when something real about the item does: an event's name, time or place; who wrote a message, its
+    subject or its words. The same message sent again has the same fingerprint."""
     if kind == "gcalendar":
         parts: Iterable[Any] = (item.get("summary"), _instant(item.get("start")), _instant(item.get("end")), item.get("location"))
     else:
-        parts = (item.get("body") or item.get("snippet") or item.get("summary"),)
+        subject = re.sub(r"^(\s*(re|fwd?)\s*:)+", "", str(item.get("subject") or item.get("name") or ""), flags=re.IGNORECASE)
+        parts = (item.get("sender_email") or item.get("from"), subject, item.get("body") or item.get("snippet") or item.get("summary"))
     text = "|".join(" ".join(str(p or "").lower().split())[:1000] for p in parts)
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 

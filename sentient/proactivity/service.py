@@ -21,7 +21,9 @@ Per new item (gmail ``new_email`` / gcalendar ``new_event`` / webhook call):
     5. proactive reasoner (v2 prompt + JSON schema)
     6. drop near-duplicates of suggestions still open; standardize the type (v2)
     7. learned threshold ``base - 0.05 * score`` clamped to [0.40, 0.95] (v2)
-    8. quiet hours (deferred, delivered afterwards) -> ``app.notify("proactive", ...)``
+    8. when to speak up (``timing.decide``, #574): now, kept for the next brief (``held``), or not at all (``dropped``)
+    9. quiet hours (deferred, delivered afterwards) -> ``app.notify("proactive", ...)``
+A calendar change that touches today skips 3 to 6: code writes that suggestion itself.
 Suggestions nobody acted on expire (``suggestion_ttl_hours``; calendar ones when the event starts).
 
 Integration contract used (guarded so this works before it exists):
@@ -38,6 +40,7 @@ import inspect
 import json
 import logging
 import re
+import sqlite3
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
@@ -52,7 +55,7 @@ except ImportError:  # pragma: no cover
 
 from sentient.integrations import redact
 from sentient.llm.provider import parse_json_loose
-from sentient.proactivity import followups, prompts
+from sentient.proactivity import followups, prompts, timing
 from sentient.proactivity.brief import BriefPlugin, DailyBrief
 from sentient.proactivity.prefilter import (
     event_pre_filter,
@@ -77,7 +80,12 @@ LIVE_SEARCH_MAX_CHARS = 4000  # longest look-up summary handed to the reasoner
 CONTEXT_EXCLUDED_PLUGINS = {"memory", "skills", "files", "core", BriefPlugin.id}
 ATTENTION_STATUSES = {"approval_pending", "clarification_pending", "waiting_for_user", "error", "completed_with_errors"}
 INACTIVE_TASK_STATUSES = {"archived", "cancelled", "declined", "completed"}
-OPEN_STATUSES = ("pending", "deferred")
+OPEN_STATUSES = ("pending", "deferred", "held")
+UNSEEN_STATUSES = ("dropped", "replaced")  # never shown, or superseded: they don't count as suggestions made
+HELD_MAX_DAYS = 7                 # a suggestion no brief showed in this long is out of date
+REPEAT_DAYS = 14                  # a suggestion passed on this recently makes the next one like it wait
+BRIEF_LATE = timedelta(minutes=15)  # a brief due this recently is about to run or running
+CHANGE_TYPE = "calendar_change"
 HEARTBEAT_TTL_HOURS = 12
 DUPLICATE_SIMILARITY = 0.8
 FOLLOWUP_SOURCES = ("gmail", "email_imap")  # email accounts follow-ups can read; followups.sources picks among them
@@ -164,6 +172,7 @@ class ProactiveEngine(Service):
         self._acting: set[str] = set()  # suggestions being approved or dismissed right now
         self._background: set[asyncio.Task] = set()
         self.brief = DailyBrief(self)
+        self.held_lock = asyncio.Lock()  # one at a time: a brief showing held suggestions, or the check on them
 
     @property
     def cfg(self):
@@ -213,6 +222,7 @@ class ProactiveEngine(Service):
         if self.cfg.enabled and self.cfg.followups.enabled and await self._followups_due(now):
             await self.run_followups(now=now)
         if self.cfg.enabled:
+            await self.check_held(now)
             await self.flush_deferred()
         await self.expire_stale(now)
         await self.brief.expire(now)
@@ -374,7 +384,29 @@ class ProactiveEngine(Service):
                 "UPDATE proactive_sources SET items_seen = items_seen + 1 WHERE source = ?", (source,)
             )
             return True
-        return False
+        return source == "gcalendar" and await self._event_changed(item)
+
+    async def _event_changed(self, item: dict) -> bool:
+        """A calendar event seen before counts as new again when its name, time or place changed (#574). What it was
+        before goes into ``changed_from``."""
+        store = self.app.store
+        row = await store.fetchone(
+            "SELECT item FROM proactive_seen WHERE source = 'gcalendar' AND item_id = ?", (str(item["id"]),)
+        )
+        try:
+            old = json.loads(row["item"]) if row and row["item"] else None
+        except ValueError:
+            old = None
+        if not isinstance(old, dict) or timing.fingerprint(old, "gcalendar") == timing.fingerprint(item, "gcalendar"):
+            return False
+        await store.execute(
+            "UPDATE proactive_seen SET item = ?, starts_at = ?, event_type = 'updated_event', seen_at = ?"
+            " WHERE source = 'gcalendar' AND item_id = ?",
+            (json.dumps(_trim_item(item, 1500), default=str), _to_utc_iso(event_start(item)), _iso(datetime.now(UTC)),
+             str(item["id"])),
+        )
+        item["changed_from"] = {k: old.get(k) for k in ("summary", "start", "end", "location")}
+        return True
 
     async def handle_item(self, source: str, item: dict, *, event_type: str | None = None) -> dict | None:
         """Run the suggestion pipeline for one new item (triggered tasks are the tasks package's job)."""
@@ -425,7 +457,8 @@ class ProactiveEngine(Service):
 
     async def _already_suggested(self, source: str, item_id: str) -> bool:
         row = await self.app.store.fetchone(
-            "SELECT 1 AS x FROM proactive_suggestions WHERE source = ? AND item_id = ? LIMIT 1", (source, item_id)
+            "SELECT 1 AS x FROM proactive_suggestions WHERE source = ? AND item_id = ? AND status != 'dropped' LIMIT 1",
+            (source, item_id),
         )
         return row is not None
 
@@ -436,12 +469,17 @@ class ProactiveEngine(Service):
         if source in EMAIL_SOURCES and redact.enabled(self.app):
             # the mail plugins already hide one-time codes and sign-in links; this keeps any other path safe too
             item = redact.hide_email_secrets(dict(item))
-        if item.get("id") and await self._already_suggested(source, str(item["id"])):
+        changed = kind == "gcalendar" and bool(item.get("changed_from"))
+        if item.get("id") and not changed and await self._already_suggested(source, str(item["id"])):
             log.info("%s item %s already produced a suggestion", source, item.get("id"))
             return None
         if not event_pre_filter(item, kind, await self._user_email(source)):
             log.info("proactive pre-filter discarded %s item %s", source, item.get("id"))
             return None
+        if changed and (result := self._change_today(item, now)) is not None:
+            return await self.handle_reasoner_result(
+                result, source=source, event_type="updated_event", item=item, now=now, stype=CHANGE_TYPE
+            )
         queries = await self.formulate_queries(source, event_type, item)
         scratchpad = await self.gather_context(source, event_type, item, queries)
         about = await self._user_model_context(f"{event_summary(item, kind)} {' '.join(queries.values())}")
@@ -485,8 +523,8 @@ class ProactiveEngine(Service):
         return str(out).strip()[:1500] if isinstance(out, str) and out.strip() else None
 
     async def _recent_descriptions(self, now: datetime, *, statuses: tuple[str, ...] | None = None, limit: int = 10) -> list[str]:
-        sql = "SELECT description FROM proactive_suggestions WHERE created_at >= ?"
-        params: list[Any] = [_iso(now - timedelta(hours=24))]
+        sql = f"SELECT description FROM proactive_suggestions WHERE created_at >= ? AND status NOT IN ({','.join('?' * len(UNSEEN_STATUSES))})"
+        params: list[Any] = [_iso(now - timedelta(hours=24)), *UNSEEN_STATUSES]
         if statuses:
             sql += f" AND status IN ({','.join('?' * len(statuses))})"
             params += list(statuses)
@@ -687,7 +725,7 @@ class ProactiveEngine(Service):
 
     async def handle_reasoner_result(
         self, result: dict, *, source: str, event_type: str, item: dict, context: dict | None = None,
-        now: datetime | None = None,
+        now: datetime | None = None, stype: str | None = None,
     ) -> dict | None:
         now = now or datetime.now(UTC)
         if not isinstance(result, dict) or not result.get("actionable"):
@@ -695,19 +733,16 @@ class ProactiveEngine(Service):
         description = " ".join(str(result.get("suggestion_description") or "").split())
         if not description:
             return None
-        if any(similar(description, d) for d in await self._recent_descriptions(now, statuses=OPEN_STATUSES, limit=50)):
+        if await self._repeats_open(description, source, item, now):
             log.info("suggestion %r duplicates one still open", description)
             return None
         try:
             confidence = max(0.0, min(1.0, float(result.get("confidence_score") or 0.0)))
         except (TypeError, ValueError):
             confidence = 0.0
-        stype = await self.standardize_type(str(result.get("suggestion_type_description") or description))
+        stype = stype or await self.standardize_type(str(result.get("suggestion_type_description") or description))
         score = (await self.preference_scores()).get(stype, 0)
         threshold = self.threshold_for(score)
-        if confidence < threshold:
-            log.info("suggestion %s suppressed: confidence %.2f < threshold %.2f", stype, confidence, threshold)
-            return None
         details = result.get("suggestion_action_details")
         kind = source_kind(source)
         source_event = {
@@ -734,32 +769,182 @@ class ProactiveEngine(Service):
             "universal_search_results": (context or {}).get("universal_search_results"),
             "trigger_event": {"event_type": source, "event": event_type, "summary": source_event["summary"], "url": item.get("url")},
         }
-        return await self._deliver(payload, pruned, threshold=threshold, now=now)
+        return await self._deliver(payload, pruned, threshold=threshold, now=now, item=item)
 
     def _quiet(self, now: datetime) -> bool:
         spec = self.cfg.quiet_hours
         return bool(spec) and in_quiet_hours(spec, now.astimezone(resolve_tz(self.app.config.assistant.timezone)))
 
-    async def _deliver(self, payload: dict, context: dict, *, threshold: float, now: datetime) -> dict:
-        s = payload["suggestion"]
-        sid = new_id()
-        record = {
-            "id": sid, "notification_id": None, "status": "deferred", "threshold": threshold,
-            "suggestion": s,
+    async def _repeats_open(self, description: str, source: str, item: dict, now: datetime) -> bool:
+        """The same suggestion is still open. One about this very event before it changed doesn't count: the new one
+        replaces it."""
+        rows = await self.app.store.fetchall(
+            "SELECT description, source, item_id FROM proactive_suggestions WHERE status = 'held'"
+            " OR (status IN ('pending', 'deferred') AND created_at >= ?) ORDER BY created_at DESC LIMIT 50",
+            (_iso(now - timedelta(hours=24)),),
+        )
+        own = (source, str(item.get("id"))) if item.get("changed_from") else None
+        return any(similar(description, r["description"]) for r in rows if (r["source"], r["item_id"]) != own)
+
+    def _change_today(self, item: dict, now: datetime) -> dict | None:
+        """The suggestion for a calendar event that changed and is, or was, today; None for any other change."""
+        tz = resolve_tz(self.app.config.assistant.timezone)
+        old = item.get("changed_from") or {}
+        before, after = timing.parse_time(old.get("start"), tz), timing.parse_time(item.get("start"), tz)
+        today = now.astimezone(tz).date()
+        if after is None or after < now or today not in {d.astimezone(tz).date() for d in (before, after) if d}:
+            return None
+        name = " ".join(str(item.get("summary") or "An event").split())[:80]
+
+        def at(value: datetime) -> str:
+            return timing.when(value, now, tz)
+
+        new = at(after)
+        if before is None or before == after:
+            what = f'"{name}" {new} changed'
+            if item.get("location") and item.get("location") != old.get("location"):
+                what = f'"{name}" {new} is now in {" ".join(str(item["location"]).split())[:60]}'
+        else:
+            what = f'"{name}" moved from {at(before)} to {new}'
+        return {
+            "actionable": True, "confidence_score": 1.0,
+            "suggestion_description": f"{what}. Check your day for clashes?",
+            "reasoning": "Something on today's calendar changed.",
+            "suggestion_action_details": {
+                "action_type": "check_calendar_clashes", "event": name, "start": item.get("start"), "end": item.get("end"),
+                "instructions": "Look at the calendar around the new time, say what clashes and what to prepare. "
+                                "Do not move or change anything.",
+            },
         }
+
+    async def next_brief_at(self, now: datetime) -> datetime | None:
+        """When the next Daily or Evening Brief runs; None when none is set up or they are paused."""
+        times = []
+        for kind in ("morning", "evening"):
+            task = await self.brief.task(kind)
+            at = timing.parse_time((task or {}).get("next_execution_at"))
+            if task and task.get("enabled") and at is not None and at > now - BRIEF_LATE:
+                times.append(max(at, now))
+        return min(times, default=None)
+
+    async def _facts(self, s: dict, item: dict, fingerprint: str, now: datetime) -> timing.Facts:
+        """What code knows about a suggestion's urgency (``timing.decide``)."""
+        source = s["source_event"]["source"]
+        kind, tz = source_kind(source), resolve_tz(self.app.config.assistant.timezone)
+        rows = await self.app.store.fetchall(
+            "SELECT description, status, source, fingerprint, actioned_at FROM proactive_suggestions"
+            " WHERE (status = 'dismissed' OR (status = 'expired' AND delivered_at IS NOT NULL)) AND actioned_at >= ?"
+            " ORDER BY actioned_at DESC LIMIT 200",
+            (_iso(now - timedelta(days=max(REPEAT_DAYS, self.cfg.dismissed_quiet_days))),),
+        )
+        quiet_since = _iso(now - timedelta(days=self.cfg.dismissed_quiet_days))
+        dismissed = next((r["actioned_at"] for r in rows if r["status"] == "dismissed" and r["source"] == source
+                          and r["fingerprint"] == fingerprint and r["actioned_at"] >= quiet_since), None)
+        repeat_since = _iso(now - timedelta(days=REPEAT_DAYS))
+        follow_up = s.get("follow_up") if isinstance(s.get("follow_up"), dict) else {}
+        waiting_on_you = follow_up.get("kind") == followups.WAITING_ON_YOU
+        return timing.Facts(
+            now=now, next_brief=await self.next_brief_at(now), source=source, tz=tz,
+            due_at=timing.due_time(item, kind, tz), starts=kind == "gcalendar",
+            changed_today=s["suggestion_type"] == CHANGE_TYPE,
+            person_waiting=str(follow_up.get("person") or "Someone") if waiting_on_you else "",
+            waiting_on_them=bool(follow_up) and not waiting_on_you,
+            bulk=kind == "gmail" and not follow_up and timing.reads_like_bulk(item),
+            repeats=sum(1 for r in rows if r["actioned_at"] >= repeat_since and similar(s["description"], r["description"])),
+            type_score=(await self.preference_scores()).get(s["suggestion_type"], 0),
+            dismissed_at=timing.parse_time(dismissed),
+        )
+
+    async def _deliver(self, payload: dict, context: dict, *, threshold: float, now: datetime, item: dict) -> dict | None:
+        """Decide when the suggestion is told and store that before anything is sent. None when it stays quiet."""
+        s = payload["suggestion"]
+        source = s["source_event"]["source"]
+        # every check-in looks the same from outside: what it suggests is what makes it the same one
+        fingerprint = timing.fingerprint({"summary": s["description"]} if source == "heartbeat" else item, source_kind(source))
+        facts = await self._facts(s, item, fingerprint, now)
+        if s["confidence"] < threshold:
+            decision = timing.Decision(timing.QUIET, "Sentient wasn't sure enough that it would help "
+                                                     f"({s['confidence']:.0%} sure, it needs {threshold:.0%})")
+        else:
+            decision = timing.decide(facts)
+        unclear = decision.outcome == timing.ASK
+        if unclear:
+            decision = timing.answered(None)  # kept for the brief until the model says otherwise
+        status = {timing.NOW: "deferred", timing.BRIEF: "held", timing.QUIET: "dropped"}[decision.outcome]
+        payload["timing"] = {"decision": decision.outcome, "reason": decision.reason}
+        sid = new_id()
         await self.app.store.execute(
-            "INSERT INTO proactive_suggestions(id, suggestion_type, description, status, confidence, threshold, source,"
-            " event_type, item_id, payload, context, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO proactive_suggestions(id, notification_id, suggestion_type, description, status, confidence,"
+            " threshold, source, event_type, item_id, payload, context, created_at, decision, reason, fingerprint, due_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                sid, s["suggestion_type"], s["description"], "deferred", s["confidence"], threshold,
-                s["source_event"]["source"], s["source_event"]["event_type"], s["source_event"].get("item_id"),
+                sid, new_id(), s["suggestion_type"], s["description"], status, s["confidence"], threshold,
+                source, s["source_event"]["event_type"], s["source_event"].get("item_id"),
                 json.dumps(payload, default=str), json.dumps(context, default=str)[:20_000], _iso(now),
+                decision.outcome, decision.reason, fingerprint, _iso(facts.due_at) if facts.due_at else None,
             ),
         )
+        log.info("suggestion %s (%s): %s, %s", sid, s["suggestion_type"], decision.outcome, decision.reason)
+        if status == "dropped":
+            return None
+        if item.get("changed_from"):
+            await self._replace_older(sid, source, s["source_event"].get("item_id"), now)
+        record = {"id": sid, "notification_id": None, "status": status, "threshold": threshold, "suggestion": s}
+        if unclear:
+            answer = await self._ask_timing(s, item, facts)
+            if answer is None or not await self._decide_again(sid, payload, timing.answered(answer), now):
+                return record
+            status = record["status"] = "deferred" if answer == timing.NOW else "held"
+        if status == "held":
+            return record
         if self._quiet(now):
             log.info("quiet hours: suggestion %s deferred", sid)
             return record
         return await self._notify(sid, payload, record)
+
+    async def _ask_timing(self, s: dict, item: dict, facts: timing.Facts) -> str | None:
+        """One short question for the fast model; None when it gives no usable answer."""
+        body = item.get("body") or item.get("snippet") or item.get("description") or ""
+        text = body if isinstance(body, str) else json.dumps(body, default=str, ensure_ascii=False)
+        about = str(s["source_event"].get("summary") or "")
+        try:
+            reply = await self.app.llm.complete_text("fast", timing.ask_messages(s["description"], about, text, facts))
+        except Exception as exc:
+            log.warning("asking when to tell a suggestion failed: %s", exc)
+            return None
+        return timing.parse_answer(reply)
+
+    async def _decide_again(self, sid: str, payload: dict, decision: timing.Decision, now: datetime) -> bool:
+        """Change a held suggestion's decision. False when a brief took it, or it was settled, in the meantime."""
+        payload["timing"] = {"decision": decision.outcome, "reason": decision.reason}
+        cur = await self.app.store.execute(
+            "UPDATE proactive_suggestions SET status = ?, decision = ?, reason = ?, payload = ?, delivered_at = ?"
+            " WHERE id = ? AND status = 'held' AND brief_id IS NULL",
+            ("deferred" if decision.outcome == timing.NOW else "held", decision.outcome, decision.reason,
+             json.dumps(payload, default=str), _iso(now) if decision.outcome == timing.NOW else None, sid),
+        )
+        return cur.rowcount > 0
+
+    async def _replace_older(self, sid: str, source: str, item_id: str | None, now: datetime) -> None:
+        """The event changed: suggestions about how it was before are out of date."""
+        rows = await self.app.store.fetchall(
+            "SELECT id, notification_id FROM proactive_suggestions WHERE source = ? AND item_id = ? AND id != ?"
+            " AND status IN ('pending', 'deferred', 'held')", (source, item_id, sid),
+        )
+        for r in rows:
+            await self.app.store.execute(
+                "UPDATE proactive_suggestions SET status = 'replaced', actioned_at = ? WHERE id = ?", (_iso(now), r["id"])
+            )
+            await self._expire_note(r["notification_id"])
+
+    async def _expire_note(self, notification_id: str | None) -> None:
+        if not notification_id:
+            return
+        with contextlib.suppress(Exception):
+            note = await self.app.notifications.get(notification_id)
+            if note is not None and note["payload"].get("status", "pending") == "pending":
+                await self.app.notifications.update_payload(notification_id, {**note["payload"], "status": "expired"})
+                await self.app.notifications.mark_read(notification_id)
 
     @staticmethod
     def notification_title(suggestion: dict) -> str:
@@ -773,25 +958,46 @@ class ProactiveEngine(Service):
         title = f"{label}: {about}"
         return title if len(title) <= 90 else title[:89].rstrip() + "…"
 
-    async def _notify(self, sid: str, payload: dict, record: dict) -> dict:
-        s = payload["suggestion"]
-        message = followups.notification_message(s) if s.get("follow_up") else s["description"]
-        note = await self.app.notify("proactive", message, title=self.notification_title(s), payload=payload)
-        await self.app.store.execute(
-            "UPDATE proactive_suggestions SET notification_id = ?, status = 'pending' WHERE id = ?", (note["id"], sid)
+    async def _notify(
+        self, sid: str, payload: dict, record: dict, *, silent: bool = False, settle: bool = True
+    ) -> dict:
+        """Post the suggestion under the notification id its row reserved. After a power cut in the middle the note
+        is there or it is not, so it is never posted twice and never lost. ``silent``: listed without an alert.
+        ``settle=False`` leaves the row as it is, for a brief that isn't posted yet."""
+        store, s = self.app.store, payload["suggestion"]
+        await store.execute(
+            "UPDATE proactive_suggestions SET notification_id = ? WHERE id = ? AND notification_id IS NULL", (new_id(), sid)
         )
-        return {**record, "notification_id": note["id"], "status": "pending"}
+        row = await store.fetchone("SELECT notification_id FROM proactive_suggestions WHERE id = ?", (sid,))
+        if row is None:  # its app was disconnected and forgotten in the meantime
+            return record
+        nid = row["notification_id"]
+        if await self.app.notifications.get(nid) is None:
+            message = followups.notification_message(s) if s.get("follow_up") else s["description"]
+            with contextlib.suppress(sqlite3.IntegrityError):  # the periodic check posted it a moment ago
+                await self.app.notifications.create(
+                    "proactive", message, title=self.notification_title(s), payload=payload, notification_id=nid,
+                    silent=silent,
+                )
+        if not settle:
+            return record
+        await store.execute(
+            "UPDATE proactive_suggestions SET status = 'pending', delivered_at = ? WHERE id = ? AND status IN ('deferred', 'held')",
+            (_iso(datetime.now(UTC)), sid),
+        )
+        return {**record, "notification_id": nid, "status": "pending"}
 
     async def flush_deferred(self, now: datetime | None = None) -> int:
         now = now or datetime.now(UTC)
         if self._quiet(now):
             return 0
         rows = await self.app.store.fetchall(
-            "SELECT id, payload, threshold, created_at FROM proactive_suggestions WHERE status = 'deferred' ORDER BY created_at"
+            "SELECT id, payload, threshold, created_at, delivered_at FROM proactive_suggestions WHERE status = 'deferred'"
+            " ORDER BY created_at"
         )
         sent = 0
         for r in rows:
-            if r["created_at"] < _iso(now - timedelta(hours=24)):
+            if (r["delivered_at"] or r["created_at"]) < _iso(now - timedelta(hours=24)):
                 await self.app.store.execute("UPDATE proactive_suggestions SET status = 'expired' WHERE id = ?", (r["id"],))
                 continue
             payload = json.loads(r["payload"])
@@ -799,33 +1005,100 @@ class ProactiveEngine(Service):
             sent += 1
         return sent
 
+    # ------------------------------------------------------------------ suggestions kept for the brief (#574)
+    async def held(self, limit: int, *, also: set[str] | None = None) -> list[dict]:
+        """Suggestions waiting for the next brief, what is due soonest first, then oldest first. ``also``: ones an
+        earlier copy of the same brief showed, while they are still unanswered."""
+        if not self.cfg.enabled:
+            return []
+        ids = sorted(also or ())
+        rows = await self.app.store.fetchall(
+            "SELECT id, notification_id, item_id, payload, reason FROM proactive_suggestions WHERE status = 'held'"
+            f" OR (status = 'pending' AND id IN ({','.join('?' * len(ids))}))"
+            " ORDER BY status = 'pending' DESC, due_at IS NULL, due_at, created_at LIMIT ?", [*ids, limit],
+        )
+        return [{**dict(r), "suggestion": json.loads(r["payload"])["suggestion"]} for r in rows]
+
+    async def claim_held(self, ids: list[str], brief_id: str) -> None:
+        """Before a brief is posted: note which brief shows these, then list each one so its buttons work."""
+        for sid in ids:
+            await self.app.store.execute(
+                "UPDATE proactive_suggestions SET brief_id = ? WHERE id = ? AND status = 'held'", (brief_id, sid)
+            )
+        for sid in ids:
+            await self._list_held(sid, settle=False)
+
+    async def settle_held(self, brief_id: str) -> None:
+        """The brief is posted: what it shows now waits for the user's answer."""
+        for r in await self.app.store.fetchall(
+            "SELECT id FROM proactive_suggestions WHERE status = 'held' AND brief_id = ?", (brief_id,)
+        ):
+            await self._list_held(r["id"])
+
+    async def _list_held(self, sid: str, *, settle: bool = True) -> None:
+        row = await self.app.store.fetchone(
+            "SELECT payload, status FROM proactive_suggestions WHERE id = ?", (sid,)
+        )
+        if row is None or row["status"] != "held":
+            return
+        await self._notify(sid, json.loads(row["payload"]), {"id": sid}, silent=True, settle=settle)
+
+    async def check_held(self, now: datetime | None = None) -> None:
+        """Every minute: finish or take back what a brief was showing when the power went, tell now what can no longer
+        wait for the next brief, and list the rest quietly when no brief is coming any more."""
+        now = now or datetime.now(UTC)
+        async with self.held_lock:
+            store = self.app.store
+            for r in await store.fetchall(
+                "SELECT DISTINCT brief_id FROM proactive_suggestions WHERE status = 'held' AND brief_id IS NOT NULL"
+            ):
+                if await self.app.notifications.get(r["brief_id"]) is not None:
+                    await self.settle_held(r["brief_id"])
+                else:  # that brief was never posted
+                    await store.execute(
+                        "UPDATE proactive_suggestions SET brief_id = NULL WHERE status = 'held' AND brief_id = ?", (r["brief_id"],)
+                    )
+            rows = await store.fetchall("SELECT id, payload, due_at FROM proactive_suggestions WHERE status = 'held'")
+            if not rows:
+                return
+            next_brief, tz = await self.next_brief_at(now), resolve_tz(self.app.config.assistant.timezone)
+            for r in rows:
+                if next_brief is None:
+                    await self._list_held(r["id"])
+                    continue
+                due = timing.parse_time(r["due_at"])
+                if due is None or not now < due <= next_brief:
+                    continue
+                payload = json.loads(r["payload"])
+                starts = payload["suggestion"]["source_event"].get("source") == "gcalendar"
+                again = timing.decide(timing.Facts(now=now, next_brief=next_brief, due_at=due, starts=starts, tz=tz))
+                await self._decide_again(r["id"], payload, again, now)  # sent by flush_deferred, after quiet hours
+
     async def expire_stale(self, now: datetime | None = None) -> int:
         """Expire pending suggestions nobody acted on: after ``suggestion_ttl_hours`` (check-ins after
         12 h at most), and calendar suggestions once their event has started."""
         now = now or datetime.now(UTC)
         store = self.app.store
         rows = await store.fetchall(
-            "SELECT s.id, s.notification_id, s.source, s.created_at, seen.starts_at FROM proactive_suggestions s"
+            "SELECT s.id, s.notification_id, s.source, s.status, s.created_at, s.delivered_at, seen.starts_at"
+            " FROM proactive_suggestions s"
             " LEFT JOIN proactive_seen seen ON seen.source = s.source AND seen.item_id = s.item_id"
-            " WHERE s.status = 'pending'"
+            " WHERE s.status = 'pending' OR (s.status = 'held' AND s.brief_id IS NULL)"
         )
         ttl = self.cfg.suggestion_ttl_hours
         expired = 0
         for r in rows:
             hours = min(ttl, HEARTBEAT_TTL_HOURS) if r["source"] == "heartbeat" else ttl
-            stale = r["created_at"] < _iso(now - timedelta(hours=hours))
+            if r["status"] == "held":  # nobody has seen it yet: it waits for its brief, within reason
+                hours = HELD_MAX_DAYS * 24
+            stale = (r["delivered_at"] or r["created_at"]) < _iso(now - timedelta(hours=hours))
             started = r["source"] == "gcalendar" and r["starts_at"] and r["starts_at"] <= _iso(now)
             if not (stale or started):
                 continue
             await store.execute(
                 "UPDATE proactive_suggestions SET status = 'expired', actioned_at = ? WHERE id = ?", (_iso(now), r["id"])
             )
-            if r["notification_id"]:
-                with contextlib.suppress(Exception):
-                    note = await self.app.notifications.get(r["notification_id"])
-                    if note is not None and note["payload"].get("status", "pending") == "pending":
-                        await self.app.notifications.update_payload(r["notification_id"], {**note["payload"], "status": "expired"})
-                        await self.app.notifications.mark_read(r["notification_id"])
+            await self._expire_note(r["notification_id"])
             expired += 1
         return expired
 
@@ -947,7 +1220,6 @@ class ProactiveEngine(Service):
         threshold = self.threshold_for((await self.preference_scores()).get(stype, 0))
         if decision.confidence < threshold:
             log.info("follow-up %s suppressed: confidence %.2f < threshold %.2f", stype, decision.confidence, threshold)
-            return None
         payload = {
             "suggestion": followups.suggestion_for(c, decision, confidence=decision.confidence),
             "status": "pending",
@@ -955,7 +1227,7 @@ class ProactiveEngine(Service):
         }
         context = {"follow_up": {"kind": c.kind, "thread_id": c.thread.get("thread_id"), "days_waiting": c.days,
                                  "last_message_at": c.last.get("date")}}
-        return await self._deliver(payload, context, threshold=threshold, now=now)
+        return await self._deliver(payload, context, threshold=threshold, now=now, item=c.last)
 
     # ------------------------------------------------------------------ feedback & preferences
     async def preference_scores(self) -> dict[str, int]:
@@ -1097,14 +1369,17 @@ class ProactiveEngine(Service):
                 }
             )
         n = await self.app.store.fetchone(
-            "SELECT COUNT(*) AS n FROM proactive_suggestions WHERE created_at >= ? AND status != 'expired'",
+            "SELECT COUNT(*) AS n FROM proactive_suggestions WHERE created_at >= ?"
+            " AND status NOT IN ('expired', 'held', 'dropped', 'replaced')",
             (self._local_midnight_iso(now),),
         )
+        held = await self.app.store.fetchone("SELECT COUNT(*) AS n FROM proactive_suggestions WHERE status = 'held'")
         return {
             "enabled": self.cfg.enabled,
             "last_poll_at": {s["source"]: s["last_poll_at"] for s in sources},
             "sources": sources,
             "suggestions_today": int(n["n"]) if n else 0,
+            "held_for_brief": int(held["n"]) if held else 0,
             "quiet_now": self._quiet(now),
             "heartbeat_minutes": self.cfg.heartbeat_minutes,
             "followups": {
@@ -1120,7 +1395,8 @@ class ProactiveEngine(Service):
     # ------------------------------------------------------------------ heartbeat
     async def heartbeats_today(self, now: datetime) -> int:
         row = await self.app.store.fetchone(
-            "SELECT COUNT(*) AS n FROM proactive_suggestions WHERE source = 'heartbeat' AND created_at >= ?",
+            "SELECT COUNT(*) AS n FROM proactive_suggestions WHERE source = 'heartbeat' AND created_at >= ?"
+            " AND status != 'dropped'",
             (self._local_midnight_iso(now),),
         )
         return int(row["n"]) if row else 0

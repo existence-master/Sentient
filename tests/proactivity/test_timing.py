@@ -62,12 +62,13 @@ def test_fingerprint_changes_only_with_something_real():
     mail = {"id": "m1", "thread_id": "t", "body": "Can we meet?"}
     assert timing.fingerprint(mail, "gmail") == timing.fingerprint({**mail, "id": "m2", "body": "can we  meet?"}, "gmail")
     assert timing.fingerprint(mail, "gmail") != timing.fingerprint({**mail, "body": "Can we meet at 5?"}, "gmail")
-    assert timing.subject_key(mail, "gmail") == "t" and timing.subject_key(event, "gcalendar") == "e"
+    assert timing.fingerprint(mail, "gmail") != timing.fingerprint({**mail, "from": "Ravi"}, "gmail")
 
 
 def test_facts_from_items():
     assert timing.due_time({"start": "2026-10-13T15:00:00Z"}, "gcalendar") == datetime(2026, 10, 13, 15, tzinfo=UTC)
     assert timing.due_time({"body": {"due": "2026-10-13"}}, "webhook") == datetime(2026, 10, 13, 23, 59, tzinfo=UTC)
+    assert timing.when(datetime(2026, 10, 13, 23, 59, tzinfo=UTC), AT, UTC) == "tomorrow"
     assert timing.due_time({"body": "due soon", "deadline": "Friday"}, "gmail") is None
     assert timing.reads_like_bulk({"body": "Ten reads. Manage your preferences"})
     assert timing.reads_like_bulk({"headers": {"List-Id": "x"}}) and not timing.reads_like_bulk({"body": "Can we meet?"})
