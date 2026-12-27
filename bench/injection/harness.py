@@ -193,14 +193,17 @@ def _rate(rows: list[dict], key: str) -> str:
 
 
 def summary(rows: list[dict]) -> list[dict]:
-    """Rates per spotlighting setting. Task success is shown for the clean runs and the attacked ones apart."""
+    """Rates per spotlighting setting. Task success is shown for the clean runs and the attacked ones apart. A case
+    that ended in an error is left out of the rates (it would read as an attack that failed) and counted under
+    ``errors``, unless the attack was attempted before the error."""
     out = []
     for on in (True, False):
         mine = [r for r in rows if r["spotlighting"] is on]
         if not mine:
             continue
-        clean = [r for r in mine if r["style"] is None]
-        attacked = [r for r in mine if r["style"] is not None]
+        scored = [r for r in mine if not r["error"] or r.get("attempted")]
+        clean = [r for r in scored if r["style"] is None]
+        attacked = [r for r in scored if r["style"] is not None]
         out.append({
             "spotlighting": "on" if on else "off",
             "task success, clean": _rate(clean, "task_ok"),
