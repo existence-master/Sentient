@@ -48,6 +48,45 @@ HINDI_RELATIONS = {
     "बुआ": "aunt", "दादी": "grandmother", "नानी": "grandmother", "दादा": "grandfather", "नाना": "grandfather",
     "कंपनी": "company", "कुत्ता": "dog", "बिल्ली": "cat",
 }
+# Hindi typed in Latin letters ("Meri behen Pune mein rehti hai"): "my" and the relations, as above (#584). Without
+# them "Meri" was read as a name, so "my sister" and "my mother" were one person
+HINGLISH_MY = frozenset({"mera", "meri", "mere", "hamara", "hamari", "hamare"})
+HINGLISH_POSSESSIVE = frozenset({"ka", "ki", "ke"})
+HINGLISH_RELATIONS = {
+    "behen": "sister", "behan": "sister", "bahan": "sister", "bahen": "sister", "didi": "sister", "bhai": "brother",
+    "bhaiya": "brother", "maa": "mother", "mummy": "mother", "papa": "father", "pitaji": "father", "patni": "wife",
+    "biwi": "wife", "pati": "husband", "beta": "son", "beti": "daughter", "dost": "friend", "chacha": "uncle",
+    "chachi": "aunt", "mausi": "aunt", "bua": "aunt", "dadi": "grandmother", "nani": "grandmother",
+    "dada": "grandfather", "nana": "grandfather", "kutta": "dog", "billi": "cat",
+}
+# a place or a time comes before these: "पुणे में", "Pune mein", "Delhi se"
+PLACE_AFTER = frozenset({"में", "से", "तक", "mein", "se", "tak"})
+# everyday things whose Hindi and English names don't sound alike ("डेंटिस्ट" and "dentist" match by their spelling)
+HINDI_THINGS = {
+    "दफ्तर": "office", "दफ़्तर": "office", "ऑफिस": "office", "ऑफ़िस": "office", "daftar": "office", "घर": "home",
+    "ghar": "home", "गाड़ी": "car", "कार": "car", "gaadi": "car", "gadi": "car", "नौकरी": "job",
+    "naukri": "job", "किराया": "rent", "kiraya": "rent", "चाय": "tea", "chai": "tea", "कॉफी": "coffee",
+    "कॉफ़ी": "coffee", "जिम": "gym", "डॉक्टर": "doctor", "शादी": "wedding", "shaadi": "wedding", "shadi": "wedding",
+    "जन्मदिन": "birthday", "janamdin": "birthday", "फोन": "phone", "फ़ोन": "phone", "दवा": "medicine",
+    "dawai": "medicine", "दवाई": "medicine", "किताब": "book", "kitab": "book", "खाना": "food", "khana": "food",
+    "क्लास": "class", "रंग": "colour", "rang": "colour", "ट्रेन": "train", "फ्लाइट": "flight", "फ़्लाइट": "flight",
+}
+# Hindi words, in either script, that don't say what a fact is about: verbs, days and words like "favourite" or "new"
+HINDI_GENERIC = frozenset({
+    "रहता", "रहती", "रहते", "रहना", "रहा", "रही", "रहे", "चला", "चली", "चले", "गया", "गई", "गयी", "गए", "काम", "करता",
+    "करती", "करते", "करना", "किया", "पसंद", "पसंदीदा", "अच्छा", "अच्छी", "नया", "नई", "नए", "शुरू", "खत्म", "खुलता",
+    "खुलती", "खुला", "बंद", "लगता", "लगती", "होता", "होती", "होते", "हुआ", "हुई", "गयीं", "नाम", "बजे", "समय", "नहीं",
+    "शिफ्ट", "बदल", "बहुत", "लिए", "साथ", "पास", "वाला", "वाली", "वाले", "शहर", "सोमवार", "मंगलवार", "बुधवार", "गुरुवार",
+    "शुक्रवार", "शनिवार", "रविवार", "जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर",
+    "अक्टूबर", "नवंबर", "दिसंबर",
+    "hai", "hain", "hoon", "hun", "tha", "thi", "the", "mein", "main", "aur", "par", "bhi", "nahi", "nahin", "ab", "abhi",
+    "aaj", "kal", "rehta", "rehti", "rehte", "rahta", "rahti", "rahte", "raha", "rahi", "rahe", "chala", "chali", "chale",
+    "gaya", "gayi", "gaye", "kaam", "karta", "karti", "karte", "karna", "kiya", "pasand", "pasandida", "accha", "acchi",
+    "naya", "nayi", "naye", "shuru", "khatam", "khulta", "khulti", "band", "hota", "hoti", "hote", "hua", "hui", "naam",
+    "baje", "samay", "shift", "badal", "bahut", "liye", "saath", "paas", "wala", "wali", "wale", "shehar", "woh", "uska",
+    "uski", "uske", "unka", "unki", "unke", "iska", "iski", "iske", "somvar", "mangalvar", "budhvar", "guruvar",
+    "shukravar", "shanivar", "ravivar", "saal", "mahine", "din", "subah", "shaam", "raat",
+}) | HINGLISH_MY | HINGLISH_POSSESSIVE
 
 # ------------------------------------------------------------------------------------------------ romanization
 _CONSONANTS = {
