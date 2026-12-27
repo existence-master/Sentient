@@ -36,8 +36,12 @@ export function NotificationFeed({
 }) {
   const { data, isLoading, isError, error, refetch } = useNotifications()
   const [filter, setFilter] = useState<FeedFilter>(initialFilter)
-  // the Daily Brief has its own card at the top instead of a row in the feed
-  const list = useMemo(() => (data?.notifications ?? []).filter((n) => n.kind !== 'brief'), [data])
+  const { data: brief } = useBrief()
+  // the Daily Brief has its own card at the top instead of a row in the feed, and so do the suggestions it shows
+  const list = useMemo(() => {
+    const held = new Set(brief?.today?.items.filter((i) => i.section === 'held').map((i) => i.notification_id))
+    return (data?.notifications ?? []).filter((n) => n.kind !== 'brief' && !held.has(n.id))
+  }, [data, brief])
 
   const counts = useMemo(() => {
     const c = {} as Record<FeedFilter, number>

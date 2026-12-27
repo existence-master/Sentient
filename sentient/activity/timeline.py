@@ -217,7 +217,7 @@ class Timeline:
         limit = max(1, min(int(limit or 50), MAX_LIMIT))
         cur = decode_cursor(before)
         sources: list[Source] = [
-            self._chat_tools, self._chat_events, self._channel_replies, self._channel_deliveries, self._task_runs, self._script_checks, self._notifications,
+            self._chat_tools, self._chat_events, self._channel_replies, self._channel_deliveries, self._task_runs, self._script_checks, self._notifications, self._suggestions_held,
             self._reminders_past, self._facts, self._forgets, self._dreams, self._skills, self._backups_past, self._always_allowed, self._cost,
             self._file_snapshots,
         ]
@@ -818,6 +818,9 @@ class Timeline:
             why = (f"Something in {words.app_label(app, self.app.registry)}" + (f": {what}" if what else "")) if app else \
                 "It noticed something you might want done"
             detail = {"approved": "You said yes", "dismissed": "You dismissed it", "expired": "It expired"}.get(status)
+            timing = payload.get("timing") if isinstance(payload.get("timing"), dict) else {}
+            if timing.get("decision") == "now" and timing.get("reason"):  # why it didn't wait for the brief (#574)
+                why = f"{why}. {timing['reason']}"
             state = {"approved": "done", "dismissed": "declined", "expired": "stopped"}.get(status, "waiting")
         elif kind == "backup":
             item_kind, item_title, state = "backups", "A backup didn't work", "failed"
@@ -838,6 +841,33 @@ class Timeline:
         app_id, label = self._app(app)
         return Item(id=row["_key"], kind=item_kind, at=row["_at"], title=item_title, why=why, detail=detail,
                     status=state, app=app_id, app_label=label, ref=ref)
+
+    # -- suggestions that didn't interrupt: kept for the brief, or not made (#574)
+    async def _suggestions_held(self, cur: Cursor | None, n: int, query: Query) -> tuple[list[Item], Cursor | None]:
+        if not query.wants("notifications"):
+            return [], None
+        where, params = ["decision IN ('brief', 'quiet')"], []
+        if query.q:
+            where.append("(description LIKE ? ESCAPE '\\' OR reason LIKE ? ESCAPE '\\')")
+            params += [query.like()] * 2
+
+        def build(row: Any) -> Item:
+            kept = row["decision"] == "brief"
+            app_id, label = self._app(None if row["source"] == "heartbeat" else row["source"])
+            return Item(
+                id=row["_key"], kind="notifications", at=row["_at"],
+                title=("Kept for your brief: " if kept else "Stayed quiet about: ") + words.short(row["description"], 100),
+                why=row["reason"], status="waiting" if row["status"] == "held" else "done" if kept else "stopped",
+                app=app_id, app_label=label,
+                ref={"type": "notification", "id": row["notification_id"]} if row["delivered_at"] else None,
+            )
+
+        return await self._sql(
+            select="SELECT created_at AS _at, ('sug:' || id) AS _key, notification_id, description, source, status, decision,"
+                   " reason, delivered_at FROM proactive_suggestions",
+            where=where, params=params, ts="created_at", key="('sug:' || id)", build=build, cur=cur, n=n, query=query,
+            filtered=True,
+        )
 
     # -- timers and reminders that went off or were cancelled (#150)
     def _reminder_where(self, row: Any) -> str:

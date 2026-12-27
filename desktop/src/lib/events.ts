@@ -159,7 +159,13 @@ export function installDomainEvents(qc: QueryClient): () => void {
     live.onDomain('notification.updated', (e) => {
       const n = e.data
       qc.setQueryData<NotificationList>(qk.notifications, (old) =>
-        old ? { ...old, notifications: old.notifications.map((x) => (x.id === n.id ? n : x)) } : old
+        old
+          ? {
+              ...old,
+              // a suggestion shown in the brief is listed without an alert, so this is the first the window hears of it
+              notifications: old.notifications.some((x) => x.id === n.id) ? old.notifications.map((x) => (x.id === n.id ? n : x)) : [n, ...old.notifications]
+            }
+          : old
       )
       useNotificationStore.getState().update(n)
       if (n.kind === 'brief') refreshBrief()

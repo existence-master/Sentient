@@ -46,7 +46,7 @@ async def suggest(app, item, result=ACTIONABLE, stype="save_reading", answer: st
 
 
 async def rows(app, columns="status, decision, reason, notification_id, brief_id"):
-    return [dict(r) for r in await app.store.fetchall(f"SELECT {columns} FROM proactive_suggestions ORDER BY created_at, rowid")]
+    return [dict(r) for r in await app.store.fetchall(f"SELECT {columns} FROM proactive_suggestions ORDER BY rowid")]
 
 
 async def notes(app, kind="proactive"):
@@ -82,7 +82,7 @@ async def test_a_newsletter_waits_and_the_brief_shows_it_with_working_buttons(ap
 
 async def test_the_model_answers_only_the_unclear_ones(app):
     assert (await suggest(app, MEETING_EMAIL, answer="NOW"))["status"] == "pending"
-    question = app.fake.calls[-1]["messages"][1]["content"]
+    question = app.fake.text_calls[-1]["messages"][1]["content"]
     assert "Reply NOW or WAIT" in question and len(question) < 1200
     wait = {**MEETING_EMAIL, "id": "m2", "body": "Shall we plan the summer trip some day?"}
     other = {**ACTIONABLE, "suggestion_description": "Collect ideas for the summer trip"}
@@ -101,12 +101,12 @@ async def test_a_meeting_moved_to_today_interrupts_without_a_model(app):
     first = await suggest(app, tomorrow, {**ACTIONABLE, "suggestion_description": "Prepare notes for Budget review"}, source="gcalendar")
     assert first["status"] == "held"  # it starts after the brief
     assert not await pro._mark_seen("gcalendar", {**tomorrow, "updated": "x"})  # nothing real changed
-    calls = len(app.fake.calls)
+    calls = len(app.fake.calls) + len(app.fake.text_calls)
     now = datetime.now(UTC).replace(hour=9, minute=0)
     moved = {**EVENT, "start": now.replace(hour=15).isoformat(), "end": now.replace(hour=16).isoformat()}
     assert await pro._mark_seen("gcalendar", moved) and not await pro._mark_seen("gcalendar", dict(moved))
     rec = await pro.process_event("gcalendar", "new_event", moved, now=now)
-    assert rec["status"] == "pending" and len(app.fake.calls) == calls
+    assert rec["status"] == "pending" and len(app.fake.calls) + len(app.fake.text_calls) == calls
     assert "Budget review" in rec["suggestion"]["description"] and "to today at 15:00" in rec["suggestion"]["description"]
     assert [(r["status"], r["decision"]) for r in await rows(app)] == [("replaced", "brief"), ("pending", "now")]
     assert (await rows(app))[1]["reason"] == "It changes your plans for today"
