@@ -17,17 +17,50 @@ ollama pull nomic-embed-text
 ## Install
 
 ```bash
-uv venv .venv --python 3.12
-uv pip install --python .venv/Scripts/python.exe -e ".[dev,voice]"   # Windows
-# uv pip install --python .venv/bin/python -e ".[dev,voice]"          # macOS / Linux
+uv sync --locked --python 3.12 --extra dev --extra voice   # makes .venv, on Windows, macOS and Linux
 cd desktop && npm install
 ```
+
+This installs the exact versions in `uv.lock`, the ones CI and the installers use ([Python packages](#python-packages)).
+`uv sync` makes `.venv` match the command, so it also removes packages the command leaves out: name every extra you want
+each time.
 
 Optional GPU speech-to-text on NVIDIA without a system CUDA install:
 
 ```bash
-uv pip install --python .venv/Scripts/python.exe -e ".[voice-gpu]"
+uv sync --locked --python 3.12 --extra dev --extra voice --extra voice-gpu
 ```
+
+### Python packages
+
+`pyproject.toml` says which packages Sentient needs and the limits on their versions. `uv.lock` holds the exact version
+of every package, and of the packages they need, for Windows, macOS and Linux with every extra. CI and the
+[release workflow](../.github/workflows/release.yaml) install from `uv.lock`, so a new release of a package can't break
+a pull request or slip into an installer untested.
+
+**Adding a package**
+
+1. Add it to `dependencies` in `pyproject.toml`, or to the extra it belongs to, with a lower limit (`"segno>=1.6.6"`).
+   Add an upper limit only for a known break, with a comment linking the issue.
+2. Run `uv lock` and commit `pyproject.toml` and `uv.lock` together. It only adds what is needed and leaves the other
+   versions alone.
+3. Run the `uv sync` command above to install it.
+
+Do the same after removing a package, changing a limit, or changing the version of Sentient itself. If you forget, the
+Lint job fails with "uv.lock is out of date". When `uv.lock` conflicts with `main`, take `main`'s copy and run `uv lock`
+again; never merge it by hand.
+
+**Updating.** Dependabot opens one pull request a month that moves `uv.lock` to newer versions. It leaves out major
+versions and never edits `pyproject.toml`. To update one package yourself, run `uv lock --upgrade-package <name>`. The
+Lint job uses the ruff version in `uv.lock`.
+
+**Hearing about breakage early.** Every Monday the
+[Newest Python packages](../.github/workflows/newest-packages.yaml) workflow runs the engine tests with the newest
+versions `pyproject.toml` allows. It isn't a required check. When it fails it opens one issue, or comments on that issue
+while it is open.
+
+People who install from source with `uv pip install -e .` get the newest versions inside the limits in `pyproject.toml`,
+not the ones in `uv.lock`.
 
 ## Run the desktop app
 
@@ -221,7 +254,7 @@ keeps using `.venv/Scripts/python.exe -m sentient serve`. `~/.sentient` is the
 data folder in both modes.
 
 ```bash
-uv pip install --python .venv/Scripts/python.exe pyinstaller   # once
+uv sync --locked --python 3.12 --extra dev --extra voice --extra whatsapp   # once: what the release workflow installs
 cd desktop
 npm run package            # frozen engine + installer for this OS  (~5 min cold)
 npm run package:engine     # just the engine -> desktop/build/engine
@@ -290,7 +323,7 @@ cross-compile). macOS builds are unsigned and unnotarized so far.
   [towncrier](https://towncrier.readthedocs.io/) (a dev dependency): `python packaging/release_changelog.py
   3.0.0-alpha.1 --draft` shows it, and without `--draft` it writes CHANGELOG.md, links the version and deletes the
   entries. Entries written into CHANGELOG.md by hand before towncrier sit under the same headings and are kept, after
-  the new ones. Commit that, then tag. Pushing a tag such as `v3.0.0-alpha.1` runs the
+  the new ones. After changing the version in `pyproject.toml`, run `uv lock`. Commit all of it, then tag. Pushing a tag such as `v3.0.0-alpha.1` runs the
   [release workflow](../.github/workflows/release.yaml), which builds the Windows, macOS and Linux installers and
   attaches them to a draft GitHub release for a maintainer to review and publish.
 - Sentient v2 lives on the `v2` branch and the `v2-final` tag. It is not developed any more.

@@ -1,4 +1,4 @@
-# TEMPORARY (#581): makes uv.lock on GitHub, because PyPI is slow from the maintainer's laptop. Deleted before review.
+# TEMPORARY (#581): runs Dependabot's own updater on this branch with the new settings. It opens no pull request.
 name: tmp-581
 on:
   push:
@@ -6,33 +6,38 @@ on:
 permissions:
   contents: read
 jobs:
-  lock:
+  dependabot:
     runs-on: ubuntu-latest
+    timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: "3.12"
-      - run: uv lock
-      - run: head -30 uv.lock; grep -c '^\[\[package' uv.lock; grep -A1 -E '^name = "(mcp|ruff|litellm|neonize|keyrings-alt|openwakeword|tflite-runtime)"' uv.lock
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          LOCAL_GITHUB_ACCESS_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.99.0 -R dependabot/cli -p '*linux-amd64.tar.gz' && tar xzf dependabot-*-linux-amd64.tar.gz
+          cat > job.yaml <<'J'
+          job:
+            package-manager: uv
+            allowed-updates:
+              - dependency-type: all
+                update-type: all
+            dependency-groups:
+              - name: python
+                rules: {patterns: ["*"]}
+            ignore-conditions:
+              - dependency-name: "*"
+                source: .github/dependabot.yml
+                update-types: ["version-update:semver-major"]
+            requirements-update-strategy: lockfile_only
+            lockfile-only: true
+            source:
+              provider: github
+              repo: existence-master/Sentient
+              directories: ["/"]
+              branch: build/581-lock-dependencies
+          J
+          ./dependabot update -f job.yaml -o out.yaml --timeout 50m 2>&1 | tail -400
+          grep -E '^ *- type:|pr-title|name: .*(lock|toml)' out.yaml | head -40
       - uses: actions/upload-artifact@v7
-        with:
-          name: uv-lock
-          path: uv.lock
-  installable:
-    needs: lock
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: "3.12"
-      - uses: actions/download-artifact@v8
-        with:
-          name: uv-lock
-      - run: uv sync --locked --extra dev --extra voice --extra node --extra whatsapp --group ci
-      - run: uv sync --locked --all-extras --group ci --dry-run
+        if: always()
+        with: {name: dependabot-out, path: out.yaml}

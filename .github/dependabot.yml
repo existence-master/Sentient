@@ -1,9 +1,16 @@
 version: 2
 updates:
-  - package-ecosystem: pip
+  # "uv" updates uv.lock, the versions CI and the installers use. Don't add "pip" next to it: it would open a second set
+  # of pull requests for the same packages. lockfile-only leaves pyproject.toml alone: its lower limits are for people
+  # who install from source, and its upper limits (mcp, #580) are ours to lift.
+  - package-ecosystem: uv
     directory: "/"
     schedule:
       interval: monthly
+    versioning-strategy: lockfile-only
+    allow:
+      # also the packages our packages need, which uv.lock pins too
+      - dependency-type: all
     groups:
       python:
         patterns: ["*"]

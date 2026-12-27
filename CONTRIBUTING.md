@@ -22,8 +22,7 @@ You need Python 3.12 with [uv](https://docs.astral.sh/uv/), Node 22, and optiona
 
 ```bash
 git clone https://github.com/<you>/Sentient.git && cd Sentient
-uv venv .venv --python 3.12
-uv pip install --python .venv/Scripts/python.exe -e ".[dev,voice]"   # macOS/Linux: .venv/bin/python
+uv sync --locked --python 3.12 --extra dev --extra voice   # into .venv, with the versions CI uses
 cd desktop && npm install && npm run dev
 ```
 
