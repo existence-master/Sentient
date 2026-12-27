@@ -28,14 +28,15 @@ TOOL_RULES = """## Working rules
 """
 
 
-def replace_name(text: str, name: str, replacement: str, *, any_case: bool = True) -> str:
-    """``text`` with the user's ``name`` replaced by ``replacement``. Whole-word, in any case unless ``any_case`` is
-    off."""
+def replace_name(text: str, name: str, replacement: str, *, keep_words: bool = False) -> str:
+    """``text`` with the user's ``name`` replaced by ``replacement``. Whole-word, any case. ``keep_words`` leaves a
+    lowercase word alone when the name is one word written with a capital: "will" is not the name of Will."""
     name = (name or "").strip()
     if not name:
         return text
-    return re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _: replacement, text,
-                  flags=re.IGNORECASE if any_case else 0)
+    keep = name.lower() if keep_words and name != name.lower() and len(name.split()) == 1 else None
+    return re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda m: m[0] if m[0] == keep else replacement, text,
+                  flags=re.IGNORECASE)
 
 
 def without_name(text: str, name: str) -> str:

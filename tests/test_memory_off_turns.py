@@ -257,15 +257,24 @@ async def test_renaming_the_user_leaves_ordinary_words_in_the_persona(app):
     cfg = app.config.model_copy(deep=True)
     cfg.assistant.user_name = "Will"
     app.save_config(cfg)
-    app.workspace.write("soul", "You are Will's assistant. You will be brief.\n")
+    app.workspace.write("soul", "You are Will's assistant. You will be brief. WILL decides.\n")
     cfg = app.config.model_copy(deep=True)
     cfg.assistant.user_name = "Sam"
     app.save_config(cfg)
-    assert app.workspace.snapshot()["soul"].strip() == "You are Sam's assistant. You will be brief."
+    assert app.workspace.snapshot()["soul"].strip() == "You are Sam's assistant. You will be brief. Sam decides."
 
 
-async def test_a_persona_that_cannot_be_read_does_not_stop_a_rename(app):
-    app.workspace.soul.write_bytes(b"\xff\xfe broken")
+async def test_a_rename_reaches_a_persona_with_broken_characters(app):
+    app.workspace.soul.write_bytes(b"\xff\xfe You are Maya's assistant.\r\n")
+    cfg = app.config.model_copy(deep=True)
+    cfg.assistant.user_name = "Sam"
+    app.save_config(cfg)
+    assert app.workspace.soul.read_bytes() == b"\xff\xfe You are Sam's assistant.\r\n"  # the rest is untouched
+
+
+async def test_a_persona_that_cannot_be_opened_does_not_stop_a_rename(app):
+    app.workspace.soul.unlink()
+    app.workspace.soul.mkdir()
     cfg = app.config.model_copy(deep=True)
     cfg.assistant.user_name = "Sam"
     app.save_config(cfg)
