@@ -564,6 +564,8 @@ class LoopResult:
     # False when the loaded chat history doesn't cover the whole session: a missing record then means "unsure",
     # never "never made" (#492 review)
     action_history_complete: bool = True
+    # what the user wrote this turn: a text they asked for is theirs, never the assistant's claim (#492)
+    requests: list[str] = field(default_factory=list)
 
 
 def _hosts(raw: Any) -> set[str]:
@@ -1025,6 +1027,7 @@ class Agent:
                         yield e
                     if source == "chat" and not unprompted:
                         ctx.user_words.append(text)  # the user's own words count for "Only if I asked" (#140)
+                        result.requests.append(text)
             text_acc = ""
             think_acc = ""
             shown = 0  # characters of text_acc streamed so far; a possible written-out tool call is held back (#532)
@@ -1143,6 +1146,7 @@ class Agent:
                             yield e
                         if source == "chat" and not unprompted:
                             ctx.user_words.append(text)
+                            result.requests.append(text)
                     continue
                 if pending and steer is not None:
                     steer.restore(pending)  # no rounds left: the caller starts a new turn with them
@@ -1161,8 +1165,9 @@ class Agent:
                     result.from_findings = True
                     log.info("%s: the model gave no answer after its tool calls; answering from the results", source)
                     yield TextDelta(text=text_acc, **ev)
+                asked = {"requests": result.requests, "user_name": self.config.assistant.user_name}
                 note = outcomes.unmade_browser_click_note(
-                    text_acc, result.browser_clicks, result.browser_click_history
+                    text_acc, result.browser_clicks, result.browser_click_history, **asked
                 )
                 # the model may copy an earlier correction from the chat into its reply: one is enough
                 if note and f"Correction: {note}" not in text_acc:
@@ -1171,7 +1176,7 @@ class Agent:
                     yield TextDelta(text=correction, **ev)
                 note = outcomes.unmade_action_note(
                     text_acc, result.action_calls, result.action_call_history,
-                    history_complete=result.action_history_complete,
+                    history_complete=result.action_history_complete, **asked,
                 )
                 # the model may copy an earlier correction from the chat into its reply: one is enough (#488)
                 if note and f"Correction: {note}" not in text_acc:
@@ -1311,14 +1316,17 @@ class Agent:
 
         result.hit_step_limit = True
         result.text = text_acc or "I reached the step limit before finishing. Tell me how to continue."
-        note = outcomes.unmade_browser_click_note(result.text, result.browser_clicks, result.browser_click_history)
+        asked = {"requests": result.requests, "user_name": self.config.assistant.user_name}
+        note = outcomes.unmade_browser_click_note(
+            result.text, result.browser_clicks, result.browser_click_history, **asked
+        )
         if note and f"Correction: {note}" not in result.text:
             correction = f"\n\nCorrection: {note}"
             result.text += correction
             yield TextDelta(text=correction, **ev)
         note = outcomes.unmade_action_note(
             result.text, result.action_calls, result.action_call_history,
-            history_complete=result.action_history_complete,
+            history_complete=result.action_history_complete, **asked,
         )
         # the model may copy an earlier correction from the chat into its reply: one is enough (#488)
         if note and f"Correction: {note}" not in result.text:
@@ -2148,7 +2156,7 @@ class Agent:
                 del self._steers[session_id]
             return left
 
-        result = LoopResult()
+        result = LoopResult(requests=[user_text])
         partial = ""
         sources = MemorySources()  # what this reply had in mind (shown under it, never asked of the model)
         used = AnswerSources()  # pages, emails, files and apps it used (#174)
@@ -2619,7 +2627,9 @@ class Agent:
         without memory never looks: which claims it corrects would tell what is stored (#551)."""
         if result.error or not result.text:
             return ""
-        claim = outcomes.unmade_memory_claim(result.text, result.memory_saves)
+        claim = outcomes.unmade_memory_claim(
+            result.text, result.memory_saves, requests=result.requests, user_name=self.config.assistant.user_name
+        )
         if claim and outcomes.unmade_action_note(claim, result.action_calls):
             return ""  # "I've saved it." after a declined file write: the action check (#492) already corrected it
         if not claim or (memory_allowed and await self._memory_backs(claim)):

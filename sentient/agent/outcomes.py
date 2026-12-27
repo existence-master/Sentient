@@ -25,7 +25,10 @@ import inspect
 import json
 import logging
 import re
+from collections.abc import Sequence
 from typing import Any
+
+from sentient.agent import drafts
 
 log = logging.getLogger(__name__)
 
@@ -610,15 +613,21 @@ def _click_note(clicks: list[dict], target: str) -> str:
     return "I couldn't click it, so nothing changed on the page."
 
 
-def unmade_browser_click_note(text: str, calls: list[dict], history: list[dict] | None = None) -> str:
+def unmade_browser_click_note(
+    text: str, calls: list[dict], history: list[dict] | None = None, *, requests: Sequence[str] = (), user_name: str = ""
+) -> str:
     """A short correction when a reply says it clicked although this turn did not.
 
     Small local models occasionally state that a browser click happened without making
     the call at all, or after the user declined its approval.  This is deliberately
     narrow: it only corrects the completed form of ``click`` and only looks at calls
-    recorded by the loop, never at text supplied by a page or the user.
+    recorded by the loop, never at text supplied by a page or the user. A text it wrote for the user is left out
+    (``drafts.own_words``): "I clicked your link" in a drafted reply is the user speaking.
     """
     current_clicks = [call for call in calls if call.get("name") == "browser_click"]
+    text = drafts.own_words(
+        text or "", "click", _BROWSER_CLICK_CLAIM, requests, user_name=user_name, failed=_only_failed(current_clicks)
+    )
     previous_clicks = [call for call in history or [] if call.get("name") == "browser_click"]
     claims = re.split(r"(?<=[.!?])\s+", text or "")
     # A reply can summarize a successful click from an earlier turn alongside a
@@ -811,12 +820,19 @@ def _action_note(
     return f"I couldn't {doing}, so nothing changed."
 
 
+def _only_failed(calls: list[dict]) -> bool:
+    """True when a call of this kind was tried this turn and none worked."""
+    return bool(calls) and not any(call.get("ok") for call in calls)
+
+
 def unmade_action_note(
     text: str,
     action_calls: list[dict],
     history: list[dict] | None = None,
     *,
     history_complete: bool = True,
+    requests: Sequence[str] = (),
+    user_name: str = "",
 ) -> str:
     """A short correction when a reply says an action happened although this turn did not (#492).
 
@@ -826,12 +842,46 @@ def unmade_action_note(
     completed claims the run's own records contradict, never a true reply, and leaves the text alone when
     unsure. ``history_complete`` is False when the loaded history doesn't cover the whole conversation: a
     missing record then reads as "unsure", never "never made". Voice and channel replies are covered too:
-    they speak and post this same final text.
+    they speak and post this same final text. A text drafted for the user ("I emailed you the invoice") is the user
+    speaking, so it is left out first; ``requests``, the user's messages this turn, and ``user_name`` help to tell.
     """
     calls = [*(history or []), *(action_calls or [])]
     for kind in _CLAIM_VERBS:
-        if note := _unmade_action_claim_note(text, kind, calls, action_calls or [], history_complete):
+        tried = [call for call in action_calls or [] if call.get("kind") == kind]
+        own = drafts.own_words(
+            text or "", kind, _CLAIMS[kind], requests, user_name=user_name, failed=_only_failed(tried)
+        )
+        if note := _unmade_action_claim_note(own, kind, calls, action_calls or [], history_complete):
             return note
+    return _unsent_draft_note(text or "", calls, action_calls or [], history_complete, requests, user_name)
+
+
+def _unsent_draft_note(
+    text: str, calls: list[dict], turn_calls: list[dict], history_complete: bool, requests: Sequence[str], user_name: str
+) -> str:
+    """The correction for "I've sent it to Priya" about the text just written for Priya, when nothing was sent. "It"
+    names no kind, so ``_action_note`` leaves it alone; here no send of either kind worked, so it is false whichever
+    was meant."""
+    sends = [call for call in calls if call.get("kind") in drafts.SENDS]
+    if any(call.get("ok") for call in sends) or any(call.get("kind") == OTHER for call in calls):
+        return ""
+    tried = [call for call in turn_calls if call.get("kind") in drafts.SENDS]
+    for claim in drafts.says_it_was_sent(
+        text, _CLAIMS["message"], requests, user_name=user_name, failed=bool(tried)
+    ):
+        if any(
+            pattern["message"].search(claim)
+            for pattern in (_NEGATED_ACTION_CLAIM, _NOT_YET_ACTION_CLAIM, _HYPOTHETICAL_ACTION_CLAIM)
+        ) or re.search(r"\b(?:declined|denied)\b", claim, re.I):
+            continue
+        said = " ".join([*requests, text])
+        kind = tried[-1]["kind"] if tried else "email" if _KIND_NOUNS["email"].search(said) else "message"
+        doing, did, _label = labels({"kind": kind})
+        if tried and tried[-1].get("declined"):
+            return f"I didn't {doing}: you declined, so nothing changed."
+        if not history_complete or any(call.get("uncertain") for call in sends):
+            return f"I couldn't confirm whether I {did}."
+        return f"I couldn't {doing}, so nothing changed." if tried else f"I didn't {doing}, so nothing changed."
     return ""
 
 
@@ -959,6 +1009,7 @@ _MEMORY_CLAIMS = [
         re.I,
     ),
 ]
+_MEMORY_WORDS = re.compile(rf"\b(?:{_MEMORY_VERBS}|made a (?:mental )?note|remember|memori\w*|note|jot|save|store)\b", re.I)
 # before the claim: "I didn't...", "Nothing was saved...", "I haven't..."
 _MEMORY_NEGATION = re.compile(r"n't\b|\b(?:not|never|nothing|none|no)\b", re.I)
 _MEMORY_HEDGE = re.compile(
@@ -998,10 +1049,15 @@ def memory_claim(text: str) -> str:
     return ""
 
 
-def unmade_memory_claim(text: str, saves: list[dict]) -> str:
+def unmade_memory_claim(
+    text: str, saves: list[dict], *, requests: Sequence[str] = (), user_name: str = ""
+) -> str:
     """The sentence of a reply that claims a memory save when no ``memory_remember`` call worked this turn, or "".
     Any call that worked keeps the reply as it is: a new fact, an update, a near-duplicate it skipped ("I already
-    had that") and a fact sent to Review all count."""
+    had that") and a fact sent to Review all count. A text drafted for the user ("I've noted your new address") is left
+    out."""
     if any(save.get("ok") for save in saves or []):
         return ""
-    return memory_claim(text)
+    return memory_claim(drafts.own_words(
+        text or "", "memory", _MEMORY_WORDS, requests, user_name=user_name, failed=_only_failed(saves or [])
+    ))
