@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
 from sentient.app import SentientApp
 from sentient.gateway.app import create_app
+from sentient.gateway.routes.core import SideQuestionBody, side_question
 from tests.conftest import tool_call
 
 
@@ -138,3 +141,28 @@ async def test_stop_everything_cancels_a_side_question(side_chat, fake_provider,
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_closing_the_panel_stops_the_model_call(side_chat, fake_provider, monkeypatch):
+    core, _client = side_chat
+    sid = await core.store.create_session(channel="desktop")
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def hanging_stream(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(fake_provider, "stream", hanging_stream)
+
+    async def gone() -> bool:
+        return started.is_set()
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(sentient=core)), is_disconnected=gone)
+    with pytest.raises(HTTPException) as stop:
+        await asyncio.wait_for(side_question(request, sid, SideQuestionBody(text="What are you doing?")), 5)
+    assert stop.value.status_code == 409 and stopped.is_set()
+    assert await core.store.recent_messages(sid, 10) == []

@@ -439,11 +439,15 @@ async def side_question(request: Request, session_id: str, body: SideQuestionBod
         raise HTTPException(422, "Enter a side question first.")
     s = get_core(request)
     assert s.agent is not None
-    generation = s.stop_generation
+    task = s.agent.create_turn_task(s.agent.answer_side_question(session_id, question))
     try:
-        answer = await s.agent.create_turn_task(s.agent.answer_side_question(session_id, question))
+        while not (await asyncio.wait({task}, timeout=0.5))[0]:
+            if await request.is_disconnected():  # the panel was closed: don't keep a local model busy for nobody
+                task.cancel()
+        answer = task.result()
     except asyncio.CancelledError as exc:
-        if s.stop_generation == generation:
+        if not task.cancelled():  # the request itself was cancelled
+            task.cancel()
             raise
         raise HTTPException(409, "The side question was stopped.") from exc
     except Stopped as exc:
