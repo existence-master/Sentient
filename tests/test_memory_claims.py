@@ -286,7 +286,8 @@ def test_memory_claims_are_recognized_narrowly():
     assert outcomes.memory_claim("Sure. I've saved that your dentist is Dr. Mehta. Anything else?") == (
         "I've saved that your dentist is Dr. Mehta."
     )
-    for name in ("May", "Page", "Brian May"):  # a surname that is also a hedge or a place word is still a name
+    # a surname that is also a hedge or a place word is still a name
+    for name in ("May", "Page", "Brian May", "Brian Page"):
         assert outcomes.memory_claim(f"I've saved that your dentist is Dr. {name}.") == (
             f"I've saved that your dentist is Dr. {name}."
         )
@@ -308,4 +309,5 @@ def test_memory_claims_are_recognized_narrowly():
     ):
         assert outcomes.memory_claim(claim) == claim
     assert not outcomes.memory_claim("I've saved your Dr. May Notes.")  # still a save to notes, not to memory
+    assert not outcomes.memory_claim("I've saved your Dr. Brian Page Notes.")
     assert outcomes.unmade_memory_claim("I've saved that you like tea.", [{"ok": False}, {"ok": True}]) == ""

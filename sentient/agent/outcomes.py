@@ -541,10 +541,10 @@ _MEMORY_OTHER_PLACE = re.compile(
 _CLOCK = re.compile(r"\b[ap]\.m\.$", re.I)
 _NUMBER_SIGN = re.compile(r"\w\s+No\.$")
 _TITLE = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Mx|Prof)\.(?:\s+[A-Z]\.)*$|\b(?:e\.g|i\.e)\.$")
-# A name after a title is no keyword: "Dr. May" is not a hedge and "Dr. Page" is not a page. Only the first word keeps
-# the place check, so "Dr. May Notes" is still about notes.
+# A name after a title is no keyword: "Dr. May" is not a hedge and "Dr. Page" is not a page. Only the first word (and
+# the surname Page) skips the place check, so "Dr. May Notes" is still about notes.
 _TITLE_NAME = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Mx|Prof)\.(?:\s+[A-Z]\w*\.?)+")
-_TITLE_FIRST = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Mx|Prof)\.(?:\s+[A-Z]\.)*\s+[A-Z]\w*")
+_TITLE_FIRST = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Mx|Prof)\.(?:\s+[A-Z]\.)*\s+[A-Z]\w*(?:\s+Page\b)?")
 
 
 def _continues(previous: str, following: str) -> bool:
