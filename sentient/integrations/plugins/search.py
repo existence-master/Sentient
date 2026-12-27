@@ -85,6 +85,24 @@ async def searxng_search(base: str, query: str, n: int) -> list[dict]:
     return [{"title": x.get("title"), "url": x.get("url"), "snippet": x.get("content")} for x in rows[:n]]
 
 
+PROVIDER_NAMES = {"brave": "Brave Search", "google_cse": "Google Custom Search", "youcom": "You.com",
+                  "searxng": "your SearXNG server"}
+
+
+def _failure(provider: str, exc: Exception) -> str:
+    """Why the chosen provider gave no results, in a plain sentence. Never the exception's own text: httpx puts the
+    whole address in it, and Google's has the API key in the query."""
+    if isinstance(exc, IntegrationError):
+        return str(exc)
+    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+    log.warning("web search with %s failed: %s", provider, status or type(exc).__name__)
+    name = PROVIDER_NAMES[provider]
+    said = f"{name[0].upper()}{name[1:]} " + (f"answered with an error ({status})." if status else "didn't answer.")
+    if provider == "google_cse":
+        said += " Google is ending this search service on January 1, 2027; pick another one in Settings > Integrations."
+    return said
+
+
 @itool("internet_search", "web_search")
 async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict:
     """Search the internet for current, factual information (news, facts, prices, people, places, how-tos).
@@ -95,26 +113,32 @@ async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict
     provider = cfg.search_provider
     note = None
     results: list[dict] | None = None
-    if provider == "brave":
-        c = await mgr.get_credentials("brave_search") if await mgr.is_connected("brave_search") else None
-        if c and c.get("api_key"):
-            results = await brave_search(c["api_key"], query, n)
-        else:
-            note = "Brave Search isn't connected; used DuckDuckGo instead."
-    elif provider == "google_cse":
-        c = await mgr.get_credentials("google_cse") if await mgr.is_connected("google_cse") else None
-        if c and c.get("api_key") and c.get("cx"):
-            results = await google_cse_search(c["api_key"], c["cx"], query, n, c.get("base_url", ""))
-        else:
-            note = "Google Custom Search isn't connected; used DuckDuckGo instead."
-    elif provider == "youcom":
-        c = await mgr.get_credentials("youcom") if await mgr.is_connected("youcom") else None
-        results = await youcom_search((c or {}).get("api_key") or None, query, n)
-    elif provider == "searxng":
-        if cfg.searxng_url:
-            results = await searxng_search(cfg.searxng_url, query, n)
-        else:
-            note = "No SearXNG URL is set; used DuckDuckGo instead."
+    try:
+        if provider == "brave":
+            c = await mgr.get_credentials("brave_search") if await mgr.is_connected("brave_search") else None
+            if c and c.get("api_key"):
+                results = await brave_search(c["api_key"], query, n)
+            else:
+                note = "Brave Search isn't connected; used DuckDuckGo instead."
+        elif provider == "google_cse":
+            c = await mgr.get_credentials("google_cse") if await mgr.is_connected("google_cse") else None
+            if c and c.get("api_key") and c.get("cx"):
+                results = await google_cse_search(c["api_key"], c["cx"], query, n, c.get("base_url", ""))
+            else:
+                note = "Google Custom Search isn't connected; used DuckDuckGo instead."
+        elif provider == "youcom":
+            c = await mgr.get_credentials("youcom") if await mgr.is_connected("youcom") else None
+            results = await youcom_search((c or {}).get("api_key") or None, query, n)
+        elif provider == "searxng":
+            if cfg.searxng_url:
+                results = await searxng_search(cfg.searxng_url, query, n)
+            else:
+                note = "No SearXNG URL is set; used DuckDuckGo instead."
+    except (httpx.HTTPError, IntegrationError, ValueError) as exc:  # ValueError: an answer that isn't JSON
+        note = _failure(provider, exc)
+        if provider == "searxng":  # someone who runs their own search didn't agree to send it anywhere else
+            raise IntegrationError(note) from None
+        note += " Used DuckDuckGo instead."
     if results is None:
         provider = "duckduckgo"
         results = await ddg_search(query, n)
