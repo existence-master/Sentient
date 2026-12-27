@@ -2345,6 +2345,17 @@ class Agent:
 
     async def answer_side_question(self, session_id: str, question: str) -> str | None:
         """Answer from a snapshot of one chat without starting or steering a turn. None means the chat is gone."""
+        tasks = self._session_tasks.setdefault(session_id, set())  # deleting the chat stops this too
+        if (current := asyncio.current_task()) is not None:
+            tasks.add(current)
+        try:
+            return await self._side_answer(session_id, question)
+        finally:
+            tasks.discard(current)
+            if not tasks and self._session_tasks.get(session_id) is tasks:
+                self._session_tasks.pop(session_id)
+
+    async def _side_answer(self, session_id: str, question: str) -> str | None:
         session = await self.store.get_session(session_id)
         if session is None:
             return None

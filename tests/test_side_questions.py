@@ -166,3 +166,30 @@ async def test_closing_the_panel_stops_the_model_call(side_chat, fake_provider, 
         await asyncio.wait_for(side_question(request, sid, SideQuestionBody(text="What are you doing?")), 5)
     assert stop.value.status_code == 409 and stopped.is_set()
     assert await core.store.recent_messages(sid, 10) == []
+
+
+@pytest.mark.parametrize("incognito", [False, True])
+async def test_deleting_the_chat_stops_its_side_question(side_chat, fake_provider, monkeypatch, incognito):
+    core, client = side_chat
+    sid = await core.store.create_session(channel="desktop", incognito=incognito)
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def hanging_stream(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(fake_provider, "stream", hanging_stream)
+    asked = asyncio.create_task(client.post(f"/api/sessions/{sid}/side-question", json={"text": "What is my plan?"}))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        assert (await client.delete(f"/api/sessions/{sid}")).status_code == 200
+        assert stopped.is_set()
+        assert (await asyncio.wait_for(asked, 5)).status_code == 409
+        assert sid not in core.agent._session_tasks
+    finally:
+        asked.cancel()
+        await asyncio.gather(asked, return_exceptions=True)
