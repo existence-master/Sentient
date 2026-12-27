@@ -60,6 +60,39 @@ async def test_a_failed_turn_ends_with_error_then_done(config, isolated_home, pa
         await app.stop()
 
 
+@pytest.mark.parametrize("channel", ["api", "mcp"])
+async def test_an_apps_failed_turn_saves_no_error(config, isolated_home, channel):
+    """The app got the error, and Retry in the window would send the app's text as the user's own words (#582)."""
+    app = SentientApp(config, llm=FailingProvider(), db_path=isolated_home / "t.db", enable_background=False)
+    await app.start()
+    try:
+        sid = await app.store.create_session(channel=channel)
+        events = [e async for e in app.agent.run_turn(sid, "hi", channel=channel)]
+        assert isinstance(events[-1], Done) and events[-1].error == FAILURE
+        assert [r["role"] for r in await app.store.recent_messages(sid, 10)] == ["user"]
+    finally:
+        await app.stop()
+
+
+async def test_a_failure_that_cannot_be_saved_still_ends_with_done(config, isolated_home, monkeypatch):
+    app = SentientApp(config, llm=FailingProvider(), db_path=isolated_home / "t.db", enable_background=False)
+    await app.start()
+    try:
+        sid = await app.store.create_session(channel="desktop")
+        save = app.store.add_message
+
+        async def full(session_id, role, *args, **kwargs):
+            if role == "event":
+                raise OSError("disk full")
+            return await save(session_id, role, *args, **kwargs)
+
+        monkeypatch.setattr(app.store, "add_message", full)
+        events = [e async for e in app.agent.run_turn(sid, "hi")]
+        assert isinstance(events[-1], Done) and events[-1].error == FAILURE
+    finally:
+        await app.stop()
+
+
 async def test_a_finished_turn_has_no_error_on_its_done(config, isolated_home):
     app = SentientApp(config, llm=FakeProvider(["Hello."]), db_path=isolated_home / "t.db", enable_background=False)
     await app.start()

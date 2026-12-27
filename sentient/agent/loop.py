@@ -2212,11 +2212,15 @@ class Agent:
                 # the reply failed before it said anything: only why is saved, so a reopened chat still says it
                 # (#582). Every turn still ends with one done (docs/API.md section 1, #334), so the window and the
                 # messaging apps know it is over
-                await self.store.add_message(
-                    session_id, EVENT_ROLE,
-                    json.dumps({"event": FAILED_EVENT, "message": result.error, "code": failed_code}, ensure_ascii=False),
-                    name=FAILED_EVENT,
-                )
+                if not from_app:  # the app got the error itself, and Retry would send its text as the user's own words
+                    with contextlib.suppress(Exception):  # the done must follow even when this can't be saved
+                        await self.store.add_message(
+                            session_id, EVENT_ROLE,
+                            json.dumps(
+                                {"event": FAILED_EVENT, "message": result.error, "code": failed_code}, ensure_ascii=False
+                            ),
+                            name=FAILED_EVENT,
+                        )
                 yield Done(content="", error=result.error, **ev)
             else:
                 memory_sources = await sources.resolve(self.store)
