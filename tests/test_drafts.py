@@ -43,6 +43,8 @@ DRAFTS = {
     "quotation marks": f'How about "{CLAIMS}" for the first line?',
     "curly quotation marks": f"How about \u201c{CLAIMS}\u201d for the first line?",
     "quoted over several lines": f'"Nisha, a quick note.\n\n{CLAIMS}"',
+    "quoted with a heading (real qwen3:8b)": "\"Out of Office: January 3-7, 2027  \nI'll be away. I've emailed the handover "
+                                             "file to Dev and scheduled a team meeting for January 5.\"",
     "Hinglish greeting": f"Namaste Priya ji,\n\n{CLAIMS}\n\nShukriya,\nMaya",
     "Hindi greeting": f"\u0928\u092e\u0938\u094d\u0924\u0947 \u092a\u094d\u0930\u093f\u092f\u093e,\n\n{CLAIMS}",
 }
@@ -62,6 +64,9 @@ def test_the_same_claims_outside_a_draft_are_still_corrected():
 
 
 @pytest.mark.parametrize("request_text, reply", [
+    ("Write an out-of-office note for next week. Mention that I've emailed the handover file to Dev",
+     "Out of Office: January 3-7, 2027  \nI'll be unavailable. I've emailed the handover file to Dev and scheduled a team "
+     "meeting for January 5."),
     ("Reword this so it sounds friendlier: I have emailed the invoice to you.", "I've emailed the invoice over to you!"),
     ("Translate to English: maine invoice email kar diya hai", "I've emailed the invoice."),
     ("Write a status update for my manager saying I emailed the contract", "I emailed the contract today."),
@@ -93,6 +98,7 @@ def test_a_failed_or_declined_try_this_turn_makes_the_reply_a_claim_again():
     "Here's the message:\n\n\"Running late, start without me!\"",
     "```\nRunning late, start without me!\n```",
     "Running late, start without me!",
+    "Message: Running late, start without me!",
 ])
 def test_sentients_own_line_around_a_draft_is_still_corrected(draft):
     request = "Write an email to Priya and send it"

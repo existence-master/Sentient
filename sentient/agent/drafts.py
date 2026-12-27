@@ -193,6 +193,8 @@ class _Reader:
             return self._mark(i, i + 1)
         if _SUBJECT.match(plain) or self._greets(plain):
             return self._to_its_end(i)
+        if plain.startswith(_OPENING) and (end := self._quote(i)) is not None:
+            return end
         if self._heads(i):
             start = self._next_text(i + 1)
             if start is None:
@@ -206,11 +208,11 @@ class _Reader:
         if (inline := _INLINE_OFFER.match(plain)) and self._offers(inline["lead"]):
             if inline["text"].startswith(_OPENING):
                 return None  # the quotation marks say where it ends
-            end = self._to_its_end(i) if self._greets(inline["text"]) else self._mark(i, i + 1)
+            # "Out of office: 3 to 7 January" is only the first line of a text that was asked for
+            goes_on = self.asked or self._greets(inline["text"])
+            end = self._to_its_end(i) if goes_on else self._mark(i, i + 1)
             self.kept[i] = f"{inline['lead']}:."  # "I sent this message: ..." is still Sentient's claim
             return end
-        if plain.startswith(_OPENING):
-            return self._quote(i)
         return None
 
     def _mark(self, start: int, end: int) -> int:
