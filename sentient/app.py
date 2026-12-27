@@ -18,8 +18,10 @@ the user resumes. The stopped state is kept in the ``meta`` table, so it survive
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -217,14 +219,22 @@ class SentientApp:
         """SOUL.md is written with the user's name (#552): when the name changes in settings, the persona follows it,
         so a turn without memory never shows the old name. Only that name is replaced: this is the user's file, so
         "will" stays for someone called Will, and bytes that aren't valid text are written back as they were."""
-        if not previous.strip() or previous.strip() == current.strip() or not self.workspace.soul.exists():
+        if not previous.strip() or previous.strip() == current.strip():
             return
+        soul = self.workspace.soul
+        part = soul.with_name(soul.name + ".part")
         try:
-            text = self.workspace.soul.read_bytes().decode("utf-8", "surrogateescape")
+            if not soul.exists():
+                return
+            text = soul.read_bytes().decode("utf-8", "surrogateescape")
             updated = replace_name(text, previous, current.strip() or "the user", keep_words=True)
             if updated != text:
-                self.workspace.soul.write_bytes(updated.encode("utf-8", "surrogateescape"))
+                # written beside it first: a full disk or a power cut must not leave the user's file half written
+                part.write_bytes(updated.encode("utf-8", "surrogateescape"))
+                os.replace(part, soul)
         except OSError:  # the settings are saved already, so a persona that can't be opened doesn't fail that
+            with contextlib.suppress(OSError):
+                part.unlink(missing_ok=True)
             log.exception("could not carry the new name into the persona")
 
     def _claude_code_switched(self) -> list[dict]:
