@@ -113,6 +113,20 @@ def test_stuck_notes_never_leak_unknown_tool_names():
     _assert_plain_note(stuck.question(watch2.reason or ""), forbidden=("browser_secret_op",))
     _assert_plain_note(stuck.notice("Morning check", watch2.reason or ""), forbidden=("browser_secret_op",))
 
+    watch3 = stuck.Watch(_EmptyRegistry(), stall_s=300, error_limit=2)
+    for idx in range(2):
+        watch3.see(
+            ToolResultEvent(
+                call_id=f"u{idx}",
+                name="browser_secret_op",
+                result={"error": "unknown tool browser_secret_op"},
+                is_error=True,
+            )
+        )
+    _assert_plain_note(watch3.reason or "", forbidden=("browser_secret_op",))
+    _assert_plain_note(stuck.question(watch3.reason or ""), forbidden=("browser_secret_op",))
+    _assert_plain_note(stuck.notice("Morning check", watch3.reason or ""), forbidden=("browser_secret_op",))
+
 
 def test_other_waiting_task_notes_contain_no_tool_names():
     notes = [

@@ -1687,6 +1687,8 @@ export interface ProgressUpdate {
   message: {
     type: ProgressMessageType
     content?: string
+    /** Optional technical detail kept out of short summaries and shown when expanded in the run log. */
+    detail?: string
     tool_name?: string
     parameters?: Record<string, unknown>
     result?: unknown

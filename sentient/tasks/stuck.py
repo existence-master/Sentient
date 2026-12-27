@@ -115,7 +115,10 @@ class Watch:
     def _errors_reason(self) -> str:
         assert self.last_error is not None
         name, error = self.last_error
-        return f"{tool_label(self.registry, name)} keeps failing with the same error: {error.rstrip('.')}"
+        label = tool_label(self.registry, name)
+        if error.lower().startswith("unknown tool "):
+            return f"{label} keeps failing: Sentient can't do that step yet"
+        return f"{label} keeps failing with the same error: {error.rstrip('.')}"
 
     def stalled(self) -> None:
         """No activity for ``stall_s``: name what it was waiting for."""
