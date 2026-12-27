@@ -41,14 +41,17 @@ def _minutes(seconds: float) -> str:
     return f"{text} minute" + ("" if text == "1" else "s")
 
 
+GENERIC_TOOL_LABEL = "A step"
+
+
 def tool_label(registry: Any, name: str) -> str:
-    """The app a tool belongs to, as the user knows it ("Browser"), else the tool's name."""
+    """The app a tool belongs to, as the user knows it ("Browser"), else a plain fallback without tool names."""
     tool = registry.get(name) if registry is not None else None
     if tool is not None:
         for plugin in registry.plugins():
             if plugin.id == tool.plugin and plugin.display_name:
                 return str(plugin.display_name)
-    return name
+    return GENERIC_TOOL_LABEL
 
 
 def error_text(result: Any, is_error: bool) -> str | None:

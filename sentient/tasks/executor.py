@@ -65,6 +65,7 @@ HEARTBEAT_S = 10.0
 # Writing skills is the evolution reviewer's job; inside a run it only distracts small models.
 EXECUTOR_EXCLUDED_TOOLS = {"skill_save"}
 MAX_CONTINUE_NUDGES = 2
+MISSING_TOOLS_NOTE = "This plan needs something Sentient can't do yet. Open the task to change it."
 CONTINUE_NUDGE = (
     "You described what you will do next but did not do it. Carry out the remaining plan steps now by calling "
     "the tools. When everything is done, reply with a short summary of what you actually did."
@@ -408,10 +409,15 @@ async def execute_single(
             requested = [str(s.get("tool", "")) for s in plan if isinstance(s, dict)]
             tool_names, tool_map, missing = select_tools(app.registry, requested)
             if missing:
+                detail = (
+                    f"The plan mentions tools that are not available: {', '.join(missing)}. "
+                    "The executor will work around them."
+                )
+                log.warning("Task %s run %s: %s", task_id, run_id, detail)
                 await svc.progress(task_id, run_id, {
                     "type": "info",
-                    "content": f"The plan mentions tools that are not available: {', '.join(missing)}. "
-                    "The executor will work around them.",
+                    "content": MISSING_TOOLS_NOTE,
+                    "detail": detail,
                 })
 
             ctx = app.agent.tool_context(None, "task")
