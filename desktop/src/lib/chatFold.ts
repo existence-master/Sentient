@@ -231,6 +231,16 @@ export function foldTranscript(rows: TranscriptMessage[]): TimelineItem[] {
       continue
     }
     if (row.role === 'event') {
+      if (row.name === 'turn_failed') {
+        const failed = safeJsonParse<{ message?: string; code?: string | null }>(row.content, {})
+        if (!turn) {
+          turn = { kind: 'assistant', id: row.id, segments: [], tools: {}, approvals: [], status: 'error', createdAt: row.created_at }
+          items.push(turn)
+        }
+        turn.status = 'error'
+        turn.error = { message: failed.message ?? '', recoverable: false, code: failed.code ?? null }
+        turn = null // the reply ended here
+      }
       if (row.name === 'trusted') items.push({ kind: 'note', id: row.id, text: trustedNote(row.content), createdAt: row.created_at })
       if (row.name === 'turn_interrupted') {
         const callIds = safeJsonParse<unknown>(row.content, [])

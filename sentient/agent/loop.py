@@ -118,6 +118,7 @@ from sentient.tools.rules import (
     API_SOURCE,
     ASK,
     EVENT_ROLE,
+    FAILED_EVENT,
     HAND_OFF,
     IF_ASKED,
     NEVER,
@@ -2054,6 +2055,7 @@ class Agent:
         sources = MemorySources()  # what this reply had in mind (shown under it, never asked of the model)
         used = AnswerSources()  # pages, emails, files and apps it used (#174)
         notes: list[dict] = []  # pieces of the user's notes put into the prompt (#354)
+        failed_code: str | None = None  # what the window can offer when the reply failed (#148), kept with the failure
         try:
             user_message_id = await self.store.add_message(
                 session_id, "user", user_text, attachments=attachments, name=API_SOURCE if api_source else None,
@@ -2175,6 +2177,8 @@ class Agent:
             ):
                 if isinstance(event, TextDelta):
                     partial += event.text
+                elif isinstance(event, Error):
+                    failed_code = event.code
                 elif isinstance(event, ToolResultEvent | UserInterjection):
                     partial = ""  # text before a tool call or a steer was already persisted
                     if isinstance(event, ToolResultEvent) and not event.is_error:
@@ -2223,8 +2227,18 @@ class Agent:
                 result.text += correction
                 yield TextDelta(text=correction, **ev)
             if result.error and not result.text:
-                # the reply failed before it said anything: nothing is saved, but every turn still ends with one
-                # done (docs/API.md section 1, #334), so the window and the messaging apps know it is over
+                # the reply failed before it said anything: only why is saved, so a reopened chat still says it
+                # (#582). Every turn still ends with one done (docs/API.md section 1, #334), so the window and the
+                # messaging apps know it is over
+                if not from_app:  # the app got the error itself, and Retry would send its text as the user's own words
+                    with contextlib.suppress(Exception):  # the done must follow even when this can't be saved
+                        await self.store.add_message(
+                            session_id, EVENT_ROLE,
+                            json.dumps(
+                                {"event": FAILED_EVENT, "message": result.error, "code": failed_code}, ensure_ascii=False
+                            ),
+                            name=FAILED_EVENT,
+                        )
                 yield Done(content="", error=result.error, **ev)
             else:
                 memory_sources = await sources.resolve(self.store)

@@ -117,6 +117,13 @@ def main() -> int:
     if scenario == "signed_out":
         emit({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login"})
         return 1
+    if scenario == "expired":  # a sign-in that ran out: the notice comes as a message first, then as the result (#582)
+        notice = "Failed to authenticate: OAuth session expired and could not be refreshed"
+        emit({"type": "assistant", "parent_tool_use_id": None, "error": "authentication_failed",
+              "message": {"id": "msg_e", "model": "<synthetic>", "role": "assistant",
+                          "content": [{"type": "text", "text": notice}]}})
+        emit({"type": "result", "subtype": "success", "is_error": True, "result": notice})
+        return 1
     if scenario == "hang":
         emit({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_h"}}})
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
