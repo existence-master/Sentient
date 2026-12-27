@@ -592,7 +592,7 @@
 
   function showApproval(m) {
     voice.approvalId = m.approval_id;
-    $("approval-text").textContent = `${store.load().assistant || "Sentient"} wants to use ${m.name}. Allow it?`;
+    $("approval-text").textContent = `${store.load().assistant || "Sentient"} wants to use ${m.name}.${m.warning ? ` ${m.warning}` : ""} Allow it?`;
     $("approval").hidden = false;
   }
 

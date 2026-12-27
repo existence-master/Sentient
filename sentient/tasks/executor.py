@@ -27,7 +27,7 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
-from sentient.agent import dry_run, outcomes, preview, rule_levels
+from sentient.agent import dry_run, outcomes, preview, rule_levels, second_look
 from sentient.agent.loop import ASK_FIRST_KEY, CAN_PAUSE_KEY, Budget, LoopResult, history_to_openai
 from sentient.agent.second_look import BRIEF_FROM_KEY, TASK_REQUEST_KEY
 from sentient.agent.sources import AnswerSources
@@ -47,7 +47,8 @@ from sentient.tasks.prompts import (
     build_second_look_request,
 )
 from sentient.tasks.schedule import get_tz
-from sentient.tools.base import Risk, effective_risk
+from sentient.tools import sensitive
+from sentient.tools.base import Risk, Tool, effective_risk
 from sentient.tools.rules import hands_off, is_purchase, never_message, sends_out, untrusted_in
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -611,6 +612,31 @@ def fixed_call_of(task: dict) -> dict | None:
     return call if isinstance(call, dict) and call.get("tool") else None
 
 
+async def _ask_about_numbers(svc: TaskService, run: dict, tool: Tool, arguments: dict, ctx: Any) -> None:
+    """Pause a fixed call that would send a card, bank or ID number until the user says yes to exactly that (#575).
+    The yes to the call itself came from a card that didn't point the number out. A saved secret fails the run."""
+    risk = await effective_risk(tool, arguments, ctx)
+    numbers = sensitive.check(tool, risk, arguments, ctx)
+    if numbers.refusal:
+        raise RunFailed(numbers.refusal)
+    if hands_off(svc.app.approvals.rule(tool), risk):  # given to the user below, never sent
+        return
+    if not numbers.warning or ask.take_approved(run.get("messages") or []) is not None:
+        return
+    # the call and a placeholder result, the shape an answered question marks as approved (``ask.approve_call``)
+    call_id = f"fixed-{run['id']}"
+    await svc.repo.update_run(run["id"], {"messages": [
+        {"role": "assistant", "content": "", "tool_calls": [ToolCall(id=call_id, name=tool.name, arguments=arguments).to_openai()]},
+        {"role": "tool", "tool_call_id": call_id, "name": tool.name, "content": ask.paused_content()},
+    ]})
+    shown = sensitive.mask_in(arguments)
+    label = svc.app.approvals.label(tool, svc.app.registry)
+    raise RunPaused(ask.held_pending({
+        "call_id": call_id, "question": second_look.question(label, numbers.warning, shown),
+        "preview": preview.build(tool.name, shown),
+    }, svc.app.config.tools.approvals))
+
+
 async def execute_fixed_call(svc: TaskService, task: dict, run: dict, *, resume: bool = False) -> LoopResult:
     """Run the one tool call the user approved, with exactly the stored arguments: no planner, no executor model,
     so nothing can change them. Lasting "never" rules still apply (ADR 0016): the run fails with the rule's
@@ -637,6 +663,8 @@ async def execute_fixed_call(svc: TaskService, task: dict, run: dict, *, resume:
         refusal = app.approvals.read_only_refusal(tool, await effective_risk(tool, arguments, ctx), app.registry)
         if refusal:
             raise RunFailed(refusal)
+    if not run.get("dry_run"):
+        await _ask_about_numbers(svc, run, tool, arguments, ctx)
     if svc.holding(run_id):  # paused before its one call started (#408); once it has started, it runs to the end
         raise RunHeld()
     await svc.progress(task_id, run_id, {"type": "tool_call", "tool_name": name, "parameters": arguments})
@@ -648,7 +676,8 @@ async def execute_fixed_call(svc: TaskService, task: dict, run: dict, *, resume:
         plugin = app.registry.plugin(tool.plugin)
         result = await trying(svc, run).record(
             tool, name, arguments, risk, purchase=await is_purchase(tool, arguments, ctx, risk),
-            asks=app.approvals.rule(tool) in {"ask", "if_asked"} and not await app.approvals.granted(tool, risk, arguments, ctx),
+            asks=bool(sensitive.check(tool, risk, arguments, ctx).warning) or (
+                app.approvals.rule(tool) in {"ask", "if_asked"} and not await app.approvals.granted(tool, risk, arguments, ctx)),
             app=getattr(plugin, "display_name", None) or tool.plugin,
             at=svc.now_iso(),
         )

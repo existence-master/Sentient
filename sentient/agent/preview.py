@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sentient.tools.sensitive import mask
+
 MAX_BODY = 4000
 MAX_VALUE = 300
 
@@ -160,11 +162,12 @@ def build(
 
 
 def as_text(preview: dict | None) -> str:
-    """A preview as plain lines for a messaging app ("To: sam@example.com" ... then the text)."""
+    """A preview as plain lines for a messaging app ("To: sam@example.com" ... then the text). Card, bank and ID
+    numbers are masked: the message about a send must not be what sends them (#575)."""
     if not preview:
         return ""
-    lines = [f"{f['label']}: {f['value']}" for f in preview.get("fields") or []]
-    body = str(preview.get("body") or "").strip()
+    lines = [mask(f"{f['label']}: {f['value']}") for f in preview.get("fields") or []]
+    body = mask(str(preview.get("body") or "").strip())
     if body:
         lines += ["", _short(body, 1200)]
     return "\n".join(lines)

@@ -20,6 +20,10 @@ import re
 from urllib.parse import urlsplit
 
 from sentient.tools.base import Risk
+from sentient.tools.sensitive import AADHAAR_WORDS, SSN_WORDS
+from sentient.tools.sensitive import (
+    looks_like_card_number as looks_like_card_number,  # used as safety.*
+)
 
 # ----------------------------------------------------------------------------- risky clicks
 _RISKY_WORDS = [
@@ -199,7 +203,7 @@ _SENSITIVE_PATTERNS: list[tuple[str, re.Pattern]] = [
         r"sms code|security key|totp)\b"
     )),
     ("bank or ID number", re.compile(
-        r"\b(?:ssn|social security|iban|routing number|account number|acct number|aadhaar|aadhar|pan number|"
+        rf"\b(?:{SSN_WORDS}|iban|routing number|account number|acct number|{AADHAAR_WORDS}|pan number|"
         r"passport number|sort code|swift|ifsc)\b"
     )),
     ("secret key", re.compile(r"\b(?:api ?key|secret ?key|access ?token|private ?key|seed phrase|recovery phrase)\b")),
@@ -228,27 +232,6 @@ def sensitive_field(el: dict | None) -> str | None:
         if pattern.search(text):
             return kind
     return None
-
-
-def _luhn_ok(digits: str) -> bool:
-    total = 0
-    for i, ch in enumerate(reversed(digits)):
-        d = int(ch)
-        if i % 2 == 1:
-            d *= 2
-            if d > 9:
-                d -= 9
-        total += d
-    return total % 10 == 0
-
-
-def looks_like_card_number(text: str) -> bool:
-    """A 13-19 digit number (spaces/dashes allowed) that passes the Luhn check."""
-    for m in re.finditer(r"(?:\d[ -]?){13,19}", text or ""):
-        digits = re.sub(r"\D", "", m.group(0))
-        if 13 <= len(digits) <= 19 and _luhn_ok(digits):
-            return True
-    return False
 
 
 def needs_user(kind: str) -> dict:

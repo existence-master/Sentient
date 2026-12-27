@@ -42,6 +42,7 @@ from sentient.llm.events import (
     UndoWindow,
 )
 from sentient.memory import scopes as memory_scopes
+from sentient.tools.sensitive import mask_in
 
 if TYPE_CHECKING:  # pragma: no cover
     from sentient.channels.service import ChannelService
@@ -965,7 +966,7 @@ class Channel:
         if shown:  # what will be sent, the way a person reads it (#142)
             what = f"\n```\n{shown[:1500]}\n```"
         else:
-            args = json.dumps(event.arguments, ensure_ascii=False, indent=1, default=str)
+            args = json.dumps(mask_in(event.arguments), ensure_ascii=False, indent=1, default=str)
             if len(args) > 700:
                 args = args[:700] + "\n…"
             what = f"\n```json\n{args}\n```"

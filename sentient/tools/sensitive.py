@@ -1,0 +1,368 @@
+"""Card numbers, bank and ID numbers in text: the one place that recognises them (#575, ADR 0036).
+
+Used by the browser tools (``looks_like_card_number``, the ID field words) and by every path that decides an outgoing
+call: ``check(tool, risk, arguments, ctx)`` says whether the call must ask first, or must not run at all. All of it is
+patterns and checksums in code; no model takes part.
+
+A kind that has a checksum must pass it, and one without needs its own shape or its name right before it:
+
+- card: an issuer's prefix and length, and the Luhn check. 17 to 19 digits also need grouping or the word "card".
+- IBAN: the country's exact length and the mod-97 check.
+- Aadhaar: the Verhoeff check, and written 4-4-4 or named. A bare 12-digit number is usually a payment reference.
+- PAN (India): its letter pattern; unnamed only a person's (fourth letter P).
+- US Social Security number: written 3-2-4 in the issued ranges, or named.
+- passport: only when named, since its number is just digits.
+
+A number the text itself calls an order, tracking or reference number is left alone unless it is a card number written
+in groups. A ``Finding`` keeps the last four characters only, so nothing built from it can hold the number.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
+
+from sentient.tools.base import Risk, Tool
+from sentient.tools.rules import sends_out
+
+# words that name an ID number, shared with the browser's list of fields it never types into
+SSN_WORDS = r"ssn|social security"
+AADHAAR_WORDS = r"aadhaar|aadhar"
+
+CARD, IBAN, AADHAAR, PAN, SSN, PASSPORT = "card", "iban", "aadhaar", "pan", "ssn", "passport"
+_NAMES = {
+    CARD: ("a", "card number"), IBAN: ("a", "bank account number (IBAN)"), AADHAAR: ("an", "Aadhaar number"),
+    PAN: ("a", "PAN (Indian tax ID)"), SSN: ("a", "US Social Security number"), PASSPORT: ("a", "passport number"),
+}
+SECRET_REFUSAL = (
+    "Not done: this includes a password or key that Sentient keeps for the user. Sentient never sends those, and "
+    "nobody can allow it. Tell the user plainly, and don't try another way."
+)
+
+
+@dataclass(frozen=True)
+class Finding:
+    kind: str
+    ending: str  # the last four characters; the number itself is never kept
+
+    def __str__(self) -> str:
+        article, name = _NAMES[self.kind]
+        return f"{article} {name} ending {self.ending}"
+
+    @property
+    def masked(self) -> str:
+        return f"[{_NAMES[self.kind][1]} ending {self.ending}]"
+
+
+@dataclass(frozen=True)
+class Check:
+    refusal: str = ""  # the call must not run, whoever says yes
+    warning: str = ""  # the call must ask: one plain sentence for the approval card
+
+
+# ----------------------------------------------------------------------------- checksums
+def luhn_ok(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2 == 1:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
+
+
+def looks_like_card_number(text: str) -> bool:
+    """A 13-19 digit number (spaces/dashes allowed) that passes the Luhn check. The browser's own, wider test for
+    text it is about to type into a page; ``find`` is stricter, since a false alarm there interrupts a message."""
+    for m in re.finditer(r"(?:\d[ -]?){13,19}", text or ""):
+        digits = re.sub(r"\D", "", m.group(0))
+        if 13 <= len(digits) <= 19 and luhn_ok(digits):
+            return True
+    return False
+
+
+_D = ("0123456789", "1234067895", "2340178956", "3401289567", "4012395678", "5987604321", "6598710432", "7659821043",
+      "8765932104", "9876543210")
+_P = ("0123456789", "1576283094", "5803796142", "8916043527", "9453126870", "4286573901", "2793806415", "7046913258")
+
+
+def verhoeff_ok(digits: str) -> bool:
+    c = 0
+    for i, ch in enumerate(reversed(digits)):
+        c = int(_D[c][int(_P[i % 8][int(ch)])])
+    return c == 0
+
+
+# IBAN length by country (SWIFT IBAN registry)
+_IBAN_LENGTHS = {
+    **dict.fromkeys(("NO",), 15), **dict.fromkeys(("BE",), 16), **dict.fromkeys(("DK", "FI", "FO", "GL", "NL", "FK", "SD"), 18),
+    **dict.fromkeys(("MK", "SI"), 19), **dict.fromkeys(("AT", "BA", "EE", "KZ", "LT", "LU", "XK", "MN"), 20),
+    **dict.fromkeys(("CH", "HR", "LI", "LV"), 21),
+    **dict.fromkeys(("BG", "BH", "CR", "DE", "GB", "GE", "IE", "ME", "RS", "VA"), 22),
+    **dict.fromkeys(("AE", "GI", "IL", "IQ", "TL", "OM", "SO"), 23),
+    **dict.fromkeys(("AD", "CZ", "ES", "MD", "PK", "RO", "SA", "SE", "SK", "TN", "VG"), 24),
+    **dict.fromkeys(("LY", "PT", "ST"), 25), **dict.fromkeys(("IS", "TR"), 26),
+    **dict.fromkeys(("BI", "DJ", "FR", "GR", "IT", "MC", "MR", "SM"), 27),
+    **dict.fromkeys(("AL", "AZ", "BY", "CY", "DO", "GT", "HU", "LB", "NI", "PL", "SV"), 28),
+    **dict.fromkeys(("BR", "EG", "PS", "QA", "UA"), 29), **dict.fromkeys(("JO", "KW", "MU", "YE"), 30),
+    **dict.fromkeys(("MT", "SC"), 31), "LC": 32, "RU": 33,
+}
+
+
+def iban_ok(value: str) -> bool:
+    if _IBAN_LENGTHS.get(value[:2]) != len(value):
+        return False
+    return int("".join(str(int(ch, 36)) for ch in value[4:] + value[:4])) % 97 == 1
+
+
+def _is_card(digits: str) -> bool:
+    """The issuer's prefix and length, and the Luhn check."""
+    n, two, three, four = len(digits), int(digits[:2]), int(digits[:3]), int(digits[:4])
+    issued = (
+        (digits[0] == "4" and n in {16, 19})  # Visa
+        or (n == 16 and (51 <= two <= 55 or 2221 <= four <= 2720))  # Mastercard
+        or (n == 15 and two in {34, 37})  # American Express
+        or (n == 14 and (300 <= three <= 305 or two in {36, 38, 39}))  # Diners Club
+        or (16 <= n <= 19 and (four == 6011 or 644 <= three <= 649 or two in {62, 65} or 3528 <= four <= 3589))
+        or (n == 16 and (two in {60, 81, 82} or three == 508))  # RuPay
+    )
+    return issued and luhn_ok(digits)
+
+
+# ----------------------------------------------------------------------------- patterns
+_SEP = r"(?:[ .+_/-]|%20)"
+_CARD_GROUPED = re.compile(
+    rf"(?<![A-Za-z0-9])(?<!\d[.,-])(?:"
+    rf"\d{{4}}(?P<a>{_SEP})\d{{4}}(?P=a)\d{{4}}(?P=a)\d{{4}}(?:(?P=a)\d{{1,3}}(?![\w/]))?"  # 4-4-4-4, 4-4-4-4-3
+    rf"|\d{{4}}(?P<b>{_SEP})\d{{4}}(?P=b)\d{{4}}(?P=b)\d{{2,3}}"  # 4-4-4-2, 4-4-4-3
+    rf"|\d{{4}}(?P<c>{_SEP})\d{{6}}(?P=c)\d{{4,5}}"  # 4-6-5 (American Express), 4-6-4 (Diners Club)
+    rf"|\d{{8}}(?P<d>{_SEP})\d{{8}}"
+    rf")(?![A-Za-z0-9])(?!-\d)"
+)
+_LONG_NUMBER = re.compile(r"(?<![\w])(?<!\w[.,-])\d{14,19}(?![\w])(?!-\w)(?![.,]\d)")
+# US postal tracking: 20 or 22 digits printed in groups of four, starting 91 to 95
+_POSTAL = re.compile(r"(?<!\d)9[1-5]\d\d(?: ?\d{4}){4}(?: ?\d\d)?(?!\d)")
+_AADHAAR_GROUPED = re.compile(r"(?<![\w])(?<!\w[.,-])(?<!\d{4} )[2-9]\d{3}(?P<s>[ -])\d{4}(?P=s)\d{4}(?![\w])(?![ -]\d{4})(?!-\w)")
+_AADHAAR_BARE = re.compile(r"(?<![\w])(?<!\w[.,-])[2-9]\d{11}(?![\w])(?!-\w)")
+_SSN_SHAPE = re.compile(r"(?<![\w])(?<!\w[.,-])(?P<a>\d{3})(?P<s>[ .-]?)(?P<g>\d\d)(?P=s)(?P<n>\d{4})(?![\w])(?!-\w)")
+_PAN = re.compile(r"(?<![\w])(?<!\w-)[A-Za-z]{3}[ABCFGHLJPTabcfghljpt][A-Za-z]\d{4}[A-Za-z](?![\w])(?!-\w)")
+_IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}(?=[ -]?[A-Za-z0-9]{4})")
+_PASSPORT = re.compile(
+    r"\bpassport[\"']?\s*(?:number|num|no\b\.?|id|#)?[\"']?\s*(?:is\b|[:=#-])?\s*[\"']?"
+    r"(?P<n>[A-Za-z]{1,2} ?\d{6,8}|\d{8,9})(?![\w])",
+    re.IGNORECASE,
+)
+_DATE = re.compile(r"(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$|(?:0[1-9]|[12]\d|3[01])(?:0[1-9]|1[0-2])(?:19|20)\d\d$")
+
+# the name of a number close before it; nothing but a few words may stand between
+_BEFORE = 40
+_CARD_NAMED = re.compile(r"\b(?:cards?|visa|mastercard|amex|rupay|credit|debit|cc)\b[^\n]*$", re.IGNORECASE)
+_SSN_NAMED = re.compile(rf"\b(?:{SSN_WORDS})\b[^\d\n]*$", re.IGNORECASE)
+_AADHAAR_NAMED = re.compile(rf"\b(?:{AADHAAR_WORDS}|uidai)\b[^\d\n]*$", re.IGNORECASE)
+_PAN_NAMED = re.compile(r"(?:\bPAN\b|\bpan (?:card|number|no)\b|^pan:|\bpermanent account number\b)[^\d\n]*$")
+# "order number 4242...", "invoice #...", "tracking: ...": the text says it is another kind of number
+_REFERENCE = re.compile(
+    r"(?:\b(?:order|invoice|booking|reservation|transaction|payment|receipt|ticket|case|customer|item|part|serial|product|model|"
+    r"job|po|purchase order|confirmation|parcel|package|shipment)\s*(?:number|num|no\.?|id|ref(?:erence)?|code|#)"
+    r"|\b(?:tracking|awb|waybill|consignment|imei|utr|rrn|sku|isbn|reference|ref)(?:\s*(?:number|num|no\.?|id|code|#))?)"
+    r"\s*(?:is|:|=|-|#)?\s*#?$",
+    re.IGNORECASE,
+)
+_PHONE = re.compile(r"\b(?:phone|tel|telephone|mobile|cell|fax|call|whatsapp)\b[^\d\n]{0,12}\+?$", re.IGNORECASE)
+
+# one character for one, except characters nobody sees, which go: "4242\u200b4242" is still a card number
+_CHARS = {
+    **dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad")),
+    **dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2212"), "-"),
+    **dict.fromkeys(map(ord, "\u00a0\u2002\u2003\u2007\u2009\u202f"), " "),
+}
+
+
+def _plain(text: str) -> str:
+    if "&" in text:
+        text = html.unescape(text)
+    if not text.isascii():
+        text = "".join(str(int(ch)) if ch.isdecimal() and not ch.isascii() else ch for ch in text.translate(_CHARS))
+    return text.replace("\t", " ")
+
+
+def _spans(text: str) -> Iterator[tuple[int, int, str]]:
+    """``(start, end, kind)`` of every number found in plain ``text``."""
+    def before(start: int) -> str:
+        return text[max(0, start - _BEFORE):start]
+
+    postal = [m.span() for m in _POSTAL.finditer(text)]
+
+    def in_postal(start: int) -> bool:
+        return any(a <= start < b for a, b in postal)
+
+    pos = 0
+    while (m := _CARD_GROUPED.search(text, pos)) is not None:
+        end = m.end()
+        digits = re.sub(r"\D", "", re.sub("%20", "", m.group(0)))
+        if len(digits) > 16 and not _is_card(digits):  # "4242 4242 4242 4242 123": the last group is something else
+            tail = len(digits) - 16
+            digits, end = digits[:16], end - tail - len(m.group("a") or "")
+        if _is_card(digits) and not in_postal(m.start()):
+            yield m.start(), end, CARD
+            pos = end
+        else:
+            pos = m.start() + 1  # a later group may start the number: "Ref 1234 4242 4242 4242 4242"
+    for m in _LONG_NUMBER.finditer(text):
+        digits, said = m.group(0), before(m.start())
+        named = bool(_CARD_NAMED.search(said))
+        if _is_card(digits) and (named or (len(digits) <= 16 and not _REFERENCE.search(said))):
+            yield m.start(), m.end(), CARD
+    for m in _IBAN.finditer(text):
+        end = _iban_end(text, m.start())
+        if end:
+            yield m.start(), end, IBAN
+    for m in _AADHAAR_GROUPED.finditer(text):
+        said = before(m.start())
+        if verhoeff_ok(re.sub(r"\D", "", m.group(0))) and not (_REFERENCE.search(said) or _PHONE.search(said)):
+            yield m.start(), m.end(), AADHAAR
+    for m in _AADHAAR_BARE.finditer(text):
+        if verhoeff_ok(m.group(0)) and _AADHAAR_NAMED.search(before(m.start())):
+            yield m.start(), m.end(), AADHAAR
+    for m in _SSN_SHAPE.finditer(text):
+        area, group, serial, said = int(m["a"]), int(m["g"]), int(m["n"]), before(m.start())
+        if area in {0, 666} or area >= 900 or not group or not serial:
+            continue
+        if _SSN_NAMED.search(said) or (m["s"] == "-" and not (_REFERENCE.search(said) or _PHONE.search(said))):
+            yield m.start(), m.end(), SSN
+    for m in _PAN.finditer(text):
+        if _PAN_NAMED.search(before(m.start())) or (m.group(0)[3] == "P" and m.group(0).isupper()
+                                                    and not _REFERENCE.search(before(m.start()))):
+            yield m.start(), m.end(), PAN
+    for m in _PASSPORT.finditer(text):
+        if not _DATE.match(m["n"]):
+            yield m.start("n"), m.end("n"), PASSPORT
+
+
+def _iban_end(text: str, start: int) -> int:
+    """Where the IBAN starting at ``start`` ends, 0 when it is none. Written in one piece or in groups of four."""
+    want = _IBAN_LENGTHS.get(text[start:start + 2].upper())
+    if want is None:
+        return 0
+    for sep in ("", " ", "-"):
+        end = start + want + len(sep) * ((want - 1) // 4)
+        piece = text[start:end]
+        value = "".join(piece[i:i + 4] for i in range(0, len(piece), 5)) if sep else piece
+        joins = {piece[i] for i in range(4, len(piece), 5)} if sep else set()
+        whole = len(value) == want and value.isascii() and value.isalnum() and joins <= {sep}
+        if whole and not text[end:end + 1].isalnum() and iban_ok(value.upper()):
+            return end
+    return 0
+
+
+# ----------------------------------------------------------------------------- text and arguments
+def _finding(text: str, span: tuple[int, int, str]) -> Finding:
+    start, end, kind = span
+    return Finding(kind, re.sub(r"[^A-Za-z0-9]", "", text[start:end])[-4:].upper())
+
+
+def find(text: str) -> list[Finding]:
+    """The card, bank and ID numbers in ``text``, each once."""
+    plain = _plain(str(text or ""))
+    return list(dict.fromkeys(_finding(plain, s) for s in _spans(plain)))
+
+
+def mask(text: str) -> str:
+    """``text`` with the middle of every number found taken out: "Card [card number ending 4242], thanks". For text
+    that leaves this computer or is written down before the user said yes. Unchanged when nothing is found."""
+    plain = _plain(str(text or ""))
+    spans = sorted(_spans(plain))
+    if not spans:
+        return text
+    out, at = [], 0
+    for span in spans:
+        if span[0] < at:  # inside the one before
+            continue
+        out += [plain[at:span[0]], _finding(plain, span).masked]
+        at = span[1]
+    return "".join(out) + plain[at:]
+
+
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_ID_KEYS = frozenset({"id", "ids", "ts", "uuid"})
+_PERSON_WORDS = frozenset({
+    "card", "national", "government", "gov", "govt", "tax", "identity", "passport", "aadhaar", "aadhar", "pan", "ssn", "personal",
+})
+
+
+def _key_words(key: Any) -> str:
+    return re.sub(r"[_\-\s]+", " ", _CAMEL.sub(" ", str(key))).strip()
+
+
+def _texts(value: Any, key: str = "") -> Iterator[str]:
+    """Every text and whole number in a call's arguments, however nested, after the name of its argument, so
+    ``{"passport_number": "..."}`` reads "passport number: ...". An app's own id (``chat_id``, ``message_id``: one
+    unbroken value) is left out: the same chat's id would ask on every message."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _texts(v, _key_words(k))
+    elif isinstance(value, list | tuple | set | frozenset):
+        for v in value:
+            yield from _texts(v, key)
+    elif isinstance(value, str | int) and not isinstance(value, bool):
+        text, words = str(value), key.lower().split()
+        if words and words[-1] in _ID_KEYS and not _PERSON_WORDS & set(words) and re.fullmatch(r"[\w-]*", text):
+            return
+        yield f"{key}: {text}" if key else text
+
+
+def find_in(arguments: Any) -> list[Finding]:
+    """``find`` over all text arguments of a call."""
+    return list(dict.fromkeys(f for text in _texts(arguments) for f in find(text)))
+
+
+def mask_in(value: Any, key: str = "") -> Any:
+    """A copy of a call's arguments with every number found masked."""
+    if isinstance(value, dict):
+        return {k: mask_in(v, _key_words(k)) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [mask_in(v, key) for v in value]
+    if isinstance(value, str | int) and not isinstance(value, bool):
+        lead = f"{key}: " if key else ""
+        masked = mask(f"{lead}{value}")
+        return masked[len(lead):] if masked != f"{lead}{value}" else value
+    return value
+
+
+def warning(findings: list[Finding]) -> str:
+    """What was found, as one plain sentence for the approval card, else ""."""
+    if not findings:
+        return ""
+    said = [str(f) for f in findings[:3]]
+    if len(findings) > 3:
+        said.append(f"{len(findings) - 3} more")
+    listed = f"{', '.join(said[:-1])} and {said[-1]}" if len(said) > 1 else said[0]
+    return f"This includes {listed}. Sentient always asks before sending that."
+
+
+# ----------------------------------------------------------------------------- outgoing calls
+def holds_saved_secret(arguments: Any) -> bool:
+    """True when the arguments hold a value Sentient keeps in the keychain. **The place to plug in the register of
+    known secrets (#178, PR #561):** compare each of ``_texts(arguments)`` with it here. Every outgoing path already
+    refuses the call when this says True. Until that register exists there is nothing to compare with."""
+    return False
+
+
+def check(tool: Tool, risk: Risk, arguments: dict | None, ctx: Any = None) -> Check:
+    """What every outgoing path does with a call before anything else may let it run: nothing for a call that can't
+    send data out (``rules.sends_out``), ``refusal`` for a saved secret, ``warning`` for a card, bank or ID number."""
+    if not sends_out(tool, risk, arguments, ctx):
+        return Check()
+    if holds_saved_secret(arguments):
+        return Check(refusal=SECRET_REFUSAL)
+    found = find_in(arguments)
+    if tool.plugin == "browser":
+        # typing into a page keeps the browser's own rules (browser/safety.py): it refuses card numbers itself, so
+        # asking about one first would be a question whose yes does nothing. A send (a message box) is checked.
+        found = [f for f in found if f.kind != CARD] if Risk(risk) >= Risk.send else []
+    return Check(warning=warning(found))

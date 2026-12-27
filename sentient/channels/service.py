@@ -41,6 +41,7 @@ from sentient.proactivity.brief import DailyBrief
 from sentient.services import Service
 from sentient.tasks.delivery import WHATSAPP_SELF
 from sentient.tools.rules import RULE_TITLES
+from sentient.tools.sensitive import mask
 
 log = logging.getLogger(__name__)
 
@@ -611,6 +612,7 @@ class ChannelService(Service):
         if formatted is None:
             return 0
         md, buttons = formatted
+        md = mask(md)  # nobody is asked before a delivery, so a card, bank or ID number in it stays in the app (#575)
         subagent_id = (note.get("payload") or {}).get("subagent_id")
         sent = 0
         targets = await self._chosen_targets(where) if isinstance(where, list) else await self._delivery_targets()
