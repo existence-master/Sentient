@@ -855,12 +855,15 @@ class ProactiveEngine(Service):
             dismissed_at=timing.parse_time(dismissed),
         )
 
-    async def _deliver(self, payload: dict, context: dict, *, threshold: float, now: datetime, item: dict) -> dict | None:
+    async def _deliver(
+        self, payload: dict, context: dict, *, threshold: float, now: datetime, item: dict | None = None
+    ) -> dict | None:
         """Decide when the suggestion is told and store that before anything is sent. None when it stays quiet."""
         s = payload["suggestion"]
-        source = s["source_event"]["source"]
+        source, item = s["source_event"]["source"], item or {}
         # every check-in looks the same from outside: what it suggests is what makes it the same one
-        fingerprint = timing.fingerprint({"summary": s["description"]} if source == "heartbeat" else item, source_kind(source))
+        about = {"summary": s["description"]} if source == "heartbeat" or not item else item
+        fingerprint = timing.fingerprint(about, source_kind(source))
         facts = await self._facts(s, item, fingerprint, now)
         if s["confidence"] < threshold:
             decision = timing.Decision(timing.QUIET, "Sentient wasn't sure enough that it would help "

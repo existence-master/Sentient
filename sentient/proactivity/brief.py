@@ -711,7 +711,8 @@ class DailyBrief:
         found: dict[str, list[dict]] = {}
         skipped: list[dict] = []
         held = await self._held(kind, local.date().isoformat())
-        held_notes, held_items = {i["notification_id"] for i in held}, {i.pop("_item") for i in held}
+        held_notes = {i["notification_id"] for i in held}
+        held_items = {part for i in held for part in i.pop("_item").split(":")}  # a follow-up's is thread:message
         for s in order:
             try:
                 items, reason = await readers[s](local)

@@ -98,9 +98,10 @@ async def test_threshold_learning_on_approve_and_dismiss(app, fake_tasks):
         await pro.act_on_suggestion(rec["notification_id"], "dismiss")
     assert conflict.value.status == 409
 
-    for i in range(2):  # a new email each time: one item never produces two suggestions
+    for i in range(2):  # a new email each time: one item never produces two suggestions, nor does a copy of a dismissed one
         script_pipeline(llm, ACTIONABLE)
-        r = await pro.process_event("gmail", "new_email", {**MEETING_EMAIL, "id": f"msg-d{i}"})
+        mail = {**MEETING_EMAIL, "id": f"msg-d{i}", "body": f"Hi Maya, can we meet at {i + 1}pm on Tuesday? Jane"}
+        r = await pro.process_event("gmail", "new_email", mail)
         await pro.act_on_suggestion(r["notification_id"], "dismiss")
     prefs = {p["suggestion_type"]: p for p in await pro.preferences()}
     p = prefs["draft_meeting_confirmation_email"]
