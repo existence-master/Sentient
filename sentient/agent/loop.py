@@ -41,6 +41,7 @@ from pydantic import ValidationError
 
 from sentient import paths
 from sentient.agent import (
+    chat_summary,
     dry_run,
     fastpath,
     findings,
@@ -63,6 +64,7 @@ from sentient.app_names import clean_app_name, framed_app_name
 from sentient.config.schema import SentientConfig
 from sentient.files.extract import extract_text, is_image
 from sentient.integrations.base import IntegrationPlugin
+from sentient.integrations.redact import hide_secrets
 from sentient.llm import availability, claude_code
 from sentient.llm.errors import is_tool_support_error
 from sentient.llm.events import (
@@ -820,8 +822,8 @@ class Agent:
             read_only_apps=self._read_only_apps(),
             mark_outside_content=self.config.chat.mark_outside_content,
         )
-        if session and session.get("context_summary"):
-            prompt += "\n\n## Earlier in this conversation\n" + session["context_summary"]
+        if session and (earlier := await self._earlier(session)):
+            prompt += "\n\n## Earlier in this conversation\n" + earlier
         if reads_memory and not personal:
             prompt += "\n\n" + memory_scopes.prompt_note(scope)
         if incognito:
@@ -829,6 +831,30 @@ class Agent:
         if channel == "api" and not reads_memory:
             prompt += "\n\n" + API_NO_MEMORY_NOTE
         return prompt, sources, notes
+
+    async def _earlier(self, session: dict) -> str:
+        """What the prompt says about a chat's older part: its summary, and the user's own standing instructions from
+        turns that left the history window but are not in the summary yet (#576)."""
+        kept, rest = chat_summary.split(session.get("context_summary"))
+        window = self.config.chat.history_window
+        if await self.store.count_messages(session["id"]) > window:
+            rows = await self._unfolded(session["id"], session.get("context_upto") or "")
+            # the window counts tool messages too, so it can start later than the last ``window`` rows here
+            recent = await self.store.fetchall(
+                "SELECT rowid FROM messages WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (session["id"], window),
+            )
+            shown = {r["rowid"] for r in recent}
+            kept = chat_summary.merge(kept, self._instructions(session, [r for r in rows if r["rowid"] not in shown]))
+        return chat_summary.join(kept, rest)
+
+    def _instructions(self, session: dict | None, rows: list[Any]) -> list[str]:
+        """The user's own standing instructions in ``rows``, word for word (#576). Another app's messages are never
+        the user's words: API rows say so, and in an MCP app's chat no message can be told apart, so none count."""
+        if (session or {}).get("channel") == "mcp":
+            return []
+        own = [r["content"] or "" for r in rows if r["role"] == "user" and r["name"] != API_SOURCE]
+        return chat_summary.from_messages(own, hide_codes=self.config.integrations.hide_one_time_codes)
 
     def _read_only_apps(self) -> list[str]:
         """Names of the connected apps set to Read only that have tools Sentient now can't use (#141), so the model
@@ -2773,14 +2799,17 @@ class Agent:
             lines = []
             for row in older:
                 source = f"(from {API_SOURCE}) " if row["role"] == "user" and row["name"] == API_SOURCE else ""
-                lines.append(f"{row['role']}: {source}{(row['content'] or '')[:800]}")
+                content = row["content"] or ""
+                if self.config.integrations.hide_one_time_codes:  # a summary would keep a code for good (#128)
+                    content = hide_secrets(content)
+                lines.append(f"{row['role']}: {source}{content[:800]}")
             transcript = "\n".join(lines)
             if flush:
                 await self._flush_memory(
                     transcript, (session or {}).get("untrusted") or api_source, session_id,
                     memory_scopes.of_session(self.config, session),
                 )
-            prev = (session or {}).get("context_summary") or ""
+            kept, prev = chat_summary.split((session or {}).get("context_summary"))
             with claude_code.private(private):
                 summary = await self.llm.complete_text(
                     "fast",
@@ -2794,7 +2823,8 @@ class Agent:
                 return
             await self.store.execute(
                 "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?",
-                (summary.strip(), next_watermark(upto, older, "created_at", "rowid"), session_id),
+                (chat_summary.join(chat_summary.merge(kept, self._instructions(session, older)), summary),
+                 next_watermark(upto, older, "created_at", "rowid"), session_id),
             )
         except ModelRefused as exc:  # #474
             log.warning("no model could summarise the older part of the chat; it is tried again later: %s", exc)

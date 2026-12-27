@@ -96,6 +96,15 @@ _HAND_OFF_LEVEL = re.compile(r"\b(just|only) (draft|prepare|write|fill|set)\b")
 # a limit on this request only ("don't cc her this time", "do not open it again in part A"): a one-off instruction for
 # the reply at hand, never a standing rule. Kept narrow: a missed standing rule costs more than a needless card
 _ONE_OFF = re.compile(r"\b(this time|just this once|for now|in (part|step) [a-z0-9]{1,3})\b")
+# how to answer from now on ("always reply in Hindi", "call me Mia"): never a tool rule, but the summary of a long chat
+# keeps it (#576), together with the words that take one back ("you can stop replying in Hindi")
+_LASTING = re.compile(
+    r"(^|[,;:]\s*|\b(please|you|u|must|should|to|and|but|so)\s+)always\b"
+    r"|\b(from now on|from here on|going forward|every time|each time|in (every|each|all) (your )?(reply|replies|"
+    r"answers?|messages?|responses?)|(rest of|throughout) (this|the|our) (chat|conversation)|no longer|any ?more|"
+    r"go back to|stop [a-z]+ing|call me|you can (stop|now)|remember to)\b"
+    r"|\b(reply|answer|respond|speak|talk)( back)?( to me)?( only)? in (?!the\b|an?\b|this\b|that\b|my\b|your\b)[a-z]+"
+)
 _SENTENCE = re.compile(r"(?<=[.!?;\n])\s+")
 _WORD = re.compile(r"[a-z0-9]+")
 _STOP = frozenset({
@@ -157,6 +166,20 @@ def _plain(text: str) -> str:
 def standing_text(text: str) -> str:
     """The sentences of ``text`` that read like a standing "never" or "ask me first" instruction, joined and
     shortened, or "" when there are none (most messages). Deterministic; no model."""
+    return " ".join(_standing_sentences(text, (_NEGATION, _ASK_FIRST, _IF_ASKED_HINT, _HAND_OFF_HINT)))[:MAX_SAID].strip()
+
+
+def standing_instructions(text: str) -> list[str]:
+    """The sentences of a user's message that a summary of the chat must keep word for word (#576): everything
+    ``standing_text`` finds, plus how to answer from now on. Quoted lines and code blocks are left out: they are
+    usually someone else's words. Deterministic; no model."""
+    own = re.sub(r"```.*?(```|\Z)", "\n", text or "", flags=re.DOTALL)
+    hints = (_NEGATION, _ASK_FIRST, _IF_ASKED_HINT, _HAND_OFF_HINT, _LASTING)
+    lines = [line for line in own.splitlines() if not line.lstrip().startswith(">")]
+    return [sentence for line in lines for sentence in _standing_sentences(line, hints)]
+
+
+def _standing_sentences(text: str, hints: tuple[re.Pattern[str], ...]) -> list[str]:
     kept: list[str] = []
     for sentence in _SENTENCE.split((text or "").strip()):
         plain = _plain(sentence)
@@ -168,10 +191,9 @@ def standing_text(text: str) -> str:
             sentence = " ".join(c for c in _cut(sentence) if not _ONE_OFF.search(_plain(c)))
             plain = _plain(sentence)
         plain = _BENIGN.sub(" ", plain)
-        hints = (_NEGATION, _ASK_FIRST, _IF_ASKED_HINT, _HAND_OFF_HINT)
         if any(h.search(plain) for h in hints):
             kept.append(" ".join(sentence.split()))
-    return " ".join(kept)[:MAX_SAID].strip()
+    return kept
 
 
 def pending_asks(mode: str, risk: Risk) -> bool:
