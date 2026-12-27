@@ -30,7 +30,8 @@ function fake({ commits, signed = [], run = { id: 9, status: 'completed' }, comm
           state.signed = JSON.parse(Buffer.from(args.content, 'base64').toString()).signedContributors;
         },
       },
-      actions: { listWorkflowRuns: async () => ({ data: { workflow_runs: run ? [run] : [] } }), reRunWorkflow: note('rerun') },
+      actions: { listWorkflowRuns: async () => ({ data: { workflow_runs: run ? [Array.isArray(run) ? (run.length > 1 ? run.shift() : run[0]) : run] : [] } }),
+        reRunWorkflow: note('rerun') },
       reactions: { createForIssueComment: note('react') },
       issues: { listComments, createComment: note('comment'), updateComment: note('edit') },
     },
@@ -94,6 +95,14 @@ test('two people signing at the same moment both end up in the file', async () =
   const f = fake({ commits: [commit(RAVI)], conflicts: 1 });
   await sign({ github: f.github, context: comment(RAVI), core: core() });
   assert.deepEqual(f.state.signed.map((s) => s.id), [77, 2]);
+});
+
+test('waits for a check that is still running, because it may have read the old signatures', async () => {
+  const f = fake({ commits: [commit(RAVI)], run: [{ id: 9, status: 'in_progress' }, { id: 9, status: 'queued' }, { id: 9, status: 'completed' }] });
+  const waits = [];
+  await sign({ github: f.github, context: comment(RAVI), core: core(), wait: async (ms) => waits.push(ms) });
+  assert.equal(waits.length, 2);
+  assert.deepEqual(f.calls.map(([n]) => n), ['save', 'react', 'rerun']);
 });
 
 test('says so when there is no run to start again', async () => {

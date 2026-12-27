@@ -30,11 +30,13 @@ jobs:
             const { clearLabel } = require('./.github/scripts/update.js');
             const all = await github.paginate(github.rest.pulls.list, { ...context.repo, state: 'open', per_page: 100 });
             for (const pull_request of all) {
-              await clearLabel({ github, core, context: { repo: context.repo, payload: { pull_request } } });
+              try {
+                await clearLabel({ github, core, context: { repo: context.repo, payload: { pull_request } } });
+              } catch (err) {
+                core.warning(`#${pull_request.number}: could not check "needs update": ${err.message}`);
+              }
             }
-            const day = Date.now() - 24 * 3600 * 1000;
-            const recent = all.filter((p) => Date.parse(p.updated_at) > day || !p.labels.length);
-            core.setOutput('numbers', recent.map((p) => p.number).join('\n'));
+            core.setOutput('numbers', all.map((p) => p.number).join('\n'));
       - if: steps.open.outputs.numbers != ''
         uses: actions/labeler@v7
         with:

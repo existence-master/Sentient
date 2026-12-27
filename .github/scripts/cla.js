@@ -5,7 +5,8 @@
 //   - sign:    on a comment that is exactly the signing line. issue_comment runs main's code, so it can write the
 //              signature and start the check again. "recheck" only starts the check again.
 //   - explain: when the check failed, tells the author once how to sign (workflow_run, also main's code).
-// A pull request that changes the CLA workflow runs its own version of the check, so read such changes with care.
+// The check loads this file from main, so a pull request can't change what decides about it. It can still change the
+// workflow that loads it, so read changes to .github/ before approving.
 
 const LINE = 'I have read the CLA Document and I hereby sign the CLA';
 const FILE = { path: '.github/signatures/version1/cla.json', branch: 'cla-signatures' };
@@ -70,12 +71,18 @@ async function check({ github, context, core }) {
 }
 
 /** Starts the newest CLA run for the pull request's head again. False when there is none to restart. */
-async function rerun(github, repo, pr) {
-  const { data } = await github.rest.actions.listWorkflowRuns({
-    ...repo, workflow_id: 'cla.yaml', event: 'pull_request', head_sha: pr.head.sha, per_page: 1,
-  });
-  const last = data.workflow_runs[0];
-  if (!last || last.status !== 'completed') return !!last;
+async function rerun(github, repo, pr, wait) {
+  let last;
+  for (let tries = 12; ; tries -= 1) {
+    const { data } = await github.rest.actions.listWorkflowRuns({
+      ...repo, workflow_id: 'cla.yaml', event: 'pull_request', head_sha: pr.head.sha, per_page: 1,
+    });
+    last = data.workflow_runs[0];
+    if (!last) return false;
+    if (last.status === 'completed') break;
+    if (tries <= 1) return false;
+    await wait(10_000); // a run still going may have read the signatures before the new one was saved
+  }
   try {
     await github.rest.actions.reRunWorkflow({ ...repo, run_id: last.id });
     return true;
@@ -85,12 +92,12 @@ async function rerun(github, repo, pr) {
   }
 }
 
-async function sign({ github, context, core }) {
+async function sign({ github, context, core, wait = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
   const { comment, issue } = context.payload;
   const repo = context.repo;
   let result = await status(github, repo, issue.number);
   if (comment.body.trim() === LINE && result.unsigned.some((u) => u.id === comment.user.id)) {
-    for (let tries = 3; ; tries -= 1) {
+    for (let tries = 5; ; tries -= 1) {
       const next = {
         ...result.json,
         signedContributors: [...result.json.signedContributors, {
@@ -113,7 +120,7 @@ async function sign({ github, context, core }) {
     }
     await github.rest.reactions.createForIssueComment({ ...repo, comment_id: comment.id, content: 'heart' });
   }
-  if (!(await rerun(github, repo, result.pr))) {
+  if (!(await rerun(github, repo, result.pr, wait))) {
     core.warning('No CLA run to start again for this commit; the next push or "Update branch" checks it.');
   }
 }

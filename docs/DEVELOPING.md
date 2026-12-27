@@ -275,8 +275,9 @@ cross-compile). macOS builds are unsigned and unnotarized so far.
 - **No workflow uses `pull_request_target`.** GitHub blocks it by default on public repositories since December 2026,
   and it runs with a write token on events a stranger can trigger. The CLA check runs on `pull_request` with a
   read-only token; signing by comment and the help comment run `main`'s code
-  ([cla.js](../.github/scripts/cla.js)); labels are set every two hours. A pull request that edits
-  `.github/workflows/` runs its own version of the checks, so read those changes before approving.
+  ([cla.js](../.github/scripts/cla.js)); labels are set every two hours. The check's script
+  always comes from `main`, but a pull request that edits `.github/workflows/` runs its own version of the workflow,
+  so read those changes before approving.
 - **Changelog entries are files, not edits to CHANGELOG.md.** A pull request that changes what people get adds
   `changes/<issue or PR number>.<type>.md` (type `added`, `changed`, `deprecated`, `removed`, `fixed` or
   `security`; details in [changes/README.md](../changes/README.md)). The "Changelog entry" job fails when a pull

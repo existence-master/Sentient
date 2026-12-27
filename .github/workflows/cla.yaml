@@ -29,6 +29,8 @@ jobs:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # main's script decides, never the pull request's own copy. #573 is the one that adds it to main.
+          ref: ${{ github.event.pull_request.number != 573 && github.event.repository.default_branch || '' }}
           sparse-checkout: .github/scripts
           persist-credentials: false
       - if: github.event_name == 'pull_request'
@@ -42,7 +44,8 @@ jobs:
       github.event.issue.pull_request != null &&
       (startsWith(github.event.comment.body, 'I have read the CLA Document and I hereby sign the CLA') ||
        startsWith(github.event.comment.body, 'recheck'))
-    concurrency: cla-sign
+    # no concurrency group: GitHub drops all but the newest waiting job, which would lose a signature. Two people
+    # signing at once is handled in cla.js.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
