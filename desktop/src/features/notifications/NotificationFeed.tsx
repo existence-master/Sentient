@@ -2,7 +2,7 @@ import { IconBell, IconBolt, IconListCheck, IconShieldQuestion, IconSparkles } f
 import { AnimatePresence } from 'motion/react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { Button, EmptyState, Skeleton } from '@/components/ui'
-import { useNotifications } from '@/hooks/notifications'
+import { useBrief, useNotifications } from '@/hooks/notifications'
 import { errorMessage } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { BriefCard } from './BriefCard'
@@ -37,11 +37,10 @@ export function NotificationFeed({
   const { data, isLoading, isError, error, refetch } = useNotifications()
   const [filter, setFilter] = useState<FeedFilter>(initialFilter)
   const { data: brief } = useBrief()
-  // the Daily Brief has its own card at the top instead of a row in the feed, and so do the suggestions it shows
-  const list = useMemo(() => {
-    const held = new Set(brief?.today?.items.filter((i) => i.section === 'held').map((i) => i.notification_id))
-    return (data?.notifications ?? []).filter((n) => n.kind !== 'brief' && !held.has(n.id))
-  }, [data, brief])
+  // the Daily Brief has its own card at the top instead of a row in the feed
+  const list = useMemo(() => (data?.notifications ?? []).filter((n) => n.kind !== 'brief'), [data])
+  // so do the suggestions that card shows, while it is on screen
+  const inBrief = useMemo(() => new Set((filter === 'all' ? (brief?.today?.items ?? []) : []).filter((i) => i.section === 'held').map((i) => i.notification_id)), [brief, filter])
 
   const counts = useMemo(() => {
     const c = {} as Record<FeedFilter, number>
@@ -49,7 +48,7 @@ export function NotificationFeed({
     return c
   }, [list])
 
-  const groups = useMemo(() => groupByDay(list.filter((n) => matchesFilter(n, filter))), [list, filter])
+  const groups = useMemo(() => groupByDay(list.filter((n) => matchesFilter(n, filter) && !inBrief.has(n.id))), [list, filter, inBrief])
   const panel = variant === 'panel'
 
   return (

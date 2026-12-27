@@ -210,17 +210,17 @@ function BriefBody({ brief, state, compact, onNavigate }: { brief: Brief; state:
               <h4 className="flex-1 text-2xs font-semibold uppercase tracking-wider text-fg-subtle">{s.label}</h4>
               {s.id !== 'held' && (
                 <>
-              <Thumbs value={s.feedback} onRate={(v) => rate(v, { section: s.id })} label={s.label.toLowerCase()} disabled={feedback.isPending} />
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <IconButton size="xs" label={`${s.label} options`} icon={<IconDots size={13} />} className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem icon={<IconEyeOff />} onSelect={() => turnOff(s.id)}>
-                    Turn off {s.label}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+                  <Thumbs value={s.feedback} onRate={(v) => rate(v, { section: s.id })} label={s.label.toLowerCase()} disabled={feedback.isPending} />
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <IconButton size="xs" label={`${s.label} options`} icon={<IconDots size={13} />} className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem icon={<IconEyeOff />} onSelect={() => turnOff(s.id)}>
+                        Turn off {s.label}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </>
               )}
             </div>
@@ -231,13 +231,13 @@ function BriefBody({ brief, state, compact, onNavigate }: { brief: Brief; state:
                   s.id === 'held' ? (
                     <HeldSuggestion key={i.id} item={i} onNavigate={onNavigate} />
                   ) : (
-                  <BriefLine
-                    key={i.id}
-                    item={i}
-                    busy={feedback.isPending}
-                    onRate={(v) => rate(v, { item_id: i.id })}
-                    onOpen={() => (i.link?.startsWith('/') ? go(i.link) : i.link && openExternal(i.link))}
-                  />
+                    <BriefLine
+                      key={i.id}
+                      item={i}
+                      busy={feedback.isPending}
+                      onRate={(v) => rate(v, { item_id: i.id })}
+                      onOpen={() => (i.link?.startsWith('/') ? go(i.link) : i.link && openExternal(i.link))}
+                    />
                   )
                 )}
             </ul>
