@@ -175,6 +175,9 @@ _PREPOSITIONS = frozenset({
     "in", "to", "from", "at", "after", "before", "near", "on", "during", "via", "through", "toward", "towards",
     "into", "onto", "within",
 })
+_CONNECTORS = frozenset({
+    "and", "or", "but", "so", "where", "which", "who", "with", "while", "when", "because", "since", "for", "until",
+})
 # Enough to clear a short leading clause ("Last year in March, after the wedding, Riya ..."); the subject is
 # still whichever word looks name-like first, so this is a bound on how far to look, not a guess of where it is.
 _SUBJECT_SCAN_WORDS = 12
@@ -261,6 +264,18 @@ def name_the_user(text: str, user_name: str) -> str:
     return _USER_REF_RE.sub(lambda _: name, text)
 
 
+def _own_clause(tail: str) -> bool:
+    """Whether the words after a sentence's last comma say something themselves ("Riya moved to Mumbai", "my sister now
+    works at Wipro") instead of ending a place ("India", "New Zealand", "India last week"). A place read as the
+    subject made unrelated facts correct each other, so anything unsure is False."""
+    words = _NAME_WORD_RE.findall(tail)
+    end = next((n for n, w in enumerate(words) if not w[0].isupper()), len(words))  # the name is words[:end]
+    if end == len(words) or words[end].lower() in _PREPOSITIONS | _CONNECTORS:
+        return False
+    start = end or 1  # "my sister moved": the verb comes after "my"
+    return bool(attribute_families(" ".join(words[start:start + 2])) & TIGHT_FAMILIES)
+
+
 def fact_subjects(text: str, user_name: str = "") -> set[str]:
     """Who a fact is about, as lowercase aliases: {"maya"}, {"maya's sister", "riya"} for "Maya's sister Riya ..."
     and for "Maya Rao's younger sister Riya ..." (a person's first name stands for the whole name). "I", "my" and
@@ -271,19 +286,13 @@ def fact_subjects(text: str, user_name: str = "") -> set[str]:
     text = (text or "").replace(_RSQUO, "'").strip()
     found = list(_NAME_WORD_RE.finditer(text))
     words = [m.group() for m in found]
-    # Ordinary words before the last comma of a leading clause ("Last year in March, after the wedding, Riya
-    # moved to Mumbai.") don't have to be recognised to be skipped - only words after it do, same as without
-    # a leading clause at all ("She moved to Delhi" still has no subject). A real leading clause has a clause
-    # of its own after the last comma too ("Riya moved to Mumbai"), not just a trailing tag ("India." in "The
-    # office moved to Pune, India." - more than one word of ", Country." pattern never earns this either,
-    # pronoun-led or not: it isn't a leading clause, so treating it as one made the country the subject and,
-    # worse, a second "X moved to Y, Country." then read as a correction of the first, unrelated fact).
-    trailing_words = len(_NAME_WORD_RE.findall(text.rsplit(",", 1)[-1])) if "," in text else 0
-    permissive_until = (
-        sum(len(_NAME_WORD_RE.findall(c)) for c in text.split(",")[:-1])
-        if "," in text and trailing_words > 1 and (not words or words[0].lower() not in _SUBJECT_PRONOUNS)
-        else 0
-    )
+    # Words of a leading clause ("Last year in March, after the wedding, Riya moved to Mumbai.") are skipped, so the
+    # subject is found after it. Without one, an ordinary word still means the subject is unclear, as in "She moved
+    # to Delhi" and "The office moved to Pune, India last week."
+    leading = 0
+    head, _, tail = text.rpartition(",")
+    if head and words and words[0].lower() not in _SUBJECT_PRONOUNS and _own_clause(tail):
+        leading = len(_NAME_WORD_RE.findall(head))
 
     def joined(j: int) -> bool:  # words j and j + 1 are only a space apart ("Maya Rao", not "Priya, Maya")
         return j + 1 < len(found) and not text[found[j].end():found[j + 1].start()].strip()
@@ -305,7 +314,10 @@ def fact_subjects(text: str, user_name: str = "") -> set[str]:
             aliases.add(name)
         return aliases
 
+    skipping = False
     for i, w in enumerate(words[:_SUBJECT_SCAN_WORDS]):
+        if skipping and i < leading:
+            continue  # nobody named later in the leading clause is the subject ("After a trip with my sister, Riya ...")
         low = w.lower()
         poss = low.endswith("'s")
         root = low[:-2] if poss else low
@@ -318,8 +330,11 @@ def fact_subjects(text: str, user_name: str = "") -> set[str]:
         after_prep = i > 0 and words[i - 1].lower() in _PREPOSITIONS
         is_name = (w[0].isupper() and root not in _LEAD_SKIP and not after_prep) or root == user
         if not is_name:
-            if w[0].isupper() or root in _LEAD_SKIP or i < permissive_until or w.isdigit():
-                continue  # a sentence starter, a bare year ("In 2021 ..."), or inside a leading clause
+            if w[0].isupper() or root in _LEAD_SKIP or w.isdigit():
+                continue  # a sentence starter or a bare year ("In 2021 ...")
+            if i < leading:
+                skipping = True
+                continue
             return set()
         # a full name, up to the word that owns something: "Maya Rao's sister" is Maya's sister, not Maya
         end = i

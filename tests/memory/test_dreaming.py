@@ -96,6 +96,25 @@ def test_subject_a_trailing_place_country_is_never_the_subject():
     assert fact_subjects("Kabir's sister Meera lives in Goa, India.") == {"kabir's sister", "meera"}
 
 
+def test_subject_a_place_is_never_the_subject_when_more_words_follow_it():
+    # The same mix-up with more than one word after the last comma: a two-word country, or a time after the country.
+    for fact in (
+        "The office moved to Pune, New Zealand.",
+        "The office moved to Pune, India last week.",
+        "The dentist moved to Delhi, India, last month.",
+        "Yesterday the neighbours moved to Pune, India in March.",
+        "The team moved to Austin, Texas on Monday.",
+        "The office moved to Pune, India and works well.",
+        "The office moved to Pune, India, and works well.",
+        "After the merger, the office moved to Auckland, New Zealand.",
+    ):
+        assert fact_subjects(fact, "Maya Rao") == set(), fact
+    # a clause of its own after the last comma still has its subject, and nobody inside the leading clause takes it
+    assert fact_subjects("Last year, after the merger, Riya Shah now works at Wipro.") == {"riya"}
+    assert fact_subjects("After the wedding in Pune, my sister moved to Goa.", "Maya Rao") == {"maya rao's sister"}
+    assert fact_subjects("After a trip with my sister, Riya moved to Goa.", "Maya Rao") == {"riya"}
+
+
 async def test_embedding_attribute_families_matches_the_closest_prototype():
     # Distinct, non-orthogonal vectors per family (orthogonal ones would make every margin equally wide,
     # which isn't how a real embedding model's scores for related-but-wrong families behave).
