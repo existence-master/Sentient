@@ -6,8 +6,12 @@ from __future__ import annotations
 import pytest
 
 from tests.channels.conftest import eventually, until
+from tests.channels.test_approvals_outside_app import WRITE_A, _approval_messages
+from tests.channels.test_approvals_outside_app import _waiting_task as _waiting_for_approval
+from tests.channels.test_group_chats import GROUP_ID, OWNER, RAVI, _group, say
 from tests.channels.test_task_questions import (
     ASK_FLIGHT,
+    ASK_HOTEL,
     RESULT,
     _executor_answer,
     _question_message,
@@ -78,3 +82,54 @@ async def test_every_chunk_of_a_long_task_message_stays_in_its_thread(tg):
     sent = tg.api.sent("sendMessage")[before:]
     assert len(ids) > 1 and len(sent) == len(ids)
     assert all(p["reply_parameters"]["message_id"] == 1001 for p in sent)
+
+
+async def test_two_waiting_tasks_each_get_the_answer_from_their_own_thread(tg, llm):
+    await tg.pair(42)
+    llm.replies[:] = [ASK_FLIGHT, ASK_HOTEL, "Done.", "Done."]
+    llm.json_replies[:] = [dict(RESULT), dict(RESULT)]
+    flight, _ = await _waiting_task(tg.app, "Book a flight to Goa")
+    hotel, _ = await _waiting_task(tg.app, "Find a hotel in Goa")
+    await _question_message(tg, "Which hotel area do you prefer?")
+    store = tg.app.channels.store
+    await store.add_task_messages("telegram", "42", ["7001"], task_id=flight)
+    await store.add_task_messages("telegram", "42", ["7002"], task_id=hotel)
+
+    await tg.say(42, "Near the beach", reply_to_message={"message_id": 7002})
+    await tg.app.tasks.drain()
+    assert (await tg.app.tasks.get(hotel))["status"] == "completed"
+    assert (await tg.app.tasks.get(flight))["status"] == "waiting_for_user"
+    assert _executor_answer(llm, 2) == "Near the beach"
+
+    await tg.say(42, "The early one", reply_to_message={"message_id": 7001})
+    await tg.app.tasks.drain()
+    assert (await tg.app.tasks.get(flight))["status"] == "completed"
+    assert _executor_answer(llm, 3) == "The early one"
+
+
+async def test_in_a_group_only_the_owner_answers_from_the_thread(tg, llm):
+    await _group(tg)
+    await tg.app.channels.store.update_chat("telegram", str(GROUP_ID), deliver=True)
+    task_id, _ = await _waiting_task(tg.app, "Book a flight to Goa")
+    await _question_message(tg, "Which flight should I book?")
+    await tg.app.channels.store.add_task_messages("telegram", str(GROUP_ID), ["7001"], task_id=task_id)
+    root = {"message_id": 7001, "from": {"id": 1, "is_bot": True, "username": "sentient_test_bot"}}
+
+    await say(tg, RAVI, "@sentient_test_bot the late one", reply_to_message=root)  # ADR 0029
+    assert (await tg.app.tasks.get(task_id))["status"] == "waiting_for_user"
+    await say(tg, OWNER, "The early one", reply_to_message=root)
+    await tg.app.tasks.drain()
+    assert (await tg.app.tasks.get(task_id))["status"] == "completed"
+    assert _executor_answer(llm, 1) == "The early one"
+
+
+async def test_a_reply_in_the_thread_never_answers_an_approval(tg, llm):
+    await tg.pair(42)
+    llm.replies[:] = [WRITE_A, "Just chat."]
+    task_id, _ = await _waiting_for_approval(tg.app)
+    await until(lambda: bool(_approval_messages(tg, 42)))
+    await tg.app.channels.store.add_task_messages("telegram", "42", ["7001"], task_id=task_id)
+    await tg.say(42, "always", reply_to_message={"message_id": 7001})
+    await tg.app.tasks.drain()
+    assert (await tg.app.tasks.get(task_id))["status"] == "waiting_for_user"
+    assert await tg.app.approvals.grants.list() == []
