@@ -378,13 +378,16 @@ def browser_click_history(rows: list[dict]) -> list[dict]:
 def action_call_history(rows: list[dict], registry) -> list[dict]:
     """Completed action-tool outcomes in stored chat history, oldest first (#492)."""
     calls: dict[str, dict] = {}
+    others: dict[str, Any] = {}  # calls of tools with no clear outcome: one may have done the action its own way
     out: list[dict] = []
     for row in rows:
         if row.get("role") == "assistant":
             for call in _normalize_tool_calls(row.get("tool_calls")):
                 tool = registry.get(call["function"]["name"]) if registry is not None else None
                 kind = outcomes.kind_of(tool)
-                if kind in outcomes.KINDS:
+                if kind not in outcomes.KINDS:
+                    others[call["id"]] = tool
+                else:
                     calls[call["id"]] = {
                         "kind": kind,
                         "targets": outcomes.targets_of(
@@ -394,10 +397,20 @@ def action_call_history(rows: list[dict], registry) -> list[dict]:
             continue
         if row.get("role") != "tool":
             continue
-        call = calls.pop(str(row.get("tool_call_id") or ""), None)
-        if call is None:
-            continue
+        call_id = str(row.get("tool_call_id") or "")
+        call = calls.pop(call_id, None)
         raw = str(row.get("content") or "")
+        if call is None:
+            if (tool := others.pop(call_id, None)) is not None:
+                try:
+                    res, _ = json.JSONDecoder().raw_decode(raw.lstrip())
+                except ValueError:  # cut short: it may well have worked, so it counts as unsure
+                    res = {}
+                res = res if isinstance(res, dict) else {}
+                failed = bool(res.get("declined") or _error_text(res)) or outcomes.result_problem(res) is not None
+                if not failed and outcomes.untracked_action(tool, res):
+                    out.append({"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False, "targets": []})
+            continue
         body = raw.lstrip()
         try:
             # a stored result can carry text after the JSON: the loop appends the outcome note when the

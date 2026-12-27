@@ -1017,3 +1017,76 @@ async def test_malformed_tool_arguments_get_clear_error(config, isolated_home):
         assert res.result["schema"]["properties"]["query"]["type"] == "string"
     finally:
         await s.stop()
+
+
+def test_action_correction_leaves_more_true_replies_alone():
+    """True replies found while testing #495 for real: negations, things still to come, Sentient's own tasks,
+    reminders and summaries that name a meeting or a device, and news about someone else's email."""
+    declined = [_action_call("email", declined=True, ok=False, targets=["arjun@example.com"])]
+    for text in (
+        "The email couldn't be sent.", "The email can\u2019t be sent.", "The emails weren't sent.", "I sent no email.",
+        "I've sent nothing to Arjun.", "The email still has to be sent.", "Once the email is sent, I'll tell you.",
+    ):
+        assert outcomes.unmade_action_note(text, declined) == "", text
+    assert outcomes.unmade_action_note("Arjun's email was sent on Friday.", [], declined) == ""
+    for text in (
+        "I've set your reminder to turn off the lights at 9.", "I've set the alarm for 7 a.m.",
+        "I ran a search on thermostat prices.", "I've scheduled a daily summary of your calendar.",
+        "I've sent the results to the chat.", "I saved the page about config.json to memory.",
+    ):
+        assert outcomes.unmade_action_note(text, []) == "", text
+    # the false ones next to them are still corrected
+    assert outcomes.unmade_action_note("The email has been sent to Arjun.", declined) == \
+        "I didn't send the email: you declined, so nothing changed."
+    assert outcomes.unmade_action_note("I emailed Arjun.", []) == "I didn't send the email, so nothing changed."
+    assert outcomes.unmade_action_note("I turned off the lights.", []) == "I didn't run the home action, so nothing changed."
+
+
+def test_an_action_done_by_another_tool_is_never_called_not_done():
+    """A script, a helper, the browser or an app's own tool may have done it without a tracked call (#495)."""
+    from types import SimpleNamespace
+
+    from sentient.tools.base import Risk
+
+    def record(name, res, risk=Risk.exec, **kw):
+        tool = SimpleNamespace(name=name, plugin="x", outcome=None, risk=risk, internal=kw.get("internal", False))
+        return outcomes.action_call(tool, {}, res, ran=True, declined=False, is_error=False, err=kw.get("err"), check=None)
+
+    claim = "I saved the total in primes.txt."
+    assert outcomes.unmade_action_note(claim, []) == "I didn't write the file, so nothing changed."
+    for other in (
+        record("execute_code", {"ok": True, "stdout": ""}),
+        record("delegate_task", {"answer": "done"}, Risk.write, internal=True),
+        record("gdocs_append_text", {"id": "1"}, Risk.write),
+        record("browser_screenshot", {"file": "outputs/browser/shot.png"}, Risk.read),
+    ):
+        assert other["kind"] == outcomes.OTHER
+        assert outcomes.unmade_action_note(claim, [other]) == ""
+        assert outcomes.unmade_action_note(claim, [], [other]) == ""  # done in an earlier turn
+        # a declined write of that file is still evidence
+        assert outcomes.unmade_action_note(
+            claim, [other, _action_call("file", declined=True, ok=False, targets=["primes.txt"])]
+        ) == "I didn't write the file: you declined, so nothing changed."
+    # a look-up, Sentient's own memory or task tools, and a call that failed say nothing about it
+    assert record("web_search", {"results": []}, Risk.read) is None
+    assert record("memory_remember", {"ok": True}, Risk.write, internal=True) is None
+    assert record("execute_code", {"ok": False, "error": "x"}, err="x") is None
+
+
+def test_action_call_history_keeps_other_tools_that_worked():
+    from types import SimpleNamespace
+
+    from sentient.tools.base import Risk
+
+    code = SimpleNamespace(name="execute_code", plugin="code", outcome=None, risk=Risk.exec, internal=False)
+    registry = SimpleNamespace(get=lambda name: code)
+
+    def history_of(content):
+        return action_call_history([
+            {"role": "assistant", "tool_calls": [tool_call("execute_code", code="1")]},
+            {"role": "tool", "tool_call_id": "call_execute_code", "content": content},
+        ], registry)
+
+    assert [c["kind"] for c in history_of('{"ok": true, "stdout": "1"}')] == [outcomes.OTHER]
+    assert history_of('{"error": "The user declined this action.", "declined": true}') == []
+    assert history_of('{"ok": false, "error": "SyntaxError"}') == []

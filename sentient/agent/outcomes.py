@@ -33,6 +33,10 @@ VERIFY_TIMEOUT_S = 15.0
 MAX_DETAIL = 300
 
 # kind: (what it tries to do, what it says it did, short label once checked)
+# tools that hand work to a helper with tools of its own
+_HELPERS = frozenset({"delegate_task", "delegate_tasks"})
+OTHER = "other"  # the kind of a recorded call that may have done an action no tracked tool did
+
 KINDS: dict[str, tuple[str, str, str]] = {
     "email": ("send the email", "sent the email", "email sent"),
     "message": ("send the message", "sent the message", "message sent"),
@@ -87,14 +91,30 @@ _ASSISTANT_ACTION_CLAIM: dict[str, re.Pattern] = {
 _CLAIM_GAP = r"(?:[^.!?]|\.(?!\s|$)){0,50}"
 _NEGATED_ACTION_CLAIM: dict[str, re.Pattern] = {
     kind: re.compile(
-        # also U+2019 (the curly apostrophe): a model writing one must not read as a completed claim (#492 review);
-        # "no"/"none"/"zero" count too: "No email was sent." is not a claim that one was (#495 review)
-        rf"\b(?:not|didn['\u2019]t|hasn['\u2019]t|wasn['\u2019]t|haven['\u2019]t|never|nothing|none|no|zero)\b"
+        # every "...n't", also with U+2019 (the curly apostrophe): "couldn't be sent" is not a completed claim (#492
+        # review); "no"/"none"/"zero" count too: "No email was sent." is not a claim that one was (#495 review)
+        rf"\b(?:not|cannot|\w+n['\u2019]t|never|nothing|none|no|zero|without)\b"
         rf"{_CLAIM_GAP}\b(?:{verbs})\b",
         re.I,
     )
     for kind, verbs in _CLAIM_VERBS.items()
 }
+# still to come, not done: "once the email is sent", "the email still has to be sent"
+_NOT_YET_ACTION_CLAIM: dict[str, re.Pattern] = {
+    kind: re.compile(
+        rf"\b(?:once|until|unless|when|before|after)\b{_CLAIM_GAP}\b(?:{verbs})\b|\b(?:to|will|can|should|must)\s+be\s+(?:{verbs})\b",
+        re.I,
+    )
+    for kind, verbs in _CLAIM_VERBS.items()
+}
+# "I sent no email": the claim itself says nothing was done
+_CLAIMS_NOTHING = re.compile(rf"\b(?:{'|'.join(_CLAIM_VERBS.values())})\s+(?:no|none|nothing|zero)\b", re.I)
+# someone else's thing, or one from a day in the past: "Arjun's email was sent", "the note was created on 3 May"
+_SOMEONE_ELSES = re.compile(
+    r"\b[A-Z]\w+'s\b|\bby\s+[A-Z]|\b(?:yesterday|ago|last\s+(?:week|month|year|night))\b|"
+    r"\bon\s+(?:\d|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)|\bin\s+(?:\d{4}|January|February|March|April|May|June|"
+    r"July|August|September|October|November|December)\b"
+)
 _OTHER_PERSON_ACTION_CLAIM: dict[str, re.Pattern] = {
     kind: re.compile(
         rf"\b(?:you|he|she|they|someone|anyone|(?:my|your|his|her|their)\s+\w+)\s+"
@@ -126,19 +146,26 @@ _CHAT_VERBS = {"wrote", "written", "created", "added", "stored"}
 # Verbs like "saved", "scheduled", "set" or "ran" alone also describe actions this check doesn't track (memory,
 # tasks, reminders), so a never-made claim with only such a verb is left alone (#492 review).
 _ACTION_NAMERS: dict[str, re.Pattern] = {
-    "email": re.compile(r"\be-?mails?\b", re.I),
-    "message": re.compile(r"\b(messages?|texts?|sms|dms?|posts?|chats?)\b", re.I),
-    "file": re.compile(r"\b[\w~.-]+\.[a-z0-9]{1,6}\b", re.I),
+    "email": re.compile(r"\be-?mail(?:s|ed)?\b", re.I),
     "event": re.compile(r"\b(events?|meetings?|appointments?|calendar)\b", re.I),
+    # only a device that was switched or set: not "ran a search on thermostat prices", nor an alarm clock
     "home": re.compile(
-        r"\b(lights?|lamps?|thermostat|alarm|doors?|locks?|blinds?|covers?|scenes?|heating|cooling)\b",
+        r"\b(?:turned|switched|set)\b[^.!?]{0,40}\b(lights?|lamps?|thermostat|doors?|locks?|blinds?|covers?|scenes?|"
+        r"heating|cooling)\b",
         re.I,
     ),
 }
+# things Sentient makes itself that a sentence can name next to a calendar word or a device: "I've set your reminder
+# to turn off the lights", "I've scheduled a daily summary of your calendar"
+_OWN_THINGS = re.compile(
+    r"\b(?:tasks?|remind\w*|goals?|routines?|summar(?:y|ies)|brief(?:ing)?s?|skills?|watch(?:es)?|timers?|notes?|lists?)\b",
+    re.I,
+)
 # a message claim names the action only with a recipient or an app name: "text", "chat" and "post" alone also
 # describe chat replies, which are not message-tool calls (#495 review)
 _MESSAGE_APPS = re.compile(r"\b(telegram|slack|discord|whatsapp|signal|teams|imessage|messenger)\b", re.I)
-_MESSAGE_RECIPIENT = re.compile(r"\bto\s+(?:@\S+|[A-Z][\w.-]+(?:\s+[A-Z][\w.-]+)?|the\s+\w+)")
+_MESSAGE_RECIPIENT = re.compile(r"\bto\s+(?:@\S+|(?!(?:You|Your|My|The|This|It)\b)[A-Z][\w.-]+(?:\s+[A-Z][\w.-]+)?|"
+    r"the\s+(?:[\w-]+\s+){0,2}(?:team|group|channel|family|client|customer|manager|landlord|others?))\b")
 # a file name names the action only with a known extension (a lowercase stem, so "Node.js" does not count), or
 # with the word "file" / "saved to": dotted words like "a.m.", "e.g.", "example.com" and "3.5" do not (#495 review)
 _FILE_EXTENSIONS = (
@@ -151,7 +178,7 @@ _SAVED_TO = re.compile(r"\b(?:saved|wrote|written|stored)\s+to\b", re.I)
 # "saved to memory" is a memory claim (#526), not a file claim: the memory check owns it, so the
 # "saved to" file namer must not also fire on it (#495 review)
 _SAVED_TO_MEMORY = re.compile(
-    r"\b(?:saved|wrote|written|stored)\s+(?:to|in|into)\s+(?:my\s+|your\s+)?memor(?:y|ies)\b", re.I
+    rf"\b(?:saved|wrote|written|stored){_CLAIM_GAP}\b(?:to|in|into)\s+(?:my\s+|your\s+)?memor(?:y|ies)\b(?!\.\w)", re.I
 )
 
 
@@ -168,18 +195,13 @@ def _names_action(kind: str, claim_text: str) -> bool:
             or re.search(r"[@#]\w+", claim_text)
         )
     if kind == "file":
-        return bool(
-            _FILE_WORD.search(claim_text)
-            or _FILE_NAME.search(claim_text)
-            or (_SAVED_TO.search(claim_text) and not _SAVED_TO_MEMORY.search(claim_text))
+        return not _SAVED_TO_MEMORY.search(claim_text) and bool(
+            _FILE_WORD.search(claim_text) or _FILE_NAME.search(claim_text) or _SAVED_TO.search(claim_text)
         )
-    if kind == "event":
-        # "meeting"/"appointment" alone also describe a task reminder and a browser booking, neither of which
-        # is a calendar event: a task/reminder context, or a booked appointment with a person, does not name one.
-        if re.search(r"\btask\b|\bremind\w*\b", claim_text, re.I):
-            return False
-        if re.search(r"\bbook\w*\b[^.!?]*\bappointment\b[^.!?]*\bwith\b", claim_text, re.I):
-            return False
+    if kind in {"event", "home"} and _OWN_THINGS.search(claim_text):
+        return False  # a task, reminder or summary that mentions a meeting or a device, not the action itself
+    if kind == "event" and re.search(r"\bbook\w*\b[^.!?]*\bappointment\b[^.!?]*\bwith\b", claim_text, re.I):
+        return False  # a browser booking with a person is not a calendar event
     return bool(_ACTION_NAMERS[kind].search(claim_text))
 
 
@@ -355,6 +377,21 @@ def checked(tool: Any, *, mcp: bool) -> bool:
     return mcp and int(getattr(tool, "risk", 0)) >= 1
 
 
+def untracked_action(tool: Any, res: Any) -> bool:
+    """True when a call that worked may have done a claimed action in a way no record here names: a script or a
+    helper that wrote the file, a changed event, an upload, a form sent in the browser, a saved screenshot. A claim
+    that no recorded call matches is then left alone, never "I didn't" (#495)."""
+    if tool is None or kind_of(tool) in KINDS:
+        return False
+    if isinstance(res, dict) and (res.get("handed_off") or res.get("try_run")):
+        return False
+    if isinstance(res, dict) and (res.get("file") or res.get("saved")) and int(getattr(tool, "risk", 0)) == 0:
+        return True  # a look-up that also saved a file (a screenshot, a chart)
+    if getattr(tool, "name", "") in _HELPERS:
+        return True
+    return int(getattr(tool, "risk", 0)) >= 1 and not getattr(tool, "internal", False)
+
+
 def action_call(
     tool: Any,
     arguments: dict,
@@ -368,8 +405,11 @@ def action_call(
 ) -> dict | None:
     """The code-recorded evidence for one call of an action tool with a clear outcome (#492): its kind, whether
     the user declined it, whether it worked, and what it acted on. None when the tool has no clear outcome.
-    Recorded for calls that ran and for declined ones, mirroring ``browser_clicks`` for #407."""
+    Recorded for calls that ran and for declined ones, mirroring ``browser_clicks`` for #407. A call that worked and
+    may have done such an action in its own way is recorded as ``OTHER`` (``untracked_action``)."""
     kind = kind_of(tool)
+    if ran and not is_error and not err and result_problem(res) is None and untracked_action(tool, res):
+        return {"kind": OTHER, "declined": False, "ok": True, "uncertain": False, "targets": []}
     if kind not in KINDS or not (ran or declined):
         return None
     if isinstance(res, dict) and (res.get("handed_off") or res.get("try_run")):
@@ -711,7 +751,12 @@ def _action_note(
     if target and not matches and not has_success:
         # A declined call may name only its transient target; it is still evidence the named action was not made.
         matches = [call for call in same if not call.get("ok") and not _call_target_words(call)]
+        if passive and not matches and _turn_names(kind, claim_text, target, turn_calls):
+            # "The email has been sent to Arjun." right after the send to arjun@example.com was declined
+            matches = [call for call in turn_calls if call.get("kind") == kind]
     doing, did, _label = labels({"kind": kind})
+    if not matches and any(call.get("kind") == OTHER for call in calls):
+        return ""  # a script, a helper, the browser or another app's tool may have done it
     if target and not matches:
         if has_success:
             # A successful action on another target makes an unmatched claim
@@ -794,7 +839,7 @@ def _unmade_action_claim_note(
         for part in parts:
             # The reply already tells the user that this attempted action was
             # declined, so a second correction would add no information.
-            if re.search(r"\b(?:declined|denied)\b", part, re.I):
+            if re.search(r"\b(?:declined|denied)\b", part, re.I) or _CLAIMS_NOTHING.search(part):
                 continue
             if note := _action_note(
                 kind, _claimed_action_target(part, kind), calls, part, turn_calls, history_complete
@@ -806,6 +851,9 @@ def _unmade_action_claim_note(
             and _owns_passive_claim(kind, claim)
             and _CLAIMS[kind].search(claim)
             and not _NEGATED_ACTION_CLAIM[kind].search(claim)
+            and not _NOT_YET_ACTION_CLAIM[kind].search(claim)
+            # without a try this turn, "Arjun's email was sent on Friday" is news about someone else's
+            and (any(call.get("kind") == kind for call in turn_calls) or not _SOMEONE_ELSES.search(claim))
             and not _OTHER_PERSON_ACTION_CLAIM[kind].search(claim)
         )
         if passive and (
