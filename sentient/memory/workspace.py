@@ -50,6 +50,15 @@ Short, bulleted, and pruned. Atomic facts live in the database; this file holds 
 """
 
 
+# scripts written without spaces between words (Japanese, Chinese, Thai, Lao, Burmese, Khmer): "太郎さん" is Taro, politely
+_UNSPACED = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+
+
+def _name_pattern(name: str, pattern: str) -> str:
+    """``pattern`` for ``name`` as a whole word, or anywhere in a script whose words have no edges to look for."""
+    return pattern if _UNSPACED.search(name) else rf"(?<!\w){pattern}(?!\w)"
+
+
 def without_user(text: str, user_name: str, assistant_name: str = "") -> str:
     """SOUL.md for a turn without memory (#552): the persona stays and the user's name goes, as in a home with no name.
 
@@ -68,8 +77,9 @@ def without_user(text: str, user_name: str, assistant_name: str = "") -> str:
             before = line.format(name=assistant_name, user=user_name.strip())
             written[before] = line.format(name=assistant_name, user="the user")
     parts = sorted({w for w in words if len(w) >= 2}, key=len, reverse=True)
-    names = [r"\s+".join(map(re.escape, words)), *map(re.escape, parts)]
-    name = re.compile(rf"(?<!\w)(?:{'|'.join(names)})(?!\w)", re.IGNORECASE)
+    names = [_name_pattern(user_name, r"\s+".join(map(re.escape, words)))]
+    names += [_name_pattern(w, re.escape(w)) for w in parts]
+    name = re.compile("|".join(names), re.IGNORECASE)
     return "\n".join(
         written[line] if line in written else name.sub("the user", line) for line in text.split("\n")
     )

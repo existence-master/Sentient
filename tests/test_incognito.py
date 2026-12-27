@@ -354,6 +354,7 @@ async def test_leftover_incognito_output_folders_are_removed_at_start(app, isola
     ("Greet will warmly.", "Will", "Greet the user warmly."),  # edited by hand: a name never gets out
     ("Greet maya warmly.", "Maya", "Greet the user warmly."),  # any other name in any case
     ("Address maya by name.", "Maya Rao", "Address the user by name."),  # and any part of it
+    ("太郎さんを手伝う。", "太郎", "the userさんを手伝う。"),  # a script without spaces between words
     ("You are Sentient, the user's assistant.", "", "You are Sentient, the user's assistant."),  # no name set
 ])
 def test_without_user_takes_only_the_name_out_of_the_persona(soul, name, expected):
