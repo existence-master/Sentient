@@ -308,6 +308,9 @@ def test_memory_claims_are_recognized_narrowly():
         "I've saved that you wake up at 7 a.m. on weekdays.",
     ):
         assert outcomes.memory_claim(claim) == claim
+    for dated in ("on May 12", "on 12 May", "in May", "next May"):  # the month isn't "may"
+        assert outcomes.memory_claim(f"I've saved that your appointment with Dr. Mehta is {dated}.")
+    assert not outcomes.memory_claim("I've noted that you may like tea.")
     assert not outcomes.memory_claim("I've saved your Dr. May Notes.")  # still a save to notes, not to memory
     assert not outcomes.memory_claim("I've saved your Dr. Brian Page Notes.")
     assert outcomes.unmade_memory_claim("I've saved that you like tea.", [{"ok": False}, {"ok": True}]) == ""

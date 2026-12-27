@@ -546,6 +546,9 @@ _TITLE = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Mx|Prof)\.(?:\s+[A-Z]\.)*$|\b(?:e\.g|i\.
 _TITLE_NAME = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Mx|Prof)\.(?:\s+[A-Z]\w*\.?)+")
 _TITLE_FIRST = re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Mx|Prof)\.(?:\s+[A-Z]\.)*\s+[A-Z]\w*(?:\s+Page\b)?")
 
+# the month, not "may": "May 12", "12 May", "in May"
+_MONTH_MAY = re.compile(r"\bMay(?=\s+\d)|(?:(?<=\d )|(?<=\b[Ii]n )|(?<=\bof )|(?<=\bthis )|(?<=\bnext )|(?<=\blast ))May\b")
+
 
 def _continues(previous: str, following: str) -> bool:
     return bool(
@@ -559,7 +562,7 @@ def memory_claim(text: str) -> str:
     """The first sentence of ``text`` in which Sentient says it kept something in its memory, or "". Folds curly
     apostrophes, and skips questions, offers, negations, earlier saves and saves to anything other than memory."""
     for s in origins.sentences(_straight_apostrophes(text), _continues):
-        bare = _TITLE_NAME.sub("", s)
+        bare = _MONTH_MAY.sub("", _TITLE_NAME.sub("", s))
         if (
             s.endswith("?")
             or _MEMORY_HEDGE.search(bare)
