@@ -19,6 +19,9 @@ updates:
       # Major upgrades are done on purpose in their own pull requests.
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Newer versions have no Windows build, and Dependabot tries them for every system at once and fails. uv picks one
+      # that works everywhere: `uv lock --upgrade-package nvidia-cublas-cu12`.
+      - dependency-name: nvidia-cublas-cu12
   - package-ecosystem: npm
     directory: "/desktop"
     schedule:
