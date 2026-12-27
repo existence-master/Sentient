@@ -99,3 +99,9 @@ async def test_connect_rejects_an_address_that_does_not_answer_with_a_json_objec
 async def test_connect_rejects_a_non_http_address():
     with pytest.raises(IntegrationError):
         await GoogleCSEPlugin().validate({"api_key": "k", "cx": "cx1", "base_url": "file:///etc/passwd"}, None)
+
+
+async def test_a_plain_http_address_on_the_internet_is_refused_before_the_key_is_sent(app):
+    with respx.mock() as router, pytest.raises(IntegrationError, match="https://"):
+        await app.integrations.connect("google_cse", {"api_key": "k", "cx": "c", "base_url": "http://search.example.com/v1"})
+    assert not router.calls
