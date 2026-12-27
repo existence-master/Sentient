@@ -71,15 +71,14 @@ def test_missing_tools_note_hides_tool_names_and_keeps_detail(monkeypatch, caplo
         executor, "select_tools", lambda registry, requested: ([], {}, ["user_model_reply", "fake_tool"])
     )
 
-    with caplog.at_level(logging.WARNING, logger="sentient.tasks.executor"):
-        with pytest.raises(_StopAfterNote):
-            asyncio.run(
-                executor.execute_single(
-                    _FakeSvc(),
-                    {"id": "task-1", "plan": [{"tool": "user_model_reply"}]},
-                    {"id": "run-1", "plan": [{"tool": "user_model_reply"}]},
-                )
+    with caplog.at_level(logging.WARNING, logger="sentient.tasks.executor"), pytest.raises(_StopAfterNote):
+        asyncio.run(
+            executor.execute_single(
+                _FakeSvc(),
+                {"id": "task-1", "plan": [{"tool": "user_model_reply"}]},
+                {"id": "run-1", "plan": [{"tool": "user_model_reply"}]},
             )
+        )
 
     info_events = [m for m in recorded if m.get("type") == "info"]
     assert info_events, "expected an info event when plan tools are unavailable"
