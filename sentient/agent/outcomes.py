@@ -32,11 +32,11 @@ log = logging.getLogger(__name__)
 VERIFY_TIMEOUT_S = 15.0
 MAX_DETAIL = 300
 
-# kind: (what it tries to do, what it says it did, short label once checked)
 # tools that hand work to a helper with tools of its own
 _HELPERS = frozenset({"delegate_task", "delegate_tasks"})
 OTHER = "other"  # the kind of a recorded call that may have done an action no tracked tool did
 
+# kind: (what it tries to do, what it says it did, short label once checked)
 KINDS: dict[str, tuple[str, str, str]] = {
     "email": ("send the email", "sent the email", "email sent"),
     "message": ("send the message", "sent the message", "message sent"),
