@@ -175,10 +175,12 @@ _FILE_EXTENSIONS = (
 _FILE_NAME = re.compile(rf"\b[a-z0-9][a-zA-Z0-9_~.-]*\.(?:{_FILE_EXTENSIONS})\b")
 _FILE_WORD = re.compile(r"\bfile\b", re.I)
 _SAVED_TO = re.compile(r"\b(?:saved|wrote|written|stored)\s+to\b", re.I)
-# "saved to memory" is a memory claim (#526), not a file claim: the memory check owns it, so the
-# "saved to" file namer must not also fire on it (#495 review)
-_SAVED_TO_MEMORY = re.compile(
-    rf"\b(?:saved|wrote|written|stored){_CLAIM_GAP}\b(?:to|in|into)\s+(?:my\s+|your\s+)?memor(?:y|ies)\b(?!\.\w)", re.I
+# "saved to memory" and "saved that <a fact>" are memory claims (#526), whatever the fact names (a file, a meeting):
+# the memory check owns them, so this one must not also fire (#495 review)
+_MEMORY_SAVE = re.compile(
+    rf"\b(?:saved|wrote|written|stored|added|created){_CLAIM_GAP}\b(?:to|in|into)\s+(?:my\s+|your\s+)?memor(?:y|ies)\b(?!\.\w)|"
+    r"\b(?:saved|stored)\s+that\s+(?!(?:file|one|to|in|as|for|under|at)\b)\w",
+    re.I,
 )
 
 
@@ -186,6 +188,8 @@ def _names_action(kind: str, claim_text: str) -> bool:
     """True when the sentence names the action for ``kind``: an email or message noun, a file name, a calendar
     word, or a device. A never-made claim is only corrected when it does, or when this turn actually tried that
     action: otherwise the verb alone may describe an untracked action ("I saved that..." after memory_remember)."""
+    if kind in {"file", "event"} and _MEMORY_SAVE.search(claim_text):
+        return False
     if kind == "message":
         # "I only sent those two exact text replies" is a chat reply, not a message-tool call: it needs a
         # recipient ("to Alice", "@maya") or an app name ("on Telegram") to count as naming a message action.
@@ -195,7 +199,7 @@ def _names_action(kind: str, claim_text: str) -> bool:
             or re.search(r"[@#]\w+", claim_text)
         )
     if kind == "file":
-        return not _SAVED_TO_MEMORY.search(claim_text) and bool(
+        return bool(
             _FILE_WORD.search(claim_text) or _FILE_NAME.search(claim_text) or _SAVED_TO.search(claim_text)
         )
     if kind in {"event", "home"} and _OWN_THINGS.search(claim_text):

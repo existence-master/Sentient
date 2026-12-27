@@ -1042,6 +1042,33 @@ def test_action_correction_leaves_more_true_replies_alone():
     assert outcomes.unmade_action_note("I turned off the lights.", []) == "I didn't run the home action, so nothing changed."
 
 
+def test_a_saved_fact_is_left_to_the_memory_check():
+    """Whatever the fact names (a file, a meeting), only the memory check (#526) speaks about a memory save."""
+    for text in (
+        "I've saved that plan.md is your main plan.", "I've added your dentist appointment to memory.",
+        "I've saved that your meeting is on Friday.",
+    ):
+        assert outcomes.unmade_action_note(text, []) == "", text
+
+
+async def test_i_saved_it_after_a_declined_file_write_gets_one_correction(config, isolated_home):
+    config.tools.approvals.mode = "always"
+    llm = FakeProvider(replies=[[tool_call("file_write", name="plan.md", content="x")], "I've saved it."])
+    s = await SentientApp(config, llm=llm, db_path=isolated_home / "one-correction.db").start()
+    try:
+        sid = await s.store.create_session(channel="cli")
+
+        async def deny(ev):
+            if isinstance(ev, ApprovalRequest):
+                s.approvals.resolve(ev.approval_id, "deny")
+
+        await _collect(s.agent, sid, "save plan.md", deny)
+        text = (await s.store.recent_messages(sid, 1))[-1]["content"]
+        assert text == "I've saved it.\n\nCorrection: I didn't write the file: you declined, so nothing changed."
+    finally:
+        await s.stop()
+
+
 def test_an_action_done_by_another_tool_is_never_called_not_done():
     """A script, a helper, the browser or an app's own tool may have done it without a tracked call (#495)."""
     from types import SimpleNamespace

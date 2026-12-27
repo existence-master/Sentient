@@ -2620,6 +2620,8 @@ class Agent:
         if result.error or not result.text:
             return ""
         claim = outcomes.unmade_memory_claim(result.text, result.memory_saves)
+        if claim and outcomes.unmade_action_note(claim, result.action_calls):
+            return ""  # "I've saved it." after a declined file write: the action check (#492) already corrected it
         if not claim or (memory_allowed and await self._memory_backs(claim)):
             return ""
         note = outcomes.MEMORY_NOT_SAVED_INCOGNITO if incognito else outcomes.MEMORY_NOT_SAVED
