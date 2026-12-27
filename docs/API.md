@@ -49,7 +49,10 @@ All carry `session_id` and `turn_id`.
 
 **Every turn ends with exactly one `done`** (#334). That holds on `/ws`, on `POST /api/chat` and in the messaging
 apps: a finished reply, a stopped one (`cancelled: true`) and a failed one alike. A turn that fails sends `error` with
-`recoverable: false`, then `done` with `error` set, `content: ""` and `message_id: null`: nothing of that reply is saved. A
+`recoverable: false`, then `done` with `error` set, `content: ""` and `message_id: null`: nothing of that reply is saved,
+also when some of its text was already streamed. What went wrong is kept in the chat as an `event` row (section 2) with
+`name: "turn_failed"` and `content` JSON `{event: "turn_failed", message, code}`, so a reopened chat still shows the
+error with Retry (#582); the model never reads it. A
 `recoverable: true` error is only a note: the turn goes on and its `done` comes later. A window may treat a
 `recoverable: false` error as the end of the reply already and need not wait for the `done`. A steer that arrives
 after the last round starts a new turn with its own `turn_id` and its own `done` (section 10).

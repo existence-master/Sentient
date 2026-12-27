@@ -45,7 +45,17 @@ async def test_a_failed_turn_ends_with_error_then_done(config, isolated_home, pa
         assert done.turn_id == error.turn_id and done.session_id == sid
         assert not app.agent.is_running(sid)
         rows = await app.store.recent_messages(sid, 10)
-        assert [r["role"] for r in rows] == ["user"]  # nothing of the failed reply is saved
+        # nothing of the failed reply is saved, only why it failed, so a reopened chat still says it (#582)
+        assert [r["role"] for r in rows] == ["user", "event"]
+        assert rows[1]["name"] == "turn_failed"
+        assert json.loads(rows[1]["content"]) == {"event": "turn_failed", "message": FAILURE, "code": None}
+        # it is for the window: the model never reads it, in the chat or by searching past chats
+        app.llm.partial = ""
+        async for _ in app.agent.run_turn(sid, "again"):
+            pass
+        assert [m["role"] for m in app.llm.calls[-1]["messages"]] == ["system", "user", "user"]
+        assert FAILURE not in json.dumps(app.llm.calls[-1]["messages"])
+        assert await app.store.search_messages("localhost") == []
     finally:
         await app.stop()
 
