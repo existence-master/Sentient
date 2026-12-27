@@ -70,10 +70,10 @@ node = [
 whatsapp = [
     "neonize>=0.5.2",
 ]
-# optional: run faster-whisper on an NVIDIA GPU without a system CUDA install
+# optional: run faster-whisper on an NVIDIA GPU without a system CUDA install (Windows and Linux only)
 voice-gpu = [
-    "nvidia-cublas-cu12>=12.9.2.10",
-    "nvidia-cudnn-cu12>=9.27.0.42",
+    "nvidia-cublas-cu12>=12.9.2.10; sys_platform != 'darwin'",
+    "nvidia-cudnn-cu12>=9.27.0.42; sys_platform != 'darwin'",
 ]
 dev = [
     "pytest>=9.2.0",
