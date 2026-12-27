@@ -242,6 +242,8 @@ export function foldTranscript(rows: TranscriptMessage[]): TimelineItem[] {
       continue
     }
     if (row.role === 'user') {
+      // A new message starts a new turn, so a step still open here never finished (Sentient closed while it waited).
+      if (turn) Object.values(turn.tools).forEach(interruptWaitingTool)
       turn = null
       items.push({
         kind: 'user',

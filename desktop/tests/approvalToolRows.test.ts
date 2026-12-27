@@ -175,3 +175,14 @@ test('a group message does not hide which earlier tool was interrupted', () => {
     if (newer) assert.equal(newer.tools.next.status, 'awaiting_result')
   }
 })
+
+test('a step left open when Sentient closed is interrupted once the chat continues', () => {
+  const next: TranscriptMessage = { id: 'next', role: 'user', content: 'Are you there?', created_at: savedFileCall.created_at }
+  const [left] = foldTranscript([savedFileCall, next])
+  assert.match(fileRow(left), /Step interrupted/)
+
+  // a message added while the step waits stays in the same turn, so the step is still open
+  const steer = { ...next, interjection: true } as TranscriptMessage
+  const [open] = foldTranscript([savedFileCall, steer])
+  assert.match(fileRow(open), /Waiting for result/)
+})
