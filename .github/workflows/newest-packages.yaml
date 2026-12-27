@@ -51,7 +51,6 @@ jobs:
         run: |
           mkdir report
           set -o pipefail
-          uv lock -P urllib3==2.8.0
           uv lock --upgrade 2>&1 | tee lock-output.txt
           grep -E '^(Updated|Added|Removed) ' lock-output.txt > report/upgrades.txt || true
       - name: Install
@@ -61,7 +60,7 @@ jobs:
       - name: Test
         run: |
           set -o pipefail
-          python -m pytest tests/test_tmp_581.py -q -p no:warnings -n auto --timeout=300 --reruns 1 --reruns-delay 2 2>&1 \
+          python -m pytest -q -p no:warnings -n auto --timeout=300 --reruns 1 --reruns-delay 2 2>&1 \
             | tee pytest-output.txt
       - name: Collect the failures
         if: always()
