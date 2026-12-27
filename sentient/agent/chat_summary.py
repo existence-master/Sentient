@@ -7,6 +7,7 @@ rest. Summaries from before this split have no first part and are read as the mo
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from sentient.agent.chat_rules import standing_instructions
@@ -14,6 +15,52 @@ from sentient.integrations.redact import hide_secrets
 
 INSTRUCTIONS_HEADING = "The user's own instructions, word for word (if two disagree, the later one counts):"
 MAX_INSTRUCTIONS_CHARS = 1500  # all of them together; the oldest go first
+
+SECTIONS = ("Goal", "Decisions", "Facts and names", "Open questions", "Promises")
+MAX_REST_CHARS = 4000  # a model that runs on is cut, so its text can't crowd out the chat
+
+SYSTEM = """Update the running summary of a conversation. Answer with exactly these five lines and nothing else:
+Goal: what the user wants to get done
+Decisions: what was decided
+Facts and names: names, dates, numbers and places
+Open questions: what is still unanswered
+Promises: what the assistant said it will do
+Keep what still matters from the current summary. Write "none" where there is nothing. Max 250 words."""
+
+_HEADING = re.compile(
+    r"^[\s>#*\-\d.]*(goal|decisions?|facts(?: and names| & names)?|open questions?|promises?)\s*\**\s*(?::|$)\s*\**\s*",
+    re.IGNORECASE,
+)
+_BY_FIRST_WORD = {name.split()[0].lower().rstrip("s"): name for name in SECTIONS}
+_NOTHING = re.compile(r"[\s\-*]*(none|n/a|nothing|\(none\))?[\s.]*", re.IGNORECASE)
+
+
+def _sections(text: str) -> dict[str, str]:
+    """The model's lines by heading, tolerant of Markdown and of lists under a heading. Empty when it used none."""
+    found: dict[str, list[str]] = {}
+    current = ""
+    for line in text.splitlines():
+        if m := _HEADING.match(line):
+            current = _BY_FIRST_WORD[m.group(1).split()[0].lower().rstrip("s")]
+            line = line[m.end():]
+        if current:
+            found.setdefault(current, []).append(line.strip())
+    return {name: " ".join(" ".join(lines).split()) for name, lines in found.items()}
+
+
+def tidy(answer: str, previous: str = "") -> str:
+    """The model's part from its ``answer``: the fixed headings when it used at least two of them, else its text as it
+    is. A heading it left out keeps what ``previous`` had. "" when the answer holds nothing, so the caller keeps the
+    turns and tries again."""
+    answer = (answer or "").strip()
+    new = _sections(answer)
+    if len(new) < 2:
+        return "" if _NOTHING.fullmatch(answer) else answer[:MAX_REST_CHARS]
+    if all(_NOTHING.fullmatch(text) for text in new.values()):
+        return ""
+    old = _sections(previous)
+    merged = {name: new.get(name, old.get(name, "")) for name in SECTIONS}
+    return "\n".join(f"{n}: {t}" for n, t in merged.items() if not _NOTHING.fullmatch(t))[:MAX_REST_CHARS]
 
 
 def from_messages(messages: Iterable[str], *, hide_codes: bool = True) -> list[str]:

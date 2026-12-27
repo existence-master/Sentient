@@ -171,3 +171,31 @@ def test_lasting_instructions_are_found(text):
 ])
 def test_ordinary_messages_are_not(text):
     assert standing_instructions(text) == []
+
+
+def test_the_models_part_has_fixed_headings():
+    answer = "**Goal:** plan the trip\n## Decisions\n- go by train\n- leave Friday\nFacts and names: Maya, Pune\nOpen questions: none"
+    assert chat_summary.tidy(answer, "Goal: old\nPromises: book the hotel") == (
+        "Goal: plan the trip\nDecisions: - go by train - leave Friday\nFacts and names: Maya, Pune\n"
+        "Promises: book the hotel"  # a heading the model left out keeps what it had; "none" clears it
+    )
+
+
+def test_a_malformed_answer_falls_back_to_its_text():
+    assert chat_summary.tidy("Maya plans a trip to Pune.", "Goal: x") == "Maya plans a trip to Pune."
+    assert len(chat_summary.tidy("word " * 5000)) <= chat_summary.MAX_REST_CHARS
+
+
+@pytest.mark.parametrize("answer", ["", "none", "Goal: none\nDecisions: none\nFacts and names:\nOpen questions: N/A"])
+def test_an_answer_with_nothing_in_it_counts_as_failed(answer):
+    assert chat_summary.tidy(answer, "Goal: plan the trip") == ""
+
+
+async def test_an_old_free_text_summary_is_updated(start):
+    app = await start(Summariser("Goal: plan the trip\nFacts and names: Maya, Pune"))
+    sid = await app.store.create_session(channel="cli")
+    await app.store.execute("UPDATE sessions SET context_summary = 'Maya lives in Pune.' WHERE id = ?", (sid,))
+    await _fill(app, sid, 20)
+    await app.agent._maybe_compress(sid)
+    assert "Maya lives in Pune." in app.llm.prompts[0]
+    assert await _summary(app, sid) == "Goal: plan the trip\nFacts and names: Maya, Pune"

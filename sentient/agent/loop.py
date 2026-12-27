@@ -2814,11 +2814,12 @@ class Agent:
                 summary = await self.llm.complete_text(
                     "fast",
                     [
-                        {"role": "system", "content": "Update the running summary of a conversation. Keep decisions, facts, names, dates, open questions and anything the assistant promised. Max 250 words. Plain text."},
+                        {"role": "system", "content": chat_summary.SYSTEM},
                         {"role": "user", "content": f"Current summary:\n{prev or '(none)'}\n\nNew turns:\n{transcript}"},
                     ],
                 )
-            if not summary.strip():
+            summary = chat_summary.tidy(summary, prev)
+            if not summary:
                 log.warning("the summary of the older part of chat %s came back empty; it is tried again later", session_id)
                 return
             await self.store.execute(
