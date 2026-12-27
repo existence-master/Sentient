@@ -120,7 +120,8 @@ async def test_the_phone_names_a_card_number_and_never_carries_it(tg, llm):
     await tg.ch.send_approval("42", ApprovalRequest(**asked, preview=shown))
     await tg.ch.send_approval("42", ApprovalRequest(**asked))  # no preview: the raw arguments
     await tg.ch.send_undo("42", UndoWindow(undo_id="u1", call_id="c1", name="mail_send", seconds=5, until="", preview=shown))
-    await tg.app.channels.deliver_notification({"id": "n1", "kind": "reminder", "title": "Pay", "message": f"Use {number}", "payload": {}})
+    await tg.app.channels.deliver_notification({
+        "id": "n1", "kind": "approval", "title": "Pay", "message": f"Use {number}", "payload": {"approval_id": "a2"}})
     texts = [p["text"] for p in tg.api.sent("sendMessage")][-4:]
     assert all("card number ending 4242" in t and number not in t for t in texts), texts
     assert "This includes a card number" in texts[0] and "This includes a card number" in texts[1]

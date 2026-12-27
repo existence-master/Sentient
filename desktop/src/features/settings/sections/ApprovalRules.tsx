@@ -18,7 +18,7 @@ type Choice = ApprovalRule | 'default'
 
 const CHOICES: Array<{ value: Choice; label: string; description: string }> = [
   { value: 'default', label: 'Default', description: 'Follows the setting above.' },
-  { value: 'allow', label: 'Allow', description: 'Goes ahead without asking. Purchases still ask.' },
+  { value: 'allow', label: 'Allow', description: 'Goes ahead without asking. Purchases and sending card or ID numbers still ask.' },
   { value: 'if_asked', label: 'Only if I asked', description: 'Goes ahead when your message in a chat asks for it. Asks otherwise, in tasks too.' },
   { value: 'ask', label: 'Ask', description: 'Always asks first.' },
   { value: 'hand_off', label: 'Hand it to me', description: 'Prepares it, like a draft, and you do the last step yourself.' },
@@ -132,7 +132,7 @@ export function ApprovalRulesSection({ query }: { query: string }) {
         <div className="flex items-start gap-2.5 px-4 py-3 text-xs text-fg-muted">
           <IconShoppingCart size={15} className="mt-px shrink-0 text-fg-subtle" />
           <span>
-            Purchases always ask, whatever you choose here. Only if I asked counts only what you say in a chat, never
+            Purchases and sending a card, bank or ID number always ask, whatever you choose here. Only if I asked counts only what you say in a chat, never
             tasks or background work. Hand it to me never does the last step. Never hides that app or tool from
             Sentient completely.
           </span>

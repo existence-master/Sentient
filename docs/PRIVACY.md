@@ -38,6 +38,9 @@ service name `sentient`.
 
 - Sentient asks before sending, deleting, buying or running code, and purchases always ask, even if you allowed an
   action for the rest of a chat.
+- Sentient always asks before a message, invite or change in an app carries a card number, an IBAN, or an Aadhaar,
+  PAN, US Social Security or passport number, even if you allowed sending. The question names it by its last four
+  characters, and approval messages on your phone never show the rest.
 - Code that Sentient writes runs without your keys and can only read, not send.
 - Commands on your computer (Settings > Terminal) are off until you turn them on and add a folder. Each command
   shows you the exact command and folder and waits for your yes, unless you listed it as never needing a question or
