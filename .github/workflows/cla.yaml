@@ -29,8 +29,7 @@ jobs:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # main's script decides, never the pull request's own copy. #573 is the one that adds it to main.
-          ref: ${{ github.event.pull_request.number != 573 && github.event.repository.default_branch || '' }}
+          ref: ${{ github.event.repository.default_branch }} # main's script decides, never the pull request's copy
           sparse-checkout: .github/scripts
           persist-credentials: false
       - if: github.event_name == 'pull_request'

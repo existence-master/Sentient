@@ -7,7 +7,7 @@ const RAVI = { login: 'ravi', id: 2 };
 const commit = (author, sha = 'a'.repeat(40)) => ({ sha, author, commit: { author: { name: 'Someone' } } });
 
 /** A stand-in for the GitHub client. Writes land in `calls`; `conflicts` makes that many saves fail with a 409. */
-function fake({ commits, signed = [], run = { id: 9, status: 'completed' }, comments = [], conflicts = 0, open = [], total }) {
+function fake({ commits, signed = [], other = { name: 'other', id: 77 }, run = { id: 9, status: 'completed' }, comments = [], conflicts = 0, open = [], total }) {
   const calls = [];
   const state = { signed: [...signed] };
   const note = (name) => async (args) => { calls.push([name, args]); return { data: {} }; };
@@ -25,7 +25,7 @@ function fake({ commits, signed = [], run = { id: 9, status: 'completed' }, comm
         getContent: async () => ({ data: { sha: `v${state.signed.length}`,
           content: Buffer.from(JSON.stringify({ signedContributors: state.signed })).toString('base64') } }),
         createOrUpdateFileContents: async (args) => {
-          if (conflicts > 0) { conflicts -= 1; state.signed.push({ name: 'other', id: 77 }); throw Object.assign(new Error('conflict'), { status: 409 }); }
+          if (conflicts > 0) { conflicts -= 1; state.signed.push(other); throw Object.assign(new Error('conflict'), { status: 409 }); }
           calls.push(['save', args]);
           state.signed = JSON.parse(Buffer.from(args.content, 'base64').toString()).signedContributors;
         },
@@ -95,6 +95,12 @@ test('two people signing at the same moment both end up in the file', async () =
   const f = fake({ commits: [commit(RAVI)], conflicts: 1 });
   await sign({ github: f.github, context: comment(RAVI), core: core() });
   assert.deepEqual(f.state.signed.map((s) => s.id), [77, 2]);
+});
+
+test('two signing comments from one person save them once', async () => {
+  const f = fake({ commits: [commit(RAVI)], conflicts: 1, other: { name: 'ravi', id: 2 } });
+  await sign({ github: f.github, context: comment(RAVI), core: core() });
+  assert.deepEqual(f.state.signed.map((s) => s.id), [2]);
 });
 
 test('waits for a check that is still running, because it may have read the old signatures', async () => {
