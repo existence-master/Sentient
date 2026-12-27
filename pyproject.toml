@@ -107,11 +107,12 @@ build-backend = "hatchling.build"
 
 # uv.lock: the exact versions CI and the installers use (docs/DEVELOPING.md, Python packages). It is worked out for each
 # of the three systems on its own, so openWakeWord's Linux-only tflite-runtime (no Python 3.12 wheels) stays out of it.
+# Python 3.15 is left out until onnxruntime (voice) has wheels for it.
 [tool.uv]
 environments = [
-    "sys_platform == 'win32'",
-    "sys_platform == 'darwin'",
-    "sys_platform == 'linux'",
+    "sys_platform == 'win32' and python_full_version < '3.15'",
+    "sys_platform == 'darwin' and python_full_version < '3.15'",
+    "sys_platform == 'linux' and python_full_version < '3.15'",
 ]
 
 [tool.hatch.build.targets.wheel]
