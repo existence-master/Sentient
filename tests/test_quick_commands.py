@@ -306,17 +306,18 @@ async def test_cancel_by_chat(config, isolated_home):
 
 
 async def test_the_model_can_use_the_same_tools(config, isolated_home):
+    day = (datetime.now(IST) + timedelta(days=30)).date()  # set_reminder refuses a time that has passed
     llm = FakeProvider(replies=[
-        [{"id": "c1", "name": "set_reminder", "arguments": {"message": "call the bank", "at": "2026-12-01 10:00"}}],
+        [{"id": "c1", "name": "set_reminder", "arguments": {"message": "call the bank", "at": f"{day} 10:00"}}],
         "Done, I'll remind you.",
     ])
     s = await _app(config, isolated_home, llm)
     try:
         sid = await s.store.create_session(channel="desktop")
-        events = await _turn(s, sid, "remind me on the first of December at 10 to call the bank")
+        events = await _turn(s, sid, f"remind me on {day:%B} {day.day} at 10 to call the bank")
         assert any(isinstance(e, ToolResultEvent) and not e.is_error for e in events)
         item = (await s.reminders.list())[0]
-        assert item["source"] == "chat" and item["fire_at"] == "2026-12-01T04:30:00+00:00"  # 10:00 in Kolkata
+        assert item["source"] == "chat" and item["fire_at"] == f"{day}T04:30:00+00:00"  # 10:00 in Kolkata
     finally:
         await s.stop()
 
