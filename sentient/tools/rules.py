@@ -429,9 +429,11 @@ def attachment_source(name: str) -> str:
 # sender's name in ``messages.name``. The model reads it as outside content inside a user turn, never as the user's words.
 OTHER_ROLE = "other"
 # A chat's log of something the user did to it (``messages.role``), never sent to the model. ``trusted``: the user
-# cleared the chat's outside-content mark ("I've checked it, trust this chat again", ADR 0029).
+# cleared the chat's outside-content mark ("I've checked it, trust this chat again", ADR 0029). ``turn_failed``: a
+# reply failed before it said anything, and why, so the chat still shows it after it is reopened (#582).
 EVENT_ROLE = "event"
 TRUSTED_EVENT = "trusted"
+FAILED_EVENT = "turn_failed"
 
 
 def group_source(sender: str) -> str:
