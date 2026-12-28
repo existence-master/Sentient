@@ -339,6 +339,10 @@ def _ended(e: dict, now: datetime) -> bool:
     return False
 
 
+def _declined(e: dict) -> bool:
+    return any(a.get("self") and a.get("responseStatus") == "declined" for a in e.get("attendees") or [])
+
+
 async def cancelled_item(mgr: IntegrationManager, e: dict, now: datetime) -> dict | None:
     """A cancelled event as a ``cancelled_event`` item (#574), or None when it is over, or the user cancelled or declined
     it themselves. Google promises only the id of a cancelled event, so its details are looked up when they are missing;
@@ -346,8 +350,7 @@ async def cancelled_item(mgr: IntegrationManager, e: dict, now: datetime) -> dic
     if not e.get("summary") or not e.get("start"):
         with contextlib.suppress(Exception):
             e = {**e, **await gapi(None, PID, "GET", f"{API}/calendars/primary/events/{quote(str(e['id']), safe='')}", mgr=mgr)}
-    own = [a for a in e.get("attendees") or [] if a.get("self")]
-    if (e.get("organizer") or {}).get("self") or any(a.get("responseStatus") == "declined" for a in own) or _ended(e, now):
+    if (e.get("organizer") or {}).get("self") or _declined(e) or _ended(e, now):
         return None
     item = {**normalize_event(e), "summary": e.get("summary") or "", "status": "cancelled"}
     return {**item, "_key": f"{e['id']}:cancelled:{e.get('updated')}", "_event": CANCELLED_EVENT}
@@ -404,6 +407,8 @@ async def gcal_change_feed(mgr: IntegrationManager, cursor: str | None) -> FeedB
         item = normalize_event(e)
         item["_key"] = f"{e['id']}:{e.get('updated')}"
         item["_event"] = event_kind(e)
+        if _declined(e):
+            item["declined"] = True
         items.append(item)
     return FeedBatch(cursor=token or cursor, items=items)
 
@@ -438,7 +443,8 @@ class GCalendarPlugin(GooglePlugin):
             "updatedMin": since.astimezone(UTC).isoformat(), "timeMin": now.isoformat(),
             "timeMax": (now + timedelta(days=14)).isoformat(), "singleEvents": "true", "orderBy": "startTime",
             "maxResults": 50})
-        items = [normalize_event(e) for e in res.get("items") or [] if e.get("status") != "cancelled"]
+        items = [{**normalize_event(e), **({"declined": True} if _declined(e) else {})}
+                 for e in res.get("items") or [] if e.get("status") != "cancelled"]
         for i in items:
             i["_key"] = f"{i['id']}:{i.get('updated')}"
             i["_event"] = event_kind(i)

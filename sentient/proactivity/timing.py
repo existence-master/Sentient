@@ -23,6 +23,7 @@ _BULK_RE = re.compile(
     r"\b(unsubscribe|newsletter|weekly digest|daily digest|view (?:this email )?in (?:your )?browser|manage (?:your )?preferences)\b",
     re.IGNORECASE,
 )
+_LINK_RE = re.compile(r"(https?://[^/\s?#]+)\S*", re.IGNORECASE)
 _ANSWER_RE = re.compile(r"\b(now|wait)\b", re.IGNORECASE)
 _DUE_KEYS = ("deadline", "due_at", "due", "due_date")
 
@@ -35,6 +36,7 @@ class Facts:
     due_at: datetime | None = None          # when it starts or is due
     starts: bool = False                    # due_at is a start time rather than a deadline
     changed_today: bool = False             # something planned today moved, or something moved to today
+    changed_soon: bool = False              # the same for the next hours, when they are already tomorrow
     person_waiting: str = ""                # who is waiting for the user's answer
     waiting_on_them: bool = False           # the user is the one waiting
     bulk: bool = False                      # reads like a newsletter
@@ -50,11 +52,13 @@ class Decision:
     reason: str
 
 
-def when(value: datetime, now: datetime, tz: tzinfo) -> str:
+def when(value: datetime, now: datetime, tz: tzinfo, *, lasting: bool = False) -> str:
     """ "today at 15:00", "tomorrow at 07:30" or "Tue 29 Dec at 09:00" in the user's timezone; only the day when the
-    time is DAY_END (a date without a time)."""
+    time is DAY_END (a date without a time). ``lasting``: always the date, for text that may be read on another day."""
     local, today = value.astimezone(tz), now.astimezone(tz).date()
-    day = {0: "today", 1: "tomorrow"}.get((local.date() - today).days, f"{local:%a} {local.day} {local:%b}")
+    day = f"{local:%a} {local.day} {local:%b}"
+    if not lasting:
+        day = {0: "today", 1: "tomorrow"}.get((local.date() - today).days, day)
     return day if local.time() == DAY_END else f"{day} at {local:%H:%M}"
 
 
@@ -68,6 +72,8 @@ def decide(f: Facts) -> Decision:
     brief = when(f.next_brief, f.now, f.tz)
     if f.changed_today:
         return Decision(NOW, "It changes your plans for today")
+    if f.changed_soon:
+        return Decision(NOW, "It changes your plans for the next hours")
     if f.due_at is not None and f.now < f.due_at <= f.next_brief + LEAD:
         verb = "starts" if f.starts else "is due"
         return Decision(NOW, f"It {verb} {when(f.due_at, f.now, f.tz)} and your next brief is {brief}")
@@ -85,7 +91,7 @@ def decide(f: Facts) -> Decision:
         return Decision(BRIEF, "It reads like a newsletter, so it can wait for your brief")
     if f.due_at is not None and f.due_at > f.now:
         verb = "starts" if f.starts else "is due"
-        return Decision(BRIEF, f"It {verb} {when(f.due_at, f.now, f.tz)}, after your next brief")
+        return Decision(BRIEF, f"It {verb} {when(f.due_at, f.now, f.tz, lasting=True)}, after your next brief")
     return Decision(ASK, "The facts alone don't say how urgent it is")
 
 
@@ -99,9 +105,12 @@ def parse_time(value: Any, tz: tzinfo = UTC) -> datetime | None:
     text = value.strip().replace("Z", "+00:00")
     try:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-            return datetime.combine(date.fromisoformat(text), DAY_END, tz)
-        dt = datetime.fromisoformat(text)
+            dt = datetime.combine(date.fromisoformat(text), DAY_END, tz)
+        else:
+            dt = datetime.fromisoformat(text)
     except ValueError:
+        return None
+    if not 1970 < dt.year < 9999:  # "never", and it can't be moved to another timezone
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=tz)
 
@@ -124,6 +133,11 @@ def reads_like_bulk(item: dict) -> bool:
     return "list-id" in headers or bool(_BULK_RE.search(text))
 
 
+def moved(item: dict) -> bool:
+    """A changed calendar event starts at another time than before."""
+    return _instant(item.get("start")) != _instant((item.get("changed_from") or {}).get("start"))
+
+
 def is_cancelled(item: dict) -> bool:
     return str(item.get("status") or "").lower() == "cancelled"
 
@@ -144,12 +158,14 @@ def topic(item: dict, kind: str) -> str | None:
 
 def fingerprint(item: dict, kind: str) -> str:
     """Changes only when something real about the item does: an event's name, time or place; who wrote a message, its
-    subject or its words. The same message sent again has the same fingerprint."""
+    subject or its words. The same message sent again has the same fingerprint, also when its links carry other tracking
+    codes (only a link's site counts)."""
     if kind == "gcalendar":
         parts: Iterable[Any] = (item.get("summary"), _instant(item.get("start")), _instant(item.get("end")), item.get("location"),
                                 "cancelled" if is_cancelled(item) else "")
     else:
-        parts = (item.get("sender_email") or item.get("from"), _subject(item), item.get("body") or item.get("snippet") or item.get("summary"))
+        words = _LINK_RE.sub(r"\1", str(item.get("body") or item.get("snippet") or item.get("summary") or ""))
+        parts = (item.get("sender_email") or item.get("from"), _subject(item), words)
     text = "|".join(" ".join(str(p or "").lower().split())[:1000] for p in parts)
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 

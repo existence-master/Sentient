@@ -857,7 +857,9 @@ class Timeline:
             return Item(
                 id=row["_key"], kind="notifications", at=row["_at"],
                 title=("Kept for your brief: " if kept else "Stayed quiet about: ") + words.short(row["description"], 100),
-                why=row["reason"], status="waiting" if row["status"] == "held" else "done" if kept else "stopped",
+                why=row["reason"],
+                # one no brief ever showed (it ran out, or something newer took its place) isn't done
+                status="waiting" if row["status"] == "held" else "done" if kept and row["delivered_at"] else "stopped",
                 app=app_id, app_label=label,
                 ref={"type": "notification", "id": row["notification_id"]} if row["delivered_at"] else None,
             )

@@ -163,7 +163,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
           ? {
               ...old,
               // a suggestion shown in the brief is listed without an alert, so this is the first the window hears of it
-              notifications: old.notifications.some((x) => x.id === n.id) ? old.notifications.map((x) => (x.id === n.id ? n : x)) : [n, ...old.notifications]
+              notifications: old.notifications.some((x) => x.id === n.id) ? old.notifications.map((x) => (x.id === n.id ? n : x)) : [n, ...old.notifications].sort((a, b) => b.created_at.localeCompare(a.created_at))
             }
           : old
       )

@@ -13,6 +13,7 @@ import respx
 
 from sentient.integrations import feeds as feeds_mod
 from sentient.integrations.base import IntegrationError
+from sentient.proactivity.prefilter import event_pre_filter
 
 GMAIL = "gmail.googleapis.com"
 MSG_PATH = "/gmail/v1/users/me/messages"
@@ -190,6 +191,21 @@ async def test_cancelled_events_are_looked_up_and_the_users_own_are_left_out(app
             events = source_items(drain(q))
     assert [(i["id"], i["summary"], i["status"]) for i in polled] == [("e1", "Dentist", "cancelled"), ("e4", "", "cancelled")]
     assert [b["event"] for b in events] == ["cancelled_event"]
+
+
+async def test_events_the_user_declined_say_so(app, keychain):
+    """Moving one the user isn't going to must not interrupt them (#574)."""
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    now = datetime.now(UTC)
+    going = cal_event("e1", "Dentist", created=now, updated=now, start=now + timedelta(hours=3))
+    going["organizer"] = {"email": "jane@example.com"}
+    not_going = {**going, "id": "e2", "attendees": [{"email": "me@example.com", "self": True, "responseStatus": "declined"}]}
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(return_value=httpx.Response(200, json={"items": [going, not_going]}))
+        polled = await mgr.poll_source("gcalendar", None)
+    assert [(i["id"], i.get("declined")) for i in polled] == [("e1", None), ("e2", True)]
+    assert [event_pre_filter(i, "gcalendar", "me@example.com") for i in polled] == [True, False]
 
 
 # ----------------------------------------------------------------------------- poll + feed dedupe

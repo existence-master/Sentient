@@ -1806,21 +1806,27 @@ places, and `proactive_suggestions` keeps the `decision` and a plain `reason` be
 
 | Decision | When | What happens |
 |---|---|---|
-| `now` | it changes something planned today (moved, cancelled, another place); it starts or is due before the next brief (or within an hour after it); someone is waiting for the user's answer; a check-in | a notification right away (after quiet hours) |
+| `now` | it changes something planned today or in the next 12 hours (moved, cancelled, another place); it starts or is due before the next brief (or within an hour after it); someone is waiting for the user's answer; a check-in | a notification right away (after quiet hours) |
 | `brief` | it starts after the next brief, reads like a newsletter, nobody is waiting on the user, a suggestion like it was dismissed or ran out in the last 14 days, or its kind has a learned score of -3 or below | row status `held` until the next Daily or Evening Brief |
 | `quiet` | the same thing was dismissed in the last `proactivity.dismissed_quiet_days` (14) days and nothing real about it changed, or the confidence is below the threshold | row status `dropped`: only Activity shows it |
 
 What the facts can't settle is stored as `held` first, then the `fast` model gets one short question and answers `NOW` or
-`WAIT`; no usable answer means the brief. When no brief is set up or they are paused, everything that isn't `quiet` is sent
+`WAIT`; no usable answer means the brief. A brief that is overdue (the computer slept) or running counts as the next one; when
+no brief is set up, they are paused, or the next one is a week or more away, everything that isn't `quiet` is sent
 right away, as before, and suggestions already held are listed in Notifications without an alert.
-"Changed" is a fingerprint: name, start, end and place for a calendar event; sender, subject and text for a message.
-An event that moved to, from or within today, or was cancelled today, becomes a `calendar_change` suggestion written by
-code, and suggestions about how it was before expire (also when it is cancelled on another day, which says nothing).
+"Changed" is a fingerprint: name, start, end and place for a calendar event; sender, subject and text for a message (of a
+link only the site counts, because tracking codes differ in every copy). An event that moves back to a time the user
+dismissed has changed too. Events the user declined are left out.
+An event that moved to, from or within today or the next 12 hours, or was cancelled then, becomes a `calendar_change` suggestion written by
+code, and suggestions about how it was before expire (also when it is cancelled on a later day, which says nothing, or moved and nothing new is suggested). Only code gives the
+types `calendar_change` and `dismissed_item_changed`; the model is never offered them.
 When a dismissed item really changed (the same event, email conversation, or sender and subject, with another
 fingerprint), code lets it back in: the reasoner's prompt leaves the dismissed suggestion out of what was already suggested
 and says in one line that it changed, the dismissal counts neither as a repeat nor against the confidence, and when the
 model has no suggestion code writes one (`dismissed_item_changed`, "... has changed since you dismissed it. Take another
-look?"). Dismissing that one too leaves later versions to the model, so a busy thread doesn't nag. A newsletter's next issue is not a
+look?"). Dismissing that one too leaves later versions to the model, and after three dismissals the next version is judged
+like anything else and waits for the brief, so a busy thread doesn't nag. A kept suggestion the user hasn't seen never blocks
+a newer message that says the same: the newer one takes its place. A newsletter's next issue is not a
 new version of the last one.
 
 Held suggestions show in the next brief under **Kept for this brief** (below). Each one's notification is made silently when
