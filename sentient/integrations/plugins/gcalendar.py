@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -303,6 +304,7 @@ async def gcal_list_calendars(ctx: ToolContext) -> dict:
 # ---------------------------------------------------------------------------- change feed (sync tokens)
 NEW_EVENT_WINDOW = timedelta(minutes=2)
 FEED_PAGES = 20
+CANCELLED_EVENT = "cancelled_event"  # for proactivity; triggered tasks only see it when they name it
 FULL_SYNC_PAGES = 40
 
 
@@ -337,6 +339,20 @@ def _ended(e: dict, now: datetime) -> bool:
     return False
 
 
+async def cancelled_item(mgr: IntegrationManager, e: dict, now: datetime) -> dict | None:
+    """A cancelled event as a ``cancelled_event`` item (#574), or None when it is over, or the user cancelled or declined
+    it themselves. Google promises only the id of a cancelled event, so its details are looked up when they are missing;
+    without them the consumer has to know the event already."""
+    if not e.get("summary") or not e.get("start"):
+        with contextlib.suppress(Exception):
+            e = {**e, **await gapi(None, PID, "GET", f"{API}/calendars/primary/events/{quote(str(e['id']), safe='')}", mgr=mgr)}
+    own = [a for a in e.get("attendees") or [] if a.get("self")]
+    if (e.get("organizer") or {}).get("self") or any(a.get("responseStatus") == "declined" for a in own) or _ended(e, now):
+        return None
+    item = {**normalize_event(e), "summary": e.get("summary") or "", "status": "cancelled"}
+    return {**item, "_key": f"{e['id']}:cancelled:{e.get('updated')}", "_event": CANCELLED_EVENT}
+
+
 async def _event_pages(mgr: IntegrationManager, params: dict, max_pages: int) -> tuple[list[dict], str | None]:
     items: list[dict] = []
     page_token: str | None = None
@@ -365,7 +381,7 @@ async def gcal_change_feed(mgr: IntegrationManager, cursor: str | None) -> FeedB
     """Events created or changed since the stored sync token.
 
     No cursor: full sync to get a token (nothing emitted). 410 (token expired): full resync without
-    re-emitting old events. Cancelled and already-ended events are skipped.
+    re-emitting old events. Events already over are skipped; cancelled ones come as ``cancelled_event``.
     """
     if not cursor:
         return FeedBatch(cursor=await _full_sync_token(mgr), rebaselined=True)
@@ -379,7 +395,11 @@ async def gcal_change_feed(mgr: IntegrationManager, cursor: str | None) -> FeedB
     now = datetime.now(UTC)
     items: list[dict] = []
     for e in raw:
-        if not e.get("id") or e.get("status") == "cancelled" or _ended(e, now):
+        if not e.get("id") or _ended(e, now):
+            continue
+        if e.get("status") == "cancelled":
+            if (gone := await cancelled_item(mgr, e, now)) is not None:
+                items.append(gone)
             continue
         item = normalize_event(e)
         item["_key"] = f"{e['id']}:{e.get('updated')}"
@@ -412,16 +432,18 @@ class GCalendarPlugin(GooglePlugin):
         return await gcal_change_feed(mgr, cursor)
 
     async def poll(self, mgr: IntegrationManager, since: datetime) -> list[dict]:
-        """Upcoming (next 14 days) events created or changed since ``since``."""
+        """Upcoming (next 14 days) events created, changed or cancelled since ``since``."""
         now = datetime.now(UTC)
-        items = await _list(None, mgr, "primary", {
+        res = await gapi(None, PID, "GET", f"{API}/calendars/primary/events", mgr=mgr, params={
             "updatedMin": since.astimezone(UTC).isoformat(), "timeMin": now.isoformat(),
             "timeMax": (now + timedelta(days=14)).isoformat(), "singleEvents": "true", "orderBy": "startTime",
             "maxResults": 50})
+        items = [normalize_event(e) for e in res.get("items") or [] if e.get("status") != "cancelled"]
         for i in items:
             i["_key"] = f"{i['id']}:{i.get('updated')}"
             i["_event"] = event_kind(i)
-        return items
+        gone = [await cancelled_item(mgr, e, now) for e in res.get("items") or [] if e.get("id") and e.get("status") == "cancelled"]
+        return items + [i for i in gone if i is not None]
 
 
 __all__ = ["GCalendarPlugin", "event_blocked", "free_slots", "normalize_event"]

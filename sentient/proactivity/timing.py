@@ -124,14 +124,32 @@ def reads_like_bulk(item: dict) -> bool:
     return "list-id" in headers or bool(_BULK_RE.search(text))
 
 
+def is_cancelled(item: dict) -> bool:
+    return str(item.get("status") or "").lower() == "cancelled"
+
+
+def _subject(item: dict) -> str:
+    text = str(item.get("subject") or item.get("name") or "")
+    return " ".join(re.sub(r"^(\s*(re|fwd?)\s*:)+", "", text, flags=re.IGNORECASE).lower().split())
+
+
+def topic(item: dict, kind: str) -> str | None:
+    """What stays the same when an item changes: the event, or a message's sender and subject. None without either, and
+    for a newsletter: its next issue is not a new version of the last one."""
+    if kind == "gcalendar":
+        return str(item["id"]) if item.get("id") else None
+    sender = str(item.get("sender_email") or item.get("from") or "").strip().lower()
+    return f"{sender}|{_subject(item)}" if _subject(item) and not reads_like_bulk(item) else None
+
+
 def fingerprint(item: dict, kind: str) -> str:
     """Changes only when something real about the item does: an event's name, time or place; who wrote a message, its
     subject or its words. The same message sent again has the same fingerprint."""
     if kind == "gcalendar":
-        parts: Iterable[Any] = (item.get("summary"), _instant(item.get("start")), _instant(item.get("end")), item.get("location"))
+        parts: Iterable[Any] = (item.get("summary"), _instant(item.get("start")), _instant(item.get("end")), item.get("location"),
+                                "cancelled" if is_cancelled(item) else "")
     else:
-        subject = re.sub(r"^(\s*(re|fwd?)\s*:)+", "", str(item.get("subject") or item.get("name") or ""), flags=re.IGNORECASE)
-        parts = (item.get("sender_email") or item.get("from"), subject, item.get("body") or item.get("snippet") or item.get("summary"))
+        parts = (item.get("sender_email") or item.get("from"), _subject(item), item.get("body") or item.get("snippet") or item.get("summary"))
     text = "|".join(" ".join(str(p or "").lower().split())[:1000] for p in parts)
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 

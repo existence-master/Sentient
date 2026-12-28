@@ -112,6 +112,61 @@ async def test_a_meeting_moved_to_today_interrupts_without_a_model(app):
     assert (await rows(app))[1]["reason"] == "It changes your plans for today"
 
 
+def today_at(hour: int) -> tuple[datetime, dict]:
+    now = datetime.now(UTC).replace(hour=9, minute=0, second=0, microsecond=0)
+    return now, {**EVENT, "start": now.replace(hour=hour).isoformat(), "end": now.replace(hour=hour, minute=30).isoformat()}
+
+
+@pytest.mark.parametrize("known", [True, False])
+async def test_an_event_cancelled_today_interrupts_without_a_model(app, known):
+    pro = app.proactivity
+    now, event = today_at(15)
+    gone = {**event, "status": "cancelled"}
+    if known:  # Google may send only the id then
+        assert await pro._mark_seen("gcalendar", event)
+        gone = {"id": "ev1", "summary": "", "start": None, "status": "cancelled"}
+    assert await pro._mark_seen("gcalendar", gone) and not await pro._mark_seen("gcalendar", {"id": "ev1", "status": "cancelled"})
+    rec = await pro.process_event("gcalendar", "cancelled_event", gone, now=now)
+    assert rec["status"] == "pending" and not app.fake.calls and not app.fake.text_calls
+    assert rec["suggestion"]["description"] == '"Budget review" today at 15:00 was cancelled. Check what else depended on it?'
+    assert (await rows(app))[0]["reason"] == "It changes your plans for today"
+
+
+async def test_an_event_cancelled_another_day_takes_its_suggestions_along(app):
+    pro, event = app.proactivity, {**EVENT, "start": at(48), "end": at(49)}
+    await pro._mark_seen("gcalendar", event)
+    assert (await suggest(app, event, source="gcalendar"))["status"] == "held"
+    gone = {"id": "ev1", "status": "cancelled"}
+    assert await pro._mark_seen("gcalendar", gone)
+    assert await pro.process_event("gcalendar", "cancelled_event", gone) is None
+    assert [r["status"] for r in await rows(app)] == ["replaced"]
+    # over already, or organized by the user: nothing to say
+    now, over = today_at(8)
+    assert await pro.process_event("gcalendar", "cancelled_event", {**over, "id": "e8", "status": "cancelled"}, now=now) is None
+    _, mine = today_at(15)
+    mine = {**mine, "id": "e9", "status": "cancelled", "organizer_email": "maya@example.com"}
+    assert await pro.process_event("gcalendar", "cancelled_event", mine, now=now) is None
+
+
+async def test_do_it_on_a_kept_suggestion_starts_its_task_once(app):
+    await suggest(app, NEWSLETTER, READ_IT)
+    brief = await app.proactivity.brief.deliver(kind="evening")
+    note_id = next(i for i in brief["items"] if i["section"] == "held")["notification_id"]
+    app.fake.json_replies.clear()
+    before = {t["task_id"] for t in await app.tasks.list()}
+    out = await app.proactivity.act_on_suggestion(note_id, "approve")
+    made = [t for t in await app.tasks.list() if t["task_id"] not in before]
+    assert out["ok"] and [t["task_id"] for t in made] == [out["task_id"]]
+    assert made[0]["original_context"]["notification_id"] == note_id
+    note = await app.notifications.get(note_id)
+    assert note["payload"]["status"] == "approved" and note["payload"]["task_id"] == out["task_id"]
+    assert (await rows(app))[0]["status"] == "approved"
+    with pytest.raises(SuggestionError) as again:
+        await app.proactivity.act_on_suggestion(note_id, "approve")
+    assert again.value.status == 409
+    assert "held" not in {i["section"] for i in (await app.proactivity.brief.deliver(kind="evening"))["items"]}
+
+
 async def test_a_dismissed_item_returns_only_when_something_changed(app):
     rec = await suggest(app, MEETING_EMAIL, answer="NOW")
     await app.proactivity.act_on_suggestion(rec["notification_id"], "dismiss")
@@ -119,8 +174,16 @@ async def test_a_dismissed_item_returns_only_when_something_changed(app):
     last = (await rows(app))[-1]
     assert (last["status"], last["decision"]) == ("dropped", "quiet") and "nothing about it has changed" in last["reason"]
     assert len(await notes(app)) == 1
+    prompt = app.fake.calls[-1]["messages"][1]["content"]
+    assert ACTIONABLE["suggestion_description"] in prompt and "really changed" not in prompt
     changed = {**MEETING_EMAIL, "id": "m3", "body": "Hi Maya, Tuesday no longer works, can we do Thursday? Jane"}
-    assert (await suggest(app, changed))["status"] == "held"  # it comes back, without interrupting
+    for item in (changed, {**changed, "id": "m5", "thread_id": "other", "subject": "Re: " + MEETING_EMAIL["subject"]}):
+        # code found the change: the model isn't told to hold the dismissal against it, and it is judged afresh
+        rec = await suggest(app, item, answer="NOW")
+        assert rec["status"] == "pending" and (await rows(app))[-1]["reason"] == "Sentient judged that it can't wait for your next brief"
+        prompt = app.fake.calls[-1]["messages"][1]["content"]
+        assert ACTIONABLE["suggestion_description"] not in prompt and "really changed since" in prompt
+        await app.store.execute("DELETE FROM proactive_suggestions WHERE id = ?", (rec["id"],))
     # after the quiet time the old dismissal no longer counts
     long_ago = (datetime.now(UTC) - timedelta(days=15)).isoformat()
     await app.store.execute("DELETE FROM proactive_suggestions WHERE status IN ('held', 'dropped')")

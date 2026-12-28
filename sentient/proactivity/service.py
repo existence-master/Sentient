@@ -399,11 +399,15 @@ class ProactiveEngine(Service):
             old = None
         if not isinstance(old, dict) or timing.fingerprint(old, "gcalendar") == timing.fingerprint(item, "gcalendar"):
             return False
+        if timing.is_cancelled(old) and timing.is_cancelled(item):
+            return False
+        if timing.is_cancelled(item):  # Google may send no more than its id
+            item.update({k: v for k, v in old.items() if k != "status" and not item.get(k)})
         await store.execute(
-            "UPDATE proactive_seen SET item = ?, starts_at = ?, event_type = 'updated_event', seen_at = ?"
+            "UPDATE proactive_seen SET item = ?, starts_at = ?, event_type = ?, seen_at = ?"
             " WHERE source = 'gcalendar' AND item_id = ?",
-            (json.dumps(_trim_item(item, 1500), default=str), _to_utc_iso(event_start(item)), _iso(datetime.now(UTC)),
-             str(item["id"])),
+            (json.dumps(_trim_item(item, 1500), default=str), _to_utc_iso(event_start(item)),
+             "cancelled_event" if timing.is_cancelled(item) else "updated_event", _iso(datetime.now(UTC)), str(item["id"])),
         )
         item["changed_from"] = {k: old.get(k) for k in ("summary", "start", "end", "location")}
         return True
@@ -469,25 +473,34 @@ class ProactiveEngine(Service):
         if source in EMAIL_SOURCES and redact.enabled(self.app):
             # the mail plugins already hide one-time codes and sign-in links; this keeps any other path safe too
             item = redact.hide_email_secrets(dict(item))
-        changed = kind == "gcalendar" and bool(item.get("changed_from"))
+        cancelled = kind == "gcalendar" and timing.is_cancelled(item)
+        changed = cancelled or (kind == "gcalendar" and bool(item.get("changed_from")))
         if item.get("id") and not changed and await self._already_suggested(source, str(item["id"])):
             log.info("%s item %s already produced a suggestion", source, item.get("id"))
             return None
-        if not event_pre_filter(item, kind, await self._user_email(source)):
+        # a cancelled event is judged as the event it was
+        if not event_pre_filter({**item, "status": "confirmed"} if cancelled else item, kind, await self._user_email(source)):
             log.info("proactive pre-filter discarded %s item %s", source, item.get("id"))
             return None
         if changed and (result := self._change_today(item, now)) is not None:
             return await self.handle_reasoner_result(
-                result, source=source, event_type="updated_event", item=item, now=now, stype=CHANGE_TYPE
+                result, source=source, event_type="cancelled_event" if cancelled else "updated_event", item=item, now=now,
+                stype=CHANGE_TYPE,
             )
+        if cancelled:  # another day: only what was suggested about it is out of date now
+            await self._replace_older(None, source, str(item.get("id")), now)
+            return None
         queries = await self.formulate_queries(source, event_type, item)
         scratchpad = await self.gather_context(source, event_type, item, queries)
         about = await self._user_model_context(f"{event_summary(item, kind)} {' '.join(queries.values())}")
         if about:
             scratchpad["about_the_user"] = about
         scratchpad["user_preferences"] = await self.preference_scores()
-        scratchpad["suggestions_already_made"] = await self._recent_descriptions(now)
+        dismissed = await self._dismissed_versions(source, item, now)
+        scratchpad["suggestions_already_made"] = [d for d in await self._recent_descriptions(now) if d not in dismissed]
         trigger = {"event_type": source, "event": event_type, "event_data": _trim_item(item)}
+        if dismissed:
+            trigger["changed"] = prompts.CHANGED_NOTE
         if source == "webhook":
             trigger["note"] = prompts.WEBHOOK_NOTE.format(name=item.get("name") or event_type)
         scratchpad["trigger_event"] = trigger
@@ -783,14 +796,17 @@ class ProactiveEngine(Service):
             " OR (status IN ('pending', 'deferred') AND created_at >= ?) ORDER BY created_at DESC LIMIT 50",
             (_iso(now - timedelta(hours=24)),),
         )
-        own = (source, str(item.get("id"))) if item.get("changed_from") else None
+        own = (source, str(item.get("id"))) if item.get("changed_from") or timing.is_cancelled(item) else None
         return any(similar(description, r["description"]) for r in rows if (r["source"], r["item_id"]) != own)
 
     def _change_today(self, item: dict, now: datetime) -> dict | None:
         """The suggestion for a calendar event that changed and is, or was, today; None for any other change."""
         tz = resolve_tz(self.app.config.assistant.timezone)
         old = item.get("changed_from") or {}
+        cancelled = timing.is_cancelled(item)
         before, after = timing.parse_time(old.get("start"), tz), timing.parse_time(item.get("start"), tz)
+        if cancelled:
+            before = after  # it was due then, whatever came before
         today = now.astimezone(tz).date()
         if after is None or after < now or today not in {d.astimezone(tz).date() for d in (before, after) if d}:
             return None
@@ -800,7 +816,9 @@ class ProactiveEngine(Service):
             return timing.when(value, now, tz)
 
         new = at(after)
-        if before is None or before == after:
+        if cancelled:
+            what = f'"{name}" {new} was cancelled'
+        elif before is None or before == after:
             what = f'"{name}" {new} changed'
             if item.get("location") and item.get("location") != old.get("location"):
                 what = f'"{name}" {new} is now in {" ".join(str(item["location"]).split())[:60]}'
@@ -808,12 +826,16 @@ class ProactiveEngine(Service):
             what = f'"{name}" moved from {at(before)} to {new}'
         return {
             "actionable": True, "confidence_score": 1.0,
-            "suggestion_description": f"{what}. Check your day for clashes?",
+            "suggestion_description": f"{what}. " + ("Check what else depended on it?" if cancelled else "Check your day for clashes?"),
             "reasoning": "Something on today's calendar changed.",
             "suggestion_action_details": {
-                "action_type": "check_calendar_clashes", "event": name, "start": item.get("start"), "end": item.get("end"),
-                "instructions": "Look at the calendar around the new time, say what clashes and what to prepare. "
-                                "Do not move or change anything.",
+                "action_type": "check_what_depended_on_it" if cancelled else "check_calendar_clashes", "event": name, "start": item.get("start"), "end": item.get("end"),
+                "instructions": (
+                    "The event was cancelled. Look for other events, tasks and reminders tied to it and say what may need "
+                    "changing. Do not change anything." if cancelled else
+                    "Look at the calendar around the new time, say what clashes and what to prepare. Do not move or change "
+                    "anything."
+                ),
             },
         }
 
@@ -827,21 +849,41 @@ class ProactiveEngine(Service):
                 times.append(max(at, now))
         return min(times, default=None)
 
-    async def _facts(self, s: dict, item: dict, fingerprint: str, now: datetime) -> timing.Facts:
-        """What code knows about a suggestion's urgency (``timing.decide``)."""
-        source = s["source_event"]["source"]
-        kind, tz = source_kind(source), resolve_tz(self.app.config.assistant.timezone)
-        rows = await self.app.store.fetchall(
-            "SELECT description, status, source, fingerprint, actioned_at FROM proactive_suggestions"
+    async def _dismissed_versions(self, source: str, item: dict, now: datetime) -> list[str]:
+        """What was suggested about earlier versions of this item and dismissed, when it has really changed since. Code
+        decides that, so the model is not asked to hold the dismissal against it. Empty when nothing changed."""
+        kind = source_kind(source)
+        fingerprint = timing.fingerprint(item, kind)
+        rows = [r for r in await self._settled(now) if r["status"] == "dismissed" and r["source"] == source
+                and self._same_topic(r, timing.topic(item, kind), item.get("thread_id"))]
+        if any(r["fingerprint"] == fingerprint for r in rows):
+            return []
+        return [r["description"] for r in rows]
+
+    @staticmethod
+    def _same_topic(row: Any, topic: str | None, thread_id: Any) -> bool:
+        return bool((topic and row["topic"] == topic) or (thread_id and row["thread_id"] == str(thread_id)))
+
+    async def _settled(self, now: datetime) -> list[Any]:
+        """Suggestions the user dismissed or let run out lately, newest first."""
+        return await self.app.store.fetchall(
+            "SELECT description, status, source, fingerprint, topic, thread_id, actioned_at FROM proactive_suggestions"
             " WHERE (status = 'dismissed' OR (status = 'expired' AND delivered_at IS NOT NULL)) AND actioned_at >= ?"
             " ORDER BY actioned_at DESC LIMIT 200",
             (_iso(now - timedelta(days=max(REPEAT_DAYS, self.cfg.dismissed_quiet_days))),),
         )
+
+    async def _facts(self, s: dict, item: dict, fingerprint: str, now: datetime) -> timing.Facts:
+        """What code knows about a suggestion's urgency (``timing.decide``)."""
+        source = s["source_event"]["source"]
+        kind, tz = source_kind(source), resolve_tz(self.app.config.assistant.timezone)
+        rows = await self._settled(now)
         quiet_since = _iso(now - timedelta(days=self.cfg.dismissed_quiet_days))
         dismissed = next((r["actioned_at"] for r in rows if r["status"] == "dismissed" and r["source"] == source
                           and r["fingerprint"] == fingerprint and r["actioned_at"] >= quiet_since), None)
         repeat_since = _iso(now - timedelta(days=REPEAT_DAYS))
         follow_up = s.get("follow_up") if isinstance(s.get("follow_up"), dict) else {}
+        topic, thread_id = timing.topic(item, kind), item.get("thread_id") or follow_up.get("thread_id")
         waiting_on_you = follow_up.get("kind") == followups.WAITING_ON_YOU
         return timing.Facts(
             now=now, next_brief=await self.next_brief_at(now), source=source, tz=tz,
@@ -850,7 +892,9 @@ class ProactiveEngine(Service):
             person_waiting=str(follow_up.get("person") or "Someone") if waiting_on_you else "",
             waiting_on_them=bool(follow_up) and not waiting_on_you,
             bulk=kind == "gmail" and not follow_up and timing.reads_like_bulk(item),
-            repeats=sum(1 for r in rows if r["actioned_at"] >= repeat_since and similar(s["description"], r["description"])),
+            # an earlier version of the same thing isn't a repeat: it really changed since
+            repeats=sum(1 for r in rows if r["actioned_at"] >= repeat_since and similar(s["description"], r["description"])
+                        and not (r["source"] == source and self._same_topic(r, topic, thread_id))),
             type_score=(await self.preference_scores()).get(s["suggestion_type"], 0),
             dismissed_at=timing.parse_time(dismissed),
         )
@@ -878,19 +922,20 @@ class ProactiveEngine(Service):
         sid = new_id()
         await self.app.store.execute(
             "INSERT INTO proactive_suggestions(id, notification_id, suggestion_type, description, status, confidence,"
-            " threshold, source, event_type, item_id, payload, context, created_at, decision, reason, fingerprint, due_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " threshold, source, event_type, item_id, payload, context, created_at, decision, reason, fingerprint, due_at,"
+            " topic, thread_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 sid, new_id(), s["suggestion_type"], s["description"], status, s["confidence"], threshold,
                 source, s["source_event"]["event_type"], s["source_event"].get("item_id"),
                 json.dumps(payload, default=str), json.dumps(context, default=str)[:20_000], _iso(now),
                 decision.outcome, decision.reason, fingerprint, _iso(facts.due_at) if facts.due_at else None,
+                timing.topic(item, source_kind(source)), item.get("thread_id") or (s.get("follow_up") or {}).get("thread_id"),
             ),
         )
         log.info("suggestion %s (%s): %s, %s", sid, s["suggestion_type"], decision.outcome, decision.reason)
         if status == "dropped":
             return None
-        if item.get("changed_from"):
+        if item.get("changed_from") or timing.is_cancelled(item):
             await self._replace_older(sid, source, s["source_event"].get("item_id"), now)
         record = {"id": sid, "notification_id": None, "status": status, "threshold": threshold, "suggestion": s}
         if unclear:
@@ -928,11 +973,11 @@ class ProactiveEngine(Service):
         )
         return cur.rowcount > 0
 
-    async def _replace_older(self, sid: str, source: str, item_id: str | None, now: datetime) -> None:
-        """The event changed: suggestions about how it was before are out of date."""
+    async def _replace_older(self, sid: str | None, source: str, item_id: str | None, now: datetime) -> None:
+        """The event changed: suggestions about how it was before are out of date (``sid`` is the new one)."""
         rows = await self.app.store.fetchall(
             "SELECT id, notification_id FROM proactive_suggestions WHERE source = ? AND item_id = ? AND id != ?"
-            " AND status IN ('pending', 'deferred', 'held')", (source, item_id, sid),
+            " AND status IN ('pending', 'deferred', 'held')", (source, item_id, sid or ""),
         )
         for r in rows:
             await self.app.store.execute(

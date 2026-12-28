@@ -6,5 +6,5 @@ from typing import Any
 
 
 async def migrate(store: Any) -> None:
-    for column in ("decision", "reason", "fingerprint", "due_at", "brief_id", "delivered_at"):
+    for column in ("decision", "reason", "fingerprint", "topic", "thread_id", "due_at", "brief_id", "delivered_at"):
         await store.ensure_column("proactive_suggestions", column, "TEXT")

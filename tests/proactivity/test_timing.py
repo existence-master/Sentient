@@ -65,6 +65,17 @@ def test_fingerprint_changes_only_with_something_real():
     assert timing.fingerprint(mail, "gmail") != timing.fingerprint({**mail, "from": "Ravi"}, "gmail")
 
 
+def test_topic_stays_when_the_words_change():
+    mail = {"id": "m1", "sender_email": "ravi@example.com", "subject": "Keys", "body": "Today?"}
+    assert timing.topic(mail, "gmail") == timing.topic({**mail, "id": "m2", "subject": "RE: Fwd: keys ", "body": "Friday"}, "gmail")
+    assert timing.topic(mail, "gmail") != timing.topic({**mail, "sender_email": "jane@example.com"}, "gmail")
+    assert timing.topic({**mail, "subject": ""}, "gmail") is None
+    assert timing.topic({**mail, "body": "Ten reads. Unsubscribe"}, "gmail") is None  # the next issue is no new version
+    assert timing.topic({"id": "ev"}, "gcalendar") == "ev"
+    event = {"id": "ev", "summary": "Review", "start": "2026-10-13T15:00:00+00:00", "status": "confirmed"}
+    assert timing.fingerprint(event, "gcalendar") != timing.fingerprint({**event, "status": "cancelled"}, "gcalendar")
+
+
 def test_facts_from_items():
     assert timing.due_time({"start": "2026-10-13T15:00:00Z"}, "gcalendar") == datetime(2026, 10, 13, 15, tzinfo=UTC)
     assert timing.due_time({"body": {"due": "2026-10-13"}}, "webhook") == datetime(2026, 10, 13, 23, 59, tzinfo=UTC)

@@ -1238,6 +1238,8 @@ class TaskService(Service):
             if schedule.get("type") != "triggered" or str(schedule.get("source") or "").lower() != source:
                 continue
             wanted_event = str(schedule.get("event") or "")
+            if not wanted_event and event_type == "cancelled_event":
+                continue  # "any event" means one that takes place (#574)
             if (wanted_event and wanted_event != event_type) or not self._runnable(task):
                 continue
             if not event_matches_filter(match_data, schedule.get("filter") or {}, source):

@@ -70,6 +70,8 @@ CREATE TABLE IF NOT EXISTS proactive_suggestions (
     decision        TEXT,                 -- now | brief | quiet
     reason          TEXT,                 -- why, in plain words (Activity)
     fingerprint     TEXT,                 -- changes only when something real about the item does
+    topic           TEXT,                 -- who wrote and about what: another version of a message has the same one
+    thread_id       TEXT,                 -- the email conversation
     due_at          TEXT,                 -- when it starts or is due (UTC ISO)
     brief_id        TEXT,                 -- the brief that shows it (reserved before that brief is posted)
     delivered_at    TEXT                  -- when it was sent or shown

@@ -160,9 +160,9 @@ async def test_calendar_sync_token_new_updated_privacy_and_410(app, keychain):
             expired_events = drain(q)
         assert all("timeMin" not in c.request.url.params for c in route.calls)
     assert baseline == {"ok": True, "emitted": 0, "rebaselined": True} and source_items(baseline_events) == []
-    assert changes == {"ok": True, "emitted": 2, "rebaselined": False}
+    assert changes == {"ok": True, "emitted": 3, "rebaselined": False}
     by_event = {b["event"]: [i["id"] for i in b["items"]] for b in source_items(change_events)}
-    assert by_event == {"new_event": ["e1"], "updated_event": ["e0"]}
+    assert by_event == {"new_event": ["e1"], "updated_event": ["e0"], "cancelled_event": ["e9"]}
     assert all(b["origin"] == "feed" and b["source"] == "gcalendar" for b in source_items(change_events))
     assert expired == {"ok": True, "emitted": 0, "rebaselined": True}
     assert source_items(expired_events) == []  # the full resync re-lists e1/e0 but never re-emits them
@@ -170,6 +170,26 @@ async def test_calendar_sync_token_new_updated_privacy_and_410(app, keychain):
     assert st["cursor"] == "full2" and "resync" in st["note"]
     triggers = (await mgr.integration("gcalendar"))["triggers"]
     assert [t["event"] for t in triggers] == ["new_event", "updated_event"]
+
+
+async def test_cancelled_events_are_looked_up_and_the_users_own_are_left_out(app, keychain):
+    """Google promises only the id of a cancelled event (#574)."""
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    now = datetime.now(UTC)
+    full = cal_event("e1", "Dentist", created=now, updated=now, start=now + timedelta(hours=3), status="cancelled")
+    mine = {**full, "id": "e2", "organizer": {"email": "me@example.com", "self": True}}
+    declined = {**full, "id": "e3", "attendees": [{"email": "me@example.com", "self": True, "responseStatus": "declined"}]}
+    bare = [{"id": "e1", "status": "cancelled"}, {"id": "e4", "status": "cancelled"}]
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(return_value=httpx.Response(200, json={"items": [*bare, mine, declined]}))
+        router.get(host=CAL, path=f"{EVENTS}/e1").mock(return_value=httpx.Response(200, json=full))
+        router.get(host=CAL, path=f"{EVENTS}/e4").mock(return_value=httpx.Response(404))
+        async with app.bus.subscribe() as q:
+            polled = await mgr.poll_source("gcalendar", None)
+            events = source_items(drain(q))
+    assert [(i["id"], i["summary"], i["status"]) for i in polled] == [("e1", "Dentist", "cancelled"), ("e4", "", "cancelled")]
+    assert [b["event"] for b in events] == ["cancelled_event"]
 
 
 # ----------------------------------------------------------------------------- poll + feed dedupe
