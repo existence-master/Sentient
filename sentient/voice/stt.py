@@ -19,6 +19,7 @@ import httpx
 
 from sentient.voice.audio import pcm16_to_float, pcm16_to_wav, resample
 from sentient.voice.base import (
+    LocalSpeechMissing,
     STTProvider,
     VoiceError,
     has_key,
@@ -128,6 +129,11 @@ def cuda_unavailable_reason() -> str | None:
 # ----------------------------------------------------------------------------- faster-whisper
 class FasterWhisperSTT(STTProvider):
     name = "faster_whisper"
+    # what someone using the installed app, which has no local recogniser, can do; the wake word sets its own
+    installed_advice = (
+        "The installed app can't turn speech into text on this computer yet. Choose OpenAI, Deepgram or ElevenLabs "
+        "for speech to text in Settings > Voice."
+    )
 
     def __init__(
         self,
@@ -164,9 +170,8 @@ class FasterWhisperSTT(STTProvider):
             try:
                 from faster_whisper import WhisperModel
             except ImportError as exc:  # installed builds ship without the optional voice extras
-                raise VoiceError(missing_extra(
-                    "This copy of Sentient can't turn speech into text on this computer. Choose OpenAI, Deepgram or "
-                    "ElevenLabs for speech to text in Settings > Voice.",
+                raise LocalSpeechMissing(missing_extra(
+                    self.installed_advice,
                     "Speech to text needs the voice extras. Install them with: "
                     "uv pip install -e .[voice] and restart Sentient.",
                 )) from exc

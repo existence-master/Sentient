@@ -26,6 +26,10 @@ class VoiceError(RuntimeError):
     """A provider could not do its job (missing key, model failed to load, HTTP error)."""
 
 
+class LocalSpeechMissing(VoiceError):
+    """The speech recogniser that runs on this computer isn't there."""
+
+
 def missing_extra(installed: str, source: str) -> str:
     """The message for a local speech engine that isn't there. The installer leaves them out, and someone using the
     installed app can't add a Python package, so they need different advice from someone running from source."""

@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 
 from sentient.services import Service, cancel_tasks
 from sentient.voice.audio import MAX_AUDIO_BYTES, audio_suffix
-from sentient.voice.base import STTProvider, TTSProvider, VoiceError
+from sentient.voice.base import LocalSpeechMissing, STTProvider, TTSProvider, VoiceError, missing_extra
 from sentient.voice.dictation import Cleanup, clean_dictation
 from sentient.voice.session import Abort, SendBytes, SendJSON, VoiceSession
 from sentient.voice.stt import FasterWhisperSTT, build_stt, stt_language
@@ -137,6 +137,7 @@ class VoiceService(Service):
                 self._wake_stt.close()
             language = stt_language(v.stt_language or self.app.config.assistant.language)
             self._wake_stt, self._wake_stt_sig = FasterWhisperSTT(v.wake_whisper_model, "cpu", language), sig
+            self._wake_stt.installed_advice = "The installed app can't listen for the wake word yet."
         return self._wake_stt
 
     def _dictation_language(self) -> str | None:
@@ -413,7 +414,14 @@ class VoiceService(Service):
         return job.result()
 
     async def _dictate(self, data: bytes, filename: str, cleanup: Cleanup) -> dict[str, Any]:
-        raw = await self.transcribe_bytes(data, filename, stt=self.dictation_stt)
+        try:
+            raw = await self.transcribe_bytes(data, filename, stt=self.dictation_stt)
+        except LocalSpeechMissing as exc:  # a cloud service is no answer here: dictated speech stays on the computer
+            raise VoiceError(missing_extra(
+                "Dictation and push to talk turn speech into text on this computer, which the installed app can't do "
+                "yet. You can still talk to Sentient with the microphone in a chat, using a cloud speech service.",
+                str(exc),
+            )) from exc
         return await clean_dictation(self.app.llm, raw, cleanup)
 
     async def synthesize(self, sentence: str, voice: str | None = None) -> bytes:
