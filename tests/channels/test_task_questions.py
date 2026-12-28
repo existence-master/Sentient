@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from sentient.channels.service import OLDER_REQUEST, OLDER_REQUEST_REPLY, request_tag
+from sentient.channels.service import OLDER_REQUEST, OLDER_REQUEST_REPLY, masked_note, request_tag
 from tests.channels.conftest import callback, eventually, until
 from tests.conftest import FakeProvider, tool_call
 
@@ -206,6 +206,15 @@ async def test_an_older_question_of_the_same_run_cant_answer_a_newer_one(tg, llm
     assert _executor_answer(llm, 2) == "Aisle"
 
 
+def test_an_id_that_looks_like_a_card_number_keeps_its_buttons_working():
+    stamp = "abcdefabcdef4abc8242424242424243"  # a valid uuid4 hex
+    note = {"id": stamp, "message": "4242 4242 4242 4242", "payload": {"run_id": stamp, "request_id": stamp, "options": ["4242424242424242"]}}
+    out = masked_note(note)
+    assert out["id"] == stamp and out["payload"]["run_id"] == out["payload"]["request_id"] == stamp
+    assert out["message"] == out["payload"]["options"][0] == "[card number ending 4242]"
+    assert note["message"] == "4242 4242 4242 4242"
+
+
 async def test_a_card_number_never_reaches_the_chat_and_the_task_still_gets_it(tg, llm):
     """An option, the answer shown after a tap and the finished task's summary are masked (#575)."""
     number = "4242 4242 4242 4242"
@@ -221,5 +230,5 @@ async def test_a_card_number_never_reaches_the_chat_and_the_task_still_gets_it(t
     await until(lambda: any("Paid with" in t for t in tg.api.screen()))
     said = json.dumps(tg.api.calls, default=str)
     assert "Answered: [card number ending 4242]" in said and "Paid with [card number ending 4242]" in said
-    assert number not in said
+    assert "4242 4242" not in said  # not even a part of it, where the long summary was cut
     assert _executor_answer(llm, 1) == number

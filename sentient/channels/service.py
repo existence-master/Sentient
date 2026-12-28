@@ -100,6 +100,17 @@ def request_stamp(item: dict) -> str:
     return str(item.get("expires_at") or item.get("request_id") or item.get("asked_at") or "")
 
 
+def masked_note(note: dict) -> dict:
+    """A notification as it may leave this computer (#575). What names the note, its run and its request stays as it is:
+    a random id can look like a card number, and its buttons carry a tag made from it."""
+    out = mask_in(note)
+    names = ("id", "task_id", "run_id", "approval_id", "subagent_id", "session_id", "request_id", "expires_at", "asked_at")
+    for original, copy in ((note, out), (note.get("payload"), out.get("payload"))):
+        if isinstance(original, dict) and isinstance(copy, dict):
+            copy.update({k: original[k] for k in names if k in original})
+    return out
+
+
 def request_tag(stamp: str) -> str:
     """A short tag of ``request_stamp`` for button data (Telegram allows 64 bytes; ``ta:4:<run id>:<tag>`` is 46)."""
     return hashlib.sha1(stamp.encode("utf-8")).hexdigest()[:8] if stamp else ""
@@ -623,7 +634,7 @@ class ChannelService(Service):
         chosen = isinstance(where, list)
         # nobody is asked before a delivery, so a card, bank or ID number in it stays in the app (#575): masked before it
         # is formatted (buttons, names of fields) and after (a task's summary is looked up while formatting)
-        formatted = await self.format_notification(mask_in(note), chosen=chosen)
+        formatted = await self.format_notification(masked_note(note), chosen=chosen)
         if formatted is None:
             return 0
         md, buttons = formatted

@@ -20,7 +20,7 @@ import re
 from urllib.parse import urlsplit
 
 from sentient.tools.base import Risk
-from sentient.tools.sensitive import AADHAAR_WORDS, SSN_WORDS
+from sentient.tools.sensitive import AADHAAR_WORDS, SSN_WORDS, mask
 from sentient.tools.sensitive import (
     looks_like_card_number as looks_like_card_number,  # used as safety.*
 )
@@ -82,7 +82,7 @@ def approval_target(el: dict | None) -> str:
     for key in ("name", "aria_label", "value", "title", "label", "placeholder"):
         text = re.sub(r"\s+", " ", str(el.get(key) or "")).strip()
         if text:
-            return text[:80]
+            return mask(text)[:80]  # before the cut: half a card number isn't recognised any more (#575)
     return str(el.get("role") or el.get("tag") or "")[:80]
 
 

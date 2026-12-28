@@ -13,6 +13,7 @@ from sentient.agent import preview
 from sentient.agent import second_look as sl
 from sentient.browser import safety
 from sentient.tools import sensitive as s
+from sentient.tools.base import Risk, ToolContext, describe_call, tool
 
 CARD = "4242 4242 4242 4242"  # a payment provider's public test number, like every card number here
 IBAN = "GB82 WEST 1234 5698 7654 32"  # the example in the IBAN standard
@@ -189,6 +190,24 @@ def test_the_card_leaves_room_for_an_order_number():
     assert s.warning(s.find("my card 4242424242424242")) == "This includes a card number ending 4242." + end
     assert s.warning(s.find(f"order 123-45-6789, {IBAN}")) == (
         "This includes a bank account number (IBAN) ending 5432 and what looks like a US Social Security number ending 6789." + end)
+
+
+def test_a_named_number_is_masked_wherever_it_stands_again():
+    args = {"passport_number": "123456789", "body": "It is 123456789, not 1234567890.", "items": [123456789]}
+    label = "[passport number ending 6789]"
+    assert s.mask_in(args) == {"passport_number": label, "body": f"It is {label}, not 1234567890.", "items": [label]}
+
+
+async def test_a_target_is_masked_before_it_is_cut():
+    label = "x" * 64 + " 4242424242424242 trailing"
+    assert "42424" not in safety.approval_target({"name": label})
+
+    @tool("page_click", risk=Risk.send, describe_fn=lambda args, ctx: {"target": "x" * 40 + label})
+    async def page_click(ctx: ToolContext) -> dict:
+        """Click."""
+        return {}
+
+    assert "42424" not in (await describe_call(page_click, {}, None, Risk.send))["target"]
 
 
 def test_a_recipient_worked_out_from_headers_is_masked_for_a_phone():

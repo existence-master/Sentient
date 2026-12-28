@@ -328,15 +328,28 @@ def find_in(arguments: Any) -> list[Finding]:
     return list(dict.fromkeys(f for text in _texts(arguments) for f in find(text)))
 
 
-def mask_in(value: Any, key: str = "") -> Any:
-    """A copy of a call's arguments with every number found masked."""
+def mask_in(value: Any) -> Any:
+    """A copy of a call's arguments with every number found masked, also where the same number stands again without
+    the name that gave it away (``{"passport_number": "123456789", "body": "123456789"}``)."""
+    known: dict[str, str] = {}
+    for text in _texts(value):
+        plain = _plain(text)
+        for span in _spans(plain):
+            known.setdefault(plain[span[0]:span[1]], _finding(plain, span).masked)
+    return _masked(value, "", known) if known else value
+
+
+def _masked(value: Any, key: str, known: dict[str, str]) -> Any:
     if isinstance(value, dict):
-        return {mask(k) if isinstance(k, str) else k: mask_in(v, _key_words(k)) for k, v in value.items()}
+        return {_masked(k, "", known) if isinstance(k, str) else k: _masked(v, _key_words(k), known) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return [mask_in(v, key) for v in value]
+        return [_masked(v, key, known) for v in value]
     if isinstance(value, str | int) and not isinstance(value, bool):
-        lead = _plain(f"{key}: ") if key else ""
-        return _mask_after(lead + _plain(str(value)), len(lead)) or value
+        lead, plain = _plain(f"{key}: ") if key else "", _plain(str(value))
+        text = _mask_after(lead + plain, len(lead)) or plain
+        for number, label in known.items():
+            text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(number)}(?![A-Za-z0-9])", lambda m, label=label: label, text)
+        return text if text != plain else value
     return value
 
 
