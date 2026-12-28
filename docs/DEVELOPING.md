@@ -301,7 +301,8 @@ forces the interpreter path.
 Only the Windows installer is built and verified on the founder's PC. The macOS
 DMG and Linux AppImage blocks in `electron-builder.yml` are written but untested,
 and each needs `npm run package:engine` run on that OS first (PyInstaller does not
-cross-compile). macOS builds are unsigned and unnotarized so far.
+cross-compile, not even to the other Mac processor). `desktop/scripts/check-arch.mjs` fails the build when the app and
+its engine are made for different processors. macOS builds are unsigned and unnotarized so far.
 
 ## Checks, branches and releases
 
