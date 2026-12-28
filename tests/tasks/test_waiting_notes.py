@@ -150,3 +150,19 @@ def test_other_waiting_task_notes_contain_no_tool_names():
         notes.append(limits.stop_message(state, kind))
     for note in notes:
         _assert_plain_note(note)
+
+
+def test_a_repeated_error_that_names_another_tool_stays_plain():
+    class _Registry:
+        def get(self, name: str):
+            return object() if name == "folder_search" else None
+
+        def plugins(self):
+            return []
+
+    watch = object.__new__(stuck.Watch)
+    watch.registry = _Registry()
+    watch.last_error = ("folder_read", "No such file. Use folder_search to find it.")
+    _assert_plain_note(watch._errors_reason(), forbidden=("folder_search", "folder_read"))
+    watch.last_error = ("folder_read", "The disk is full.")
+    assert watch._errors_reason().endswith("with the same error: The disk is full")

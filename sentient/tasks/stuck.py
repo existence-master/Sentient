@@ -42,6 +42,7 @@ def _minutes(seconds: float) -> str:
 
 
 GENERIC_TOOL_LABEL = "A step"
+_TOOL_NAME = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 
 
 def tool_label(registry: Any, name: str) -> str:
@@ -118,6 +119,8 @@ class Watch:
         label = tool_label(self.registry, name)
         if error.lower().startswith("unknown tool "):
             return f"{label} keeps failing: Sentient can't do that step yet"
+        if any(self.registry.get(word) is not None for word in _TOOL_NAME.findall(error)):
+            return f"{label} keeps failing in the same way"  # advice for the model ("use folder_search"); the log has it
         return f"{label} keeps failing with the same error: {error.rstrip('.')}"
 
     def stalled(self) -> None:
