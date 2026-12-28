@@ -840,7 +840,7 @@ class Agent:
         turns that left the history window but are not in the summary yet (#576)."""
         kept, rest = chat_summary.split(session.get("context_summary"))
         window = self.config.chat.history_window
-        if await self.store.count_messages(session["id"]) > window:
+        if session.get("id") and await self.store.count_messages(session["id"]) > window:
             rows = await self._unfolded(session["id"], session.get("context_upto") or "")
             # the window counts tool messages too, so it can start later than the last ``window`` rows here
             recent = await self.store.fetchall(
@@ -2437,9 +2437,10 @@ class Agent:
                 remaining -= len(excerpt)
             if remaining == 0:
                 break
+        instructions, summary = chat_summary.split(await self._earlier(session))
         snapshot = {
             "reply_in_progress": self.is_busy(session_id),
-            "earlier_summary": (session.get("context_summary") or "")[:2_000],
+            "earlier_summary": chat_summary.join(instructions, summary[:2_000]),
             "conversation": list(reversed(transcript)),
             "question": question,
         }

@@ -3,6 +3,8 @@ stay word for word."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from sentient.agent import chat_summary
@@ -210,3 +212,15 @@ async def test_many_waiting_turns_are_folded_in_parts(start):
     first, second = app.llm.prompts
     assert "turn 0 " in first and "turn 19 " in first and "turn 20 " not in first
     assert "turn 19 " not in second and "turn 20 " in second  # nothing skipped, nothing read twice
+
+
+async def test_a_side_question_reads_the_instructions_too(start):
+    app = await start(Summariser("They talked. " * 400))
+    sid = await app.store.create_session(channel="cli")
+    await app.store.add_message(sid, "user", "Always reply in Hindi.")
+    await _fill(app, sid, 20)
+    await app.agent._maybe_compress(sid)
+    await app.agent.answer_side_question(sid, "what's for lunch?")
+    snapshot = json.loads(app.llm.calls[-1]["messages"][-1]["content"])
+    kept, rest = chat_summary.split(snapshot["earlier_summary"])
+    assert kept == ["Always reply in Hindi."] and 1900 < len(rest) <= 2000
