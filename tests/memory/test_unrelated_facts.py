@@ -9,8 +9,10 @@ import pytest
 from sentient.memory.facts import (
     FactMemory,
     common_ground,
+    conflict_strength,
     correction_of,
     fact_subjects,
+    owned_thing,
     same_subject,
 )
 from sentient.store.db import Store
@@ -153,10 +155,8 @@ def test_common_ground(new, old, shared):
     [
         ("Meri behen Pune mein rehti hai.", {"maya rao's sister"}),
         ("Mera dentist Delhi chala gaya.", {"maya rao's dentist"}),
-        ("Mera office Pune mein hai.", {"maya rao's office"}),
-        ("Mera naya daftar Pune mein hai.", {"maya rao's office"}),
+        ("Mera office Pune mein hai.", {"maya rao"}),
         ("Meri Behen moved to Pune.", {"maya rao's sister"}),
-        ("Mera Office moved to Pune.", {"maya rao's office"}),
         ("Mera naam Maya hai.", {"maya rao"}),
         ("Mera naam badal kar Rohan ho gaya.", {"maya rao"}),
         ("Rohan ki behen Pune mein rehti hai.", {"rohan's sister"}),
@@ -189,3 +189,109 @@ def test_my_office_in_hinglish_is_corrected_by_my_office_only():
     old = "Mera office Delhi mein hai."
     assert correction_of("Mera office ab Pune mein hai.", old, USER)
     assert correction_of("Meri gym ab Pune mein hai.", old, USER) is None
+
+
+# ------------------------------------------------------------------ a possessive is about the thing owned, not its owner
+HOME = "Maya lives in Delhi."
+NOT_THE_OWNER = [
+    ("Maya's office moved to Pune.", HOME),
+    ("Maya Rao's office moved to Pune.", HOME),
+    ("My office moved to Pune.", HOME),
+    ("The user's office moved to Pune.", HOME),
+    ("Maya's Office moved to Pune.", HOME),
+    ("Maya's new office moved to Pune.", HOME),
+    ("Maya's bank moved to Pune.", "I live in Delhi."),
+    ("My sister's flat is in Pune.", HOME),
+    ("My sister's flat moved to Pune.", "Maya's sister lives in Delhi."),
+    ("Maya's sister Priya's flat moved to Pune.", "Priya lives in Delhi."),
+    ("Rohan's gym moved to Pune.", "Rohan lives in Delhi."),
+    ("Maya's gym moved to Pune.", "Maya's office moved to Delhi."),
+    ("Maya's favourite colour is Teal.", "Maya's favourite tea is Assam."),
+    ("Mera office moved to Pune.", HOME),
+    ("Mera Office Pune mein hai.", HOME),
+    ("Meri Behen moved to Pune.", HOME),
+    ("Meri behen ka flat Pune mein hai.", "Meri behen Delhi mein rehti hai."),
+    ("Rohan ka office Pune mein hai.", "Rohan Delhi mein rehta hai."),
+    ("मेरा दफ्तर पुणे चला गया।", HOME),
+    ("माया का दफ्तर पुणे में है।", "माया दिल्ली में रहती है।"),
+    ("माया राव का दफ्तर पुणे में है।", HOME),
+    ("मेरी बहन का फ्लैट पुणे में है।", "मेरी बहन दिल्ली में रहती है।"),
+    ("रोहन का जिम पुणे में है।", "Rohan lives in Delhi."),
+]
+THE_SAME_THING = [
+    ("Maya's office moved to Delhi.", "Maya's office is in Pune."),
+    ("My office moved to Delhi.", "Maya's office is in Pune."),
+    ("Maya's new office is in Delhi.", "Maya's office is in Pune."),
+    ("My sister's flat is in Delhi now.", "Maya's sister's flat is in Pune."),
+    ("The office moved to Delhi.", "Maya's office is in Pune."),
+    ("Mera office ab Delhi mein hai.", "Mera office Pune mein hai."),
+    ("Mera Office moved to Delhi.", "Maya's office moved to Pune."),
+    ("Meri Behen moved to Delhi.", "Maya's sister lives in Pune."),
+    ("मेरा दफ्तर दिल्ली चला गया।", "Maya's office is in Pune."),
+    ("माया का दफ्तर अब दिल्ली में है।", "माया का दफ्तर पुणे में है।"),
+    # what a possessive names can still be about the person
+    ("Maya's home is in Delhi now.", "Maya lives in Pune."),
+    ("Maya's job is at Google.", "Maya works at Infosys."),
+    ("Mira's school now starts in July.", "Maya's daughter Mira starts school in June."),
+    ("Maya's favourite tea is black tea.", "Maya prefers green tea."),
+    ("Mera ghar ab Delhi mein hai.", "Maya lives in Pune."),
+]
+
+
+@pytest.mark.parametrize(("new", "old"), NOT_THE_OWNER)
+async def test_a_thing_someone_owns_never_replaces_its_owner(memory, new, old):
+    assert correction_of(new, old, USER) is None and correction_of(old, new, USER) is None
+    assert conflict_strength(new, old, USER) == 0  # nor does the nightly tidying pair them
+    llm, mem = memory
+    fid = await add_fact(mem, old)
+    llm.json_replies.extend([_cud("UPDATE", new, fid)] + [ANALYSIS] * 3)
+    out = await mem.remember(new)
+    assert out["action"] == "ADD"
+    assert {f["content"] for f in await mem.list_facts()} == {old, out["content"]}
+
+
+@pytest.mark.parametrize(("new", "old"), THE_SAME_THING)
+def test_a_new_fact_about_the_same_thing_may_replace_it(new, old):
+    assert same_subject(new, old, USER) and common_ground(new, old, USER)
+
+
+@pytest.mark.parametrize("new", ["Maya's office moved to Delhi.", "My office is in Delhi now."])
+async def test_the_office_moving_replaces_where_the_office_was(memory, new):
+    _llm, mem = memory
+    fid, home = await add_fact(mem, "Maya's office is in Pune."), await add_fact(mem, "Maya lives in Mumbai.")
+    out = await mem.remember(new, use_llm=False)
+    assert out["action"] == "UPDATE" and out["id"] == fid
+    assert (await mem.get_fact(home))["content"] == "Maya lives in Mumbai."
+
+
+async def test_a_home_near_the_office_is_not_replaced_by_the_office(memory):
+    # the old fact mentions the office, so the model may see it, but code never decides it is the same
+    _llm, mem = memory
+    home = "Maya lives near her office in Delhi."
+    fid = await add_fact(mem, home)
+    out = await mem.remember("Maya's office moved to Pune.", use_llm=False)
+    assert out["action"] == "ADD" and (await mem.get_fact(fid))["content"] == home
+
+
+@pytest.mark.parametrize(
+    ("text", "thing"),
+    [
+        ("Maya's office moved to Pune.", "office"),
+        ("Mera naya daftar Pune mein hai.", "office"),
+        ("Mera Office moved to Pune.", "office"),
+        ("मेरा नया दफ्तर पुणे में है।", "office"),
+        ("My sister's flat is in Pune.", "flat"),
+        ("Maya's Delhi flat is big.", "flat"),
+        ("Maya's job interview is on Monday.", "interview"),
+        ("Maya's sister lives in Pune.", None),
+        ("Maya's moving to Delhi.", None),
+        ("Maya's home is in Pune.", None),
+        ("Mera naam Maya hai.", None),
+        ("मेरा नाम माया है।", None),
+        ("रोहन के पास एक कार है।", None),
+        ("Rohan ke liye ek gift lena hai.", None),
+    ],
+)
+def test_what_a_possessive_is_about(text, thing):
+    found = owned_thing(text, USER)
+    assert thing in found if thing else not found

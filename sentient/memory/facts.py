@@ -61,6 +61,7 @@ from sentient.memory.scripts import (
     leads_with_devanagari,
     name_key,
     names_match,
+    read_devanagari,
     script_words,
 )
 from sentient.memory.topics import DEFAULT_TOPIC, TOPICS, normalize_topics
@@ -292,13 +293,9 @@ def _own_clause(tail: str) -> bool:
     return bool(attribute_families(" ".join(words[start:start + 2])) & TIGHT_FAMILIES)
 
 
-def fact_subjects(text: str, user_name: str = "") -> set[str]:
-    """Who a fact is about, as lowercase aliases: {"maya"}, {"maya's sister", "riya"} for "Maya's sister Riya ..."
-    and for "Maya Rao's younger sister Riya ..." (a person's first name stands for the whole name). "I", "my" and
-    "the user" mean ``user_name``: "my friend Arjun" is {"maya rao's friend", "arjun"}. "Her colleague Ravi" is
-    {"someone's colleague", "ravi"} (:data:`SOMEONE`). "Priya, Maya's sister, ..." is {"priya", "maya's sister"}.
-    Hindi in Latin letters reads the same way: "Meri behen ..." is {"maya rao's sister"}, "Rohan ki behen ..." is
-    {"rohan's sister"} (#584). Empty when unclear ("She moved to Delhi")."""
+def _read_latin(text: str, user_name: str = "") -> tuple[set[str], list[str]]:
+    """:func:`fact_subjects`, and the words after a possessive, which start with the thing owned: ["office", "moved",
+    ...] for "Maya's office moved to Pune". Empty when the fact is about the person (#584)."""
     user = user_name.strip().lower() or "user"
     text = (text or "").replace(_RSQUO, "'").strip()
     found = list(_NAME_WORD_RE.finditer(text))
@@ -320,16 +317,23 @@ def fact_subjects(text: str, user_name: str = "") -> set[str]:
         root = words[j].lower().removesuffix("'s")
         return root if words[j][0].isupper() and root not in _LEAD_SKIP else ""
 
-    def relation(owner: str, j: int) -> set[str] | None:  # "<owner>'s sister" (and her name) for a relation at j
+    def relation(owner: str, j: int) -> tuple[set[str], list[str]] | None:
+        """Someone's sister (and her name) for a relation at j, and what she owns ("my sister's flat")."""
         if j < len(words) and words[j].lower() in _RELATION_MODIFIERS and j + 1 < len(words) \
-                and words[j + 1].lower() in _RELATION_WORDS:
+                and words[j + 1].lower().removesuffix("'s") in _RELATION_WORDS:
             j += 1
-        if j >= len(words) or words[j].lower() not in _RELATION_WORDS:
+        word = words[j].lower() if j < len(words) else ""
+        kin = word.removesuffix("'s")
+        if kin not in _RELATION_WORDS:
             return None
-        aliases = {f"{owner}'s {words[j].lower()}"}
-        if name := name_at(j + 1):
+        aliases = {f"{owner}'s {kin}"}
+        if word == kin and (name := name_at(j + 1)):
             aliases.add(name)
-        return aliases
+            j += 1
+        return aliases, words[j + 1:] if words[j].lower().endswith("'s") else []
+
+    def hinglish_owned(j: int) -> list[str]:  # what follows a person ending at j - 1: "ka office ..."
+        return words[j + 1:] if j < len(words) and words[j].lower() in HINGLISH_POSSESSIVE else []
 
     skipping = False
     for i, w in enumerate(words[:_SUBJECT_SCAN_WORDS]):
@@ -340,16 +344,14 @@ def fact_subjects(text: str, user_name: str = "") -> set[str]:
         root = low[:-2] if poss else low
         if low in {"my", "i"} or (root == "user" and i and words[i - 1].lower() == "the"):
             # the user: "I ...", "the user ...", and what they own or who they know: "my ...", "the user's ..."
-            return (relation(user, i + 1) or {user}) if low == "my" or poss else {user}
+            return (relation(user, i + 1) or ({user}, words[i + 1:])) if low == "my" or poss else ({user}, [])
         if low in _OWNER_PRONOUNS:
-            return relation(SOMEONE, i + 1) or set()
+            return relation(SOMEONE, i + 1) or (set(), [])
         if low in HINGLISH_MY:
-            # what is the user's: "Meri behen", "Mera naya office". My office is not me, so it never corrects my home
-            after = [x.lower() for x in words[i + 1:i + 4]]
-            own = next((x for x in after if x not in _NOT_A_TOPIC), "")
-            if not own or {"naam", "name"} & set(after[:2]):
-                return {user}  # "Mera naam Maya hai": my name is me
-            return {f"{user}'s {HINGLISH_RELATIONS.get(own) or HINDI_THINGS.get(own) or own}"}
+            if rel := HINGLISH_RELATIONS.get(words[i + 1].lower() if i + 1 < len(words) else ""):
+                return {f"{user}'s {rel}"}, hinglish_owned(i + 2)
+            found_rel = relation(user, i + 1)  # "Mera dentist Delhi ...": the word after it may be a place, not a name
+            return ({next(a for a in found_rel[0] if "'s " in a)}, []) if found_rel else ({user}, words[i + 1:])
         # a place or a time right after a preposition is never the subject ("the trip to Goa", "moved to Austin")
         after_prep = i > 0 and words[i - 1].lower() in _PREPOSITIONS
         is_name = (w[0].isupper() and root not in _LEAD_SKIP and not after_prep) or root == user
@@ -359,7 +361,7 @@ def fact_subjects(text: str, user_name: str = "") -> set[str]:
             if i < leading:
                 skipping = True
                 continue
-            return set()
+            return set(), []
         # a full name, up to the word that owns something: "Maya Rao's sister" is Maya's sister, not Maya
         end = i
         while not words[end].lower().endswith("'s") and end - i < 3 and joined(end) and name_at(end + 1):
@@ -370,16 +372,26 @@ def fact_subjects(text: str, user_name: str = "") -> set[str]:
         if len(run) > 1 and len(mine) > 1 and run[0] == mine[0] and run != mine:
             root = " ".join(run)
         if words[end].lower().endswith("'s"):
-            return relation(root, end + 1) or {root}
+            return relation(root, end + 1) or ({root}, words[end + 1:])
         if end + 2 < len(words) and words[end + 1].lower() in HINGLISH_POSSESSIVE \
                 and (rel := HINGLISH_RELATIONS.get(words[end + 2].lower())):
-            return {f"{root}'s {rel}"}  # "Rohan ki behen", Rohan's sister
+            return {f"{root}'s {rel}"}, hinglish_owned(end + 3)  # "Rohan ki behen", Rohan's sister
         aliases = {root}
         if end + 1 < len(words) and not joined(end) and words[end + 1].lower().endswith("'s") \
                 and (owner := name_at(end + 1)):
-            aliases |= relation(owner, end + 2) or set()  # "Priya, Maya's sister, lives in Mumbai"
-        return aliases
-    return set()
+            aliases |= (relation(owner, end + 2) or (set(), []))[0]  # "Priya, Maya's sister, lives in Mumbai"
+        return aliases, hinglish_owned(end + 1)
+    return set(), []
+
+
+def fact_subjects(text: str, user_name: str = "") -> set[str]:
+    """Who a fact is about, as lowercase aliases: {"maya"}, {"maya's sister", "riya"} for "Maya's sister Riya ..."
+    and for "Maya Rao's younger sister Riya ..." (a person's first name stands for the whole name). "I", "my" and
+    "the user" mean ``user_name``: "my friend Arjun" is {"maya rao's friend", "arjun"}. "Her colleague Ravi" is
+    {"someone's colleague", "ravi"} (:data:`SOMEONE`). "Priya, Maya's sister, ..." is {"priya", "maya's sister"}.
+    Hindi in Latin letters reads the same way: "Meri behen ..." is {"maya rao's sister"}, "Rohan ki behen ..." is
+    {"rohan's sister"} (#584). Empty when unclear ("She moved to Delhi")."""
+    return _read_latin(text, user_name)[0]
 
 
 def attribute_families(text: str) -> set[str]:
@@ -454,6 +466,8 @@ class FactProfile:
     details: frozenset[str]  # capitalised words (not the first) and numbers
     words: frozenset[str]  # every word, lowercase, possessive stripped
     tokens: frozenset[str]  # meaningful words for overlap
+    thing: frozenset[str] = frozenset()  # what is owned, in "Maya's office moved to Pune" (#584)
+    mentions: frozenset[str] = frozenset()  # every word in the same form, to look for the other fact's thing
 
 
 def profile_fact(text: str, user_name: str = "") -> FactProfile:
@@ -472,6 +486,8 @@ def profile_fact(text: str, user_name: str = "") -> FactProfile:
         details=frozenset(details),
         words=frozenset(w.lower().removesuffix("'s") for w in found),
         tokens=frozenset(keyword_tokens(text, None)),
+        thing=owned_thing(text, user_name),
+        mentions=_mentions(text),
     )
 
 
@@ -548,6 +564,77 @@ def subject_aliases(text: str, user_name: str = "") -> set[str]:
     return fact_subjects(text, user_name)
 
 
+# what a possessive names that is the person all the same: "Maya's home is in Pune" is where Maya lives
+_PERSONAL_WORDS = frozenset({
+    "home", "hometown", "address", "residence", "job", "role", "position", "career", "employer", "profession",
+    "occupation", "salary", "name", "surname", "nickname", "age", "birthday", "birth", "height", "weight", "diet",
+    "health", "allergy", "allergies", "status", "marriage", "relationship", "life", "routine", "schedule", "pronouns",
+    "naam", "नाम", "umar", "umra", "उम्र", "pata", "पता", "vegetarian", "vegan", "married", "engaged", "single",
+    "allergic", "pregnant",
+})
+# words that may stand before the thing owned: "Maya's new office", "Maya's favourite tea"
+_THING_ADJECTIVES = frozenset({
+    "favourite", "favorite", "preferred", "usual", "main", "old", "new", "good", "best", "big", "small", "first",
+    "second", "other", "last", "next", "own", "current", "former", "previous", "daily", "weekly", "monthly", "only",
+})
+
+
+def _word_ids(word: str) -> set[str]:
+    """A word as ids that match its other forms: its stem, in English for a relation or an everyday Hindi word, and how
+    it sounds, so "डेंटिस्ट" matches "dentist"."""
+    low = word.lower().removesuffix("'s")
+    english = HINDI_RELATIONS.get(low) or HINGLISH_RELATIONS.get(low) or HINDI_THINGS.get(low)
+    if english:
+        return {_stem(english)}
+    key = name_key(low)
+    return {_stem(low)} | ({f"~{key}"} if len(key) >= _MIN_SOUND_KEY else set())
+
+
+def owned_thing(text: str, user_name: str = "") -> frozenset[str]:
+    """The thing a possessive fact is about, as :func:`_word_ids`: the office in "Maya's office moved to Pune", "Mera
+    office ..." and "माया का दफ्तर ...", the flat in "my sister's flat". Empty when the fact is about the person, also
+    for "Maya's home", "my job" or "Mera naam" (#584)."""
+    hindi = leads_with_devanagari(text)
+    _, rest = (read_devanagari if hindi else _read_latin)(text, user_name)
+    english = not hindi and not any(w.lower() in _HINGLISH_MARKS for w in _NAME_WORD_RE.findall(text or ""))
+    out: set[str] = set()
+    named: set[str] = set()  # "Maya's Delhi flat" is about the flat, "Mera Office" about the office
+    for w in rest[:5]:
+        low = w.lower().removesuffix("'s")
+        ids = _word_ids(low)
+        if low in _PERSONAL_WORDS or ids & _PERSONAL_WORDS:
+            if english:
+                continue  # "Maya's job interview" is about the interview
+            break
+        if low in _THING_ADJECTIVES or (not english and low in HINDI_GENERIC and low not in _AFTER_OWNER):
+            continue
+        if low in _NOT_A_TOPIC or not w[0].isalpha():
+            break  # the verb: "Maya's office moved to Pune"
+        (named if w[0].isupper() else out).update(ids)
+        if not english:
+            break  # in Hindi the place comes before the verb: "मेरा दफ्तर पुणे में है"
+    return frozenset(out or named)
+
+
+def _mentions(text: str) -> frozenset[str]:
+    words = _FACT_WORD_RE.findall(unicodedata.normalize("NFC", (text or "").replace(_RSQUO, "'")))
+    return frozenset(i for w in words if w.lower() not in _NOT_A_TOPIC for i in _word_ids(w))
+
+
+def _things_apart(thing_a: frozenset[str], words_a: frozenset[str], thing_b: frozenset[str], words_b: frozenset[str]) -> bool:
+    """One fact is about a thing someone owns and the other neither is nor mentions it: "Maya's office moved to Pune"
+    says nothing about "Maya lives in Delhi", but "Mira's school starts in July" does about "Mira starts school"."""
+    if thing_a and thing_b:
+        return not thing_a & thing_b
+    return bool(thing_a and not thing_a & words_b) or bool(thing_b and not thing_b & words_a)
+
+
+def about_another_thing(a: str, b: str, user_name: str = "") -> bool:
+    """:func:`_things_apart` for two texts."""
+    ta, tb = owned_thing(a, user_name), owned_thing(b, user_name)
+    return bool(ta or tb) and _things_apart(ta, _mentions(a), tb, _mentions(b))
+
+
 def _subject_keys(subjects: set[str], users: set[str]) -> set[tuple[str, str]]:
     """(owner, relation) per subject, with every name for the user as "user": "maya's sister" -> ("user", "sister")."""
     out = set()
@@ -560,9 +647,9 @@ def _subject_keys(subjects: set[str], users: set[str]) -> set[tuple[str, str]]:
 def same_subject(a: str, b: str, user_name: str = "") -> bool:
     """False only when both facts clearly name different people or things ("Maya's sister" vs "Maya's brother",
     "प्रिया" vs "Riya"). Names match across scripts ("माया" is "Maya"). Unclear subjects count as the same, and so
-    does "the user" next to a name while the user's name isn't set."""
+    does "the user" next to a name while the user's name isn't set. Someone's office is not that person (#584)."""
     sa, sb = subject_aliases(a, user_name), subject_aliases(b, user_name)
-    return not sa or not sb or _aliases_match(sa, sb, user_name)
+    return not sa or not sb or (_aliases_match(sa, sb, user_name) and not about_another_thing(a, b, user_name))
 
 
 def _aliases_match(sa: set[str], sb: set[str], user_name: str) -> bool:
@@ -591,7 +678,7 @@ def same_person(a: str, b: str, user_name: str = "") -> bool:
     unknown_owner = f"{SOMEONE}'s "
     sa = {s for s in subject_aliases(a, user_name) if not s.startswith(unknown_owner)}
     sb = {s for s in subject_aliases(b, user_name) if not s.startswith(unknown_owner)}
-    return bool(sa) and bool(sb) and _aliases_match(sa, sb, user_name)
+    return bool(sa) and bool(sb) and _aliases_match(sa, sb, user_name) and not about_another_thing(a, b, user_name)
 
 
 def relation_of_someone(text: str, user_name: str = "") -> bool:
@@ -627,6 +714,10 @@ _NOT_A_TOPIC = (
     STOPWORDS | _LEAD_SKIP | _CORRECTION_FILLER | _NUMBER_WORDS | _GENERIC_WORDS
     | (_PLACEHOLDERS - {"company", "job"}) | HINDI_GENERIC | HINDI_SKIP | HINDI_PRONOUNS | HINDI_FIRST_PERSON | HINDI_MY
 )
+# after "Rohan ke": "for", "with", "has" and so on, not something Rohan owns
+_AFTER_OWNER = frozenset({"liye", "saath", "paas", "लिए", "साथ", "पास"})
+# small words that show a sentence in Latin letters is Hindi, not English
+_HINGLISH_MARKS = frozenset({"hai", "hain", "hoon", "mein", "gaya", "gayi", "gaye", "tha", "thi", "raha", "rahi"}) | HINGLISH_MY
 _MIN_SOUND_KEY = 4  # shorter keys match by accident: "काम" (work) and "came"
 
 
@@ -648,26 +739,16 @@ def _fact_words(text: str) -> list[str]:
     return out
 
 
-def _topic_words(text: str, names: set[str]) -> tuple[set[str], set[str], set[str]]:
-    """What a fact is about: its topic words (stemmed; relations and everyday Hindi words in English) and how the
-    remaining Latin and Devanagari words sound, to match "डेंटिस्ट" with "dentist". A capitalised word inside a Latin
-    sentence is a name, place or brand: a value, not a topic."""
+def _topic_words(text: str, names: set[str]) -> set[str]:
+    """What a fact is about: its topic words, as :func:`_word_ids`. A capitalised word inside a Latin sentence is a
+    name, place or brand: a value, not a topic."""
     topics: set[str] = set()
-    latin: set[str] = set()
-    devanagari: set[str] = set()
     for i, w in enumerate(_fact_words(text)):
         low = w.lower()
-        english = HINDI_RELATIONS.get(low) or HINGLISH_RELATIONS.get(low) or HINDI_THINGS.get(low)
-        if english:
-            topics.add(_stem(english))
-            continue
-        if low in _NOT_A_TOPIC or low in names or len(low) < 3 or (i > 0 and w[0].isupper()):
-            continue
-        topics.add(_stem(low))
-        key = name_key(low)
-        if len(key) >= _MIN_SOUND_KEY:
-            (devanagari if has_devanagari(low) else latin).add(key)
-    return topics, latin, devanagari
+        known = low in HINDI_RELATIONS or low in HINGLISH_RELATIONS or low in HINDI_THINGS
+        if known or not (low in _NOT_A_TOPIC or low in names or len(low) < 3 or (i > 0 and w[0].isupper())):
+            topics |= _word_ids(low)
+    return topics
 
 
 def common_ground(new_fact: str, existing: str, user_name: str = "") -> bool:
@@ -683,15 +764,15 @@ def common_ground(new_fact: str, existing: str, user_name: str = "") -> bool:
     sb = {s for s in subject_aliases(existing, user_name) if s in user or s not in _NOT_A_TOPIC}
     if sa and sb:
         return True
+    if about_another_thing(new_fact, existing, user_name):
+        return False
     names = {s for s in sa | sb if "'s " not in s and not any(names_match(s, u) for u in user if u)}
     other = _fact_words(existing if sa else new_fact)
     # across scripts only a capitalised word is a name: "ray" sounds like "रिया"
     said = [w.lower() for i, w in enumerate(other) if i == 0 or w[0].isupper() or has_devanagari(w) or w.lower() in names]
     if any(all(any(names_match(part, w) for w in said) for part in n.split()) for n in names):
         return True
-    ta, la, da = _topic_words(new_fact, user)
-    tb, lb, db = _topic_words(existing, user)
-    return bool(ta & tb or la & db or da & lb)
+    return bool(_topic_words(new_fact, user) & _topic_words(existing, user))
 
 
 def same_thing(new_fact: str, existing: str, user_name: str = "") -> bool:
@@ -781,6 +862,8 @@ def correction_of(new_fact: str, existing: str, user_name: str = "") -> str | No
     drop |= {"user", (user_name or "").strip().lower()} | names
     frame_new, frame_old = _frame(core, drop), _frame(old_core, drop)
     tight = attribute_families(core) & attribute_families(existing) & TIGHT_FAMILIES
+    if owned_thing(core, user_name) != owned_thing(existing, user_name):
+        tight = set()  # an office moving is not its owner moving, even when her fact mentions the office (#584)
     union = frame_new | frame_old
     alike = bool(frame_old) and (frame_old <= frame_new or len(frame_new & frame_old) / len(union) >= 0.6)
     if not (alike or tight):
@@ -883,7 +966,7 @@ def conflict_strength(a: str | FactProfile, b: str | FactProfile, user_name: str
     differing names/places/numbers, or one side negated."""
     pa = a if isinstance(a, FactProfile) else profile_fact(a, user_name)
     pb = b if isinstance(b, FactProfile) else profile_fact(b, user_name)
-    if not pa.subjects & pb.subjects:
+    if not pa.subjects & pb.subjects or _things_apart(pa.thing, pa.mentions, pb.thing, pb.mentions):
         return 0
     da = any(d.lower() not in pb.words for d in pa.details)
     db = any(d.lower() not in pa.words for d in pb.details)
@@ -1833,6 +1916,7 @@ class FactMemory:
             n for n in candidates
             if "residence" in attribute_families(n["content"])
             and same_person(fact, n["content"], user)  # never someone else's home (#463)
+            and owned_thing(fact, user) == owned_thing(n["content"], user)  # nor where her office is (#584)
             and not PAST_RE.search(n["content"])
             and new_details(fact, n["content"])
         ]

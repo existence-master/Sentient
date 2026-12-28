@@ -3290,7 +3290,8 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   overlap ≥ `merge_min_overlap`, never facts whose names/places/numbers conflict; the kept fact keeps its id), settle
   contradictions: facts are paired when they are about the same subject (name, possessive relation like "Maya's sister
   Riya", or the user as "I"/"the user" - a fact led by Devanagari gets its subject from `scripts.devanagari_subjects`
-  instead, since it has no capital letters to read, #95) and share an attribute family or differ in names/places/numbers
+  instead, since it has no capital letters to read, #95; "Maya's office" is about the office, so it is never paired
+  with where Maya lives, #584) and share an attribute family or differ in names/places/numbers
   or negation; families come from English keywords, and a fact they miss (often one that isn't in English) gets
   whichever family's short description its embedding is closest to, as long as it's ahead of the runner-up by at least
   `memory.family_margin` (default 0.02) - a fixed similarity floor doesn't travel between embedding models, so this

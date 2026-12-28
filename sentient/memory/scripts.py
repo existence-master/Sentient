@@ -69,6 +69,7 @@ HINDI_THINGS = {
     "कॉफ़ी": "coffee", "जिम": "gym", "डॉक्टर": "doctor", "शादी": "wedding", "shaadi": "wedding", "shadi": "wedding",
     "जन्मदिन": "birthday", "janamdin": "birthday", "फोन": "phone", "फ़ोन": "phone", "दवा": "medicine",
     "dawai": "medicine", "दवाई": "medicine", "किताब": "book", "kitab": "book", "खाना": "food", "khana": "food",
+    "लैपटॉप": "laptop", "फ्लैट": "flat", "मकान": "house", "बाइक": "bike", "बैंक": "bank", "टीम": "team",
     "क्लास": "class", "रंग": "colour", "rang": "colour", "ट्रेन": "train", "फ्लाइट": "flight", "फ़्लाइट": "flight",
 }
 # Hindi words, in either script, that don't say what a fact is about: verbs, days and words like "favourite" or "new"
@@ -172,35 +173,50 @@ def names_match(a: str, b: str) -> bool:
 
 
 # ------------------------------------------------------------------------------------------------ subjects
-def devanagari_subjects(text: str, user_name: str = "") -> set[str]:
+def read_devanagari(text: str, user_name: str = "") -> tuple[set[str], list[str]]:
     """Who a Devanagari fact is about, in the shape of :func:`facts.fact_subjects`: {"प्रिया"} for "पिछले साल प्रिया
     पुणे गई", {"maya's sister"} for "मेरी बहन ..." when the user is Maya, {"माया's sister"} for "माया की बहन ...".
-    The first word that isn't a time word or pronoun, within the first four. Empty when unclear."""
+    The first word that isn't a time word or pronoun, within the first four. Empty when unclear.
+
+    Then the words after "माया का", "मेरा" or "मेरी बहन का", which start with the thing owned: ["दफ्तर", ...] for "मेरा
+    दफ्तर ..." (#584). Empty when the fact is about the person."""
     user = (user_name or "").strip().lower() or "user"
     words = _WORD.findall(unicodedata.normalize("NFC", text or ""))
 
     def at(j: int) -> str:
         return words[j] if j < len(words) else ""
 
+    def owned(j: int) -> list[str]:  # what follows a person ending at j - 1: "का दफ्तर ..."
+        return words[j + 1:] if at(j) in HINDI_POSSESSIVE else []
+
     for i, w in enumerate(words[:4]):
         if w in HINDI_FIRST_PERSON:
-            return {user}
+            return {user}, []
         nxt = at(i + 1)
         if w in HINDI_MY:
-            return {f"{user}'s {HINDI_RELATIONS[nxt]}"} if nxt in HINDI_RELATIONS else {user}
+            if nxt in HINDI_RELATIONS:
+                return {f"{user}'s {HINDI_RELATIONS[nxt]}"}, owned(i + 2)
+            return {user}, words[i + 1:]
         if w in HINDI_THEIR and nxt in HINDI_RELATIONS:
-            return {f"{SOMEONE}'s {HINDI_RELATIONS[nxt]}"}  # "उसकी बहन", her sister: never a person herself (#463)
+            # "उसकी बहन", her sister: never a person herself (#463)
+            return {f"{SOMEONE}'s {HINDI_RELATIONS[nxt]}"}, owned(i + 2)
         if w in HINDI_PRONOUNS:
-            return set()
+            return set(), []
         if w in HINDI_SKIP:
             continue
         name = w if has_devanagari(w) else w.lower().replace(chr(0x2019), "'").removesuffix("'s")
         # "माया की बहन", and with a surname "माया राव की बहन": Maya's sister, not Maya (#463)
         for owner_end in (i, i + 1):
             if at(owner_end + 1) in HINDI_POSSESSIVE and at(owner_end + 2) in HINDI_RELATIONS:
-                return {f"{name}'s {HINDI_RELATIONS[at(owner_end + 2)]}"}
-        return {name}
-    return set()
+                return {f"{name}'s {HINDI_RELATIONS[at(owner_end + 2)]}"}, owned(owner_end + 3)
+        surname = nxt and any(names_match(nxt, part) for part in user.split()[1:])
+        return {name}, owned(i + 2 if surname else i + 1)
+    return set(), []
+
+
+def devanagari_subjects(text: str, user_name: str = "") -> set[str]:
+    """Who a Devanagari fact is about (:func:`read_devanagari`)."""
+    return read_devanagari(text, user_name)[0]
 
 
 def script_words(text: str) -> set[str]:
