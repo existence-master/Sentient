@@ -154,6 +154,11 @@ Rules:
 - If you do suggest something, reply with ONLY a JSON object with the keys actionable (true), confidence_score, reasoning, suggestion_description, suggestion_type_description, suggestion_action_details (with action_type).
 """
 
+CHANGED_NOTE = (
+    "The user dismissed a suggestion about an earlier version of this. It has really changed since, so judge this version "
+    "on its own."
+)
+
 WEBHOOK_NOTE = (
     "This payload arrived on the user's webhook named '{name}' (another app or service called it). "
     "Suggest an action only if the payload clearly asks for, or implies, something the user would want done "

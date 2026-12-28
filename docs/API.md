@@ -1776,8 +1776,10 @@ Proactive suggestion payload:
 {"suggestion": {"suggestion_type": "draft_email_reply", "description": "Draft a reply to Jane confirming Tuesday",
   "action_details": {"action_type": "draft_email", "...": "..."}, "reasoning": "...", "confidence": 0.82,
   "source_event": {"source": "gmail", "event_type": "new_email", "summary": "Jane: Meeting Tuesday?"}},
- "status": "pending|approved|dismissed|expired", "task_id": null}
+ "status": "pending|approved|dismissed|expired", "task_id": null,
+ "timing": {"decision": "now|brief", "reason": "It starts today at 15:00 and your next brief is today at 21:00"}}
 ```
+`timing` (#574) says why it was told now or kept for the brief; older suggestions don't have it.
 `source_event` also carries `item_id` and `url` (when the item has one). `source` is the watched app (`gmail`, `gcalendar`,
 `email_imap`), `webhook` (then `event_type` is the hook id and `hook_name` is set) or `heartbeat`.
 
@@ -1797,7 +1799,45 @@ messaging channels deliver it with Allow/Deny buttons of their own. Once answere
 Notification `title` names what the suggestion is about: `"Gmail: Jane Doe: Meeting Tuesday?"`, `"Webhook: Deploy alerts"`,
 `"Suggestion from Check-in"`; `message` is the suggestion description.
 Suggestions produced during `proactivity.quiet_hours` are held and delivered as notifications when quiet hours end (dropped after 24 h).
-One item produces at most one suggestion, and a suggestion that repeats one still pending is dropped.
+One item produces at most one suggestion (a calendar event whose name, time or place changed counts as new), and a
+suggestion that repeats one still open is dropped.
+
+**When to speak up** (#574, `sentient/proactivity/timing.py`). `decide(facts)` puts every suggestion in one of three
+places, and `proactive_suggestions` keeps the `decision` and a plain `reason` before anything is sent:
+
+| Decision | When | What happens |
+|---|---|---|
+| `now` | it changes something planned today or in the next 12 hours (moved, cancelled, another place); it starts or is due before the next brief (or within an hour after it); someone is waiting for the user's answer; a check-in | a notification right away (after quiet hours) |
+| `brief` | it starts after the next brief, reads like a newsletter, nobody is waiting on the user, a suggestion like it was dismissed or ran out in the last 14 days, or its kind has a learned score of -3 or below | row status `held` until the next Daily or Evening Brief |
+| `quiet` | the same thing was dismissed in the last `proactivity.dismissed_quiet_days` (14) days and nothing real about it changed, or the confidence is below the threshold | row status `dropped`: only Activity shows it |
+
+What the facts can't settle is stored as `held` first, then the `fast` model gets one short question and answers `NOW` or
+`WAIT`; no usable answer means the brief. A brief that is overdue (the computer slept) or running counts as the next one; when
+no brief is set up, they are paused, or the next one is a week or more away, everything that isn't `quiet` is sent
+right away, as before, and suggestions already held are listed in Notifications without an alert.
+"Changed" is a fingerprint: name, start, end and place for a calendar event; sender, subject and text for a message (of a
+link only the site counts, because tracking codes differ in every copy). An event that moves back to a time the user
+dismissed has changed too. Events the user declined are left out.
+An event that moved to, from or within today or the next 12 hours, or was cancelled then, becomes a `calendar_change` suggestion written by
+code, and suggestions about how it was before expire (also when it is cancelled on a later day, which says nothing, or moved and nothing new is suggested). Only code gives the
+types `calendar_change` and `dismissed_item_changed`; the model is never offered them.
+When a dismissed item really changed (the same event, email conversation, or sender and subject, with another
+fingerprint), code lets it back in: the reasoner's prompt leaves the dismissed suggestion out of what was already suggested
+and says in one line that it changed, the dismissal counts neither as a repeat nor against the confidence, and when the
+model has no suggestion code writes one (`dismissed_item_changed`, "... has changed since you dismissed it. Take another
+look?"). Dismissing that one too leaves later versions to the model, and after three dismissals the next version is judged
+like anything else and waits for the brief, so a busy thread doesn't nag. A kept suggestion the user hasn't seen never blocks
+a newer message that says the same: the newer one takes its place. A newsletter's next issue is not a
+new version of the last one.
+
+Held suggestions show in the next brief under **Kept for this brief** (below). Each one's notification is made silently when
+the brief shows it: already read, no toast, not sent to paired chats on its own, and announced as `notification.updated`
+(a window adds a notification it doesn't know). A held suggestion is dropped after 7 days, or when its event starts; one
+that can no longer wait, because the brief was moved, is sent now.
+
+Power cuts: the notification id is reserved with the row, and the brief's id is written on the rows it shows before the
+brief is posted. The check that runs every minute finishes or takes back a half-done one, so nothing is lost or sent twice.
+
 Pending suggestions nobody acted on expire after `proactivity.suggestion_ttl_hours` (check-ins after 12 h at most; calendar
 suggestions as soon as the event starts): `payload.status` becomes `expired` (`notification.updated`) and the notification is marked read.
 The heartbeat (`heartbeat_minutes > 0`) looks at upcoming calendar events, tasks needing attention, expiring short-term
@@ -1847,7 +1887,7 @@ nothing is sent.
 - `POST /api/notifications/{id}/read`, `POST /api/notifications/read-all`
 - `DELETE /api/notifications/{id}`, `DELETE /api/notifications`
 - `POST /api/proactivity/suggestions/{notification_id}` `{action: "approve"|"dismiss"}` → `{ok, task_id?}` (approve creates a task from `action_details` with `original_context.source = "proactive"`; for a follow-up it creates the already approved send task described above; both update the learned per-type threshold, mark the notification read and set `payload.status`/`payload.task_id`). Errors: 400 bad action, 404 not a suggestion, 409 already actioned or expired, 503 tasks unavailable. v2 spellings `approved`/`dismissed` are accepted.
-- `GET /api/proactivity/status` → `{enabled, last_poll_at: {gmail, gcalendar}, sources: [{source, connected, last_poll_at, last_error, feed_active}], suggestions_today, quiet_now, heartbeat_minutes, followups: {enabled, last_run_at}}`. `sources[].last_error` is the message the integrations package recorded when `poll_source` raised `IntegrationError` (other sources keep polling); `null` after the next successful poll. `feed_active: true` means a change feed delivers that source's items, so it is not timer-polled.
+- `GET /api/proactivity/status` → `{enabled, last_poll_at: {gmail, gcalendar}, sources: [{source, connected, last_poll_at, last_error, feed_active}], suggestions_today, held_for_brief, quiet_now, heartbeat_minutes, followups: {enabled, last_run_at}}`. `held_for_brief` counts the suggestions waiting for the next brief. `sources[].last_error` is the message the integrations package recorded when `poll_source` raised `IntegrationError` (other sources keep polling); `null` after the next successful poll. `feed_active: true` means a change feed delivers that source's items, so it is not timer-polled.
 - `POST /api/proactivity/poll-now` → `{ok, events}` (`events` = new items seen; polls every connected source, including ones with an active change feed, then starts a follow-up check in the background when follow-ups are on. Triggered tasks are fired by the tasks package from `source.items`, section 16)
 - `GET /api/proactivity/preferences` → `[{suggestion_type, score, threshold, approvals, dismissals}]`
 - `DELETE /api/proactivity/preferences/{suggestion_type}` → `{ok}` (`ok: false` when there was nothing to reset)
@@ -1900,6 +1940,11 @@ Sections come from `proactivity.brief.sections` (default `calendar, email, tasks
 (`daily_brief_<section>` in the proactivity preferences), best liked first. A section may show 3 lines (weather 1, news,
 sent and files 2), one more with a score of 3 or above and one fewer with -3 or below (never fewer than 1). The brief takes
 one line from every section first, then fills up in section order, up to `proactivity.brief.max_items` (7) lines.
+After them comes `held`, "Kept for this brief" (#574): up to 5 suggestions that waited for this brief, on top of
+`max_items`, soonest due first; the rest wait for the next one. It is not in `sections`, so it can't be turned off, and it is
+left out when nothing waits. Its lines carry `suggestion_id` and `notification_id`, `why` is the reason it waited, and
+the desktop shows each as the suggestion card with its Approve and Dismiss buttons. A suggestion shown there isn't
+listed again under `email` or `waiting`; "Make one now" keeps the ones not answered yet.
 Delivery is a `brief` notification. One brief shows at a time: a new one (of either kind) expires the brief still showing.
 
 `brief` notification payload: `{"brief": Brief, "status": "active|expired", "task_id": "..."}`; `message` is the brief as
@@ -3362,7 +3407,10 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   - Gmail: the first sync takes the mailbox `historyId` (nothing emitted); later syncs emit messages added to INBOX
     (not SENT/DRAFT/SPAM/TRASH, at most 50 per sync; SENT ones only when they went to the Sentient address, #159). Expired history (HTTP 404) re-baselines from now without emitting.
   - Calendar: the first sync is a full sync for a sync token (nothing emitted); later syncs emit `new_event` (created
-    within 2 minutes of its last update) or `updated_event`, skipping cancelled and already-ended events. HTTP 410
+    within 2 minutes of its last update) or `updated_event`, skipping already-ended events. A cancelled event comes as `cancelled_event` with
+    `status: "cancelled"` (#574; also from polling), unless the user organized or declined it. Google may send no more than
+    its id, so missing details are looked up once. It is meant for proactivity: it isn't offered as a trigger, and a
+    triggered task that takes any event doesn't run for it. HTTP 410
     triggers a full resync without re-emitting.
   - IMAP: each watched folder (`folders`, default `INBOX` alone) has its own cursor; the first check of a folder
     records its highest UID, and a changed UIDVALIDITY re-baselines that folder. IDLE push only works for the
@@ -3935,6 +3983,7 @@ What each source gives (past):
 | `file_snapshots` (#142) | "A command changed 2 files", "Code changed 1 file", "Wrote over notes.txt", "Put back 2 files"; `kind` `tasks` when a task run did it, else `chat`; `app` `terminal`, `code` or `files`; `detail` the command or script and the file names; `undo` Restore while the copies are kept and not put back yet; `status: "restored"` after |
 | `tasks.script.checks` | "Checked X: nothing new (3 checks)", "X changed. You were told" |
 | `notifications` | questions and approvals from tasks (with the answer), plans waiting, suggestions, routines paused, backup and budget notices. Not shown again: `run_completed`, `run_failed`, `dry_run_finished` and `script_alert` (the run or check is shown), `brief` (the run), `skill` (the skills log) and dream notices (the dream) |
+| `proactive_suggestions` (#574) | `sug:<id>`: "Kept for your brief: ..." (`status: "waiting"` until a brief shows it) and "Stayed quiet about: ..." (`status: "stopped"`), `why` the reason. A suggestion sent right away is its notification, with the reason in `why` |
 | `reminders` (section 23) | "Your 10 minute timer went off", "Reminded you: call Ravi", "Cancelled your pasta timer" (`status: "stopped"`); `why` where it was set ("You set it by voice", "You set it on Telegram"); a reminder that went off late says when it was due. The `reminder` notification is not listed again |
 | `facts` | "Remembered something about you" (or "Saved a memory for your review"), `why` from its source |
 | `memory_forgets` (#153) | "Forgot what Sentient learned from Telegram", `why` "You asked for it when you disconnected it", `detail` "12 memories, 1 chat (40 messages) and 2 chat summaries. 3 memories you also shared elsewhere stayed"; `kind` `memory`, `app` the app or messaging app |

@@ -43,13 +43,15 @@ class NotificationService(Service):
         title: str | None = None,
         payload: dict | None = None,
         notification_id: str | None = None,
+        silent: bool = False,
     ) -> dict:
-        """Persist and publish a note; its owner may reserve an ID before awaiting creation."""
+        """Persist and publish a note; its owner may reserve an ID before awaiting creation. A ``silent`` note is only
+        listed: already read, no toast, not sent to paired chats (published as ``notification.updated``)."""
         nid = new_id() if notification_id is None else notification_id
         ts = now_iso()
         await self.app.store.execute(
-            "INSERT INTO notifications(id, kind, title, body, payload, created_at) VALUES(?,?,?,?,?,?)",
-            (nid, kind, title, message, json.dumps(payload) if payload else None, ts),
+            "INSERT INTO notifications(id, kind, title, body, payload, created_at, read) VALUES(?,?,?,?,?,?,?)",
+            (nid, kind, title, message, json.dumps(payload) if payload else None, ts, int(silent)),
         )
         # keep the table bounded (v2 capped at 50; desktop keeps more history)
         await self.app.store.execute(
@@ -63,10 +65,10 @@ class NotificationService(Service):
             "message": message,
             "payload": payload or {},
             "task_id": (payload or {}).get("task_id"),
-            "read": False,
+            "read": silent,
             "created_at": ts,
         }
-        self.app.bus.publish("notification.new", note)
+        self.app.bus.publish("notification.updated" if silent else "notification.new", note)
         return note
 
     async def get(self, notification_id: str) -> dict | None:

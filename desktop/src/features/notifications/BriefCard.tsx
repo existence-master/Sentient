@@ -13,6 +13,7 @@ import {
   IconEyeOff,
   IconFile,
   IconHourglass,
+  IconInbox,
   IconListCheck,
   IconMail,
   IconMoon,
@@ -50,6 +51,7 @@ import { useBrief, useBriefActions, useNotificationActions, useNotifications } f
 import { errorMessage } from '@/lib/api'
 import type { Brief, BriefFeedback, BriefItem, BriefKind, BriefSectionId, BriefState, BriefTaskState } from '@/lib/types'
 import { cn, parseDate } from '@/lib/utils'
+import { SuggestionCard } from './SuggestionCard'
 import { taskRoute } from './utils'
 
 interface SectionMeta {
@@ -76,7 +78,9 @@ const SECTIONS: Record<BriefKind, SectionMeta[]> = {
     { id: 'tomorrow', label: 'Tomorrow', icon: IconCalendarDue, hint: "Tomorrow's first events", missing: 'Connect Google Calendar first' }
   ]
 }
-const SECTION_BY_ID = Object.fromEntries([...SECTIONS.morning, ...SECTIONS.evening].map((s) => [s.id, s])) as Record<BriefSectionId, SectionMeta>
+/** Suggestions that waited for this brief. Always shown, so it isn't in the set-up dialog. */
+const HELD: SectionMeta = { id: 'held', label: 'Kept for this brief', icon: IconInbox, hint: 'Suggestions that could wait', missing: '' }
+const SECTION_BY_ID = Object.fromEntries([...SECTIONS.morning, ...SECTIONS.evening, HELD].map((s) => [s.id, s])) as Record<BriefSectionId, SectionMeta>
 const DEFAULTS: Record<BriefKind, { time: string; days: 'weekdays' | 'daily'; sections: BriefSectionId[] }> = {
   morning: { time: '07:30', days: 'weekdays', sections: ['calendar', 'email', 'tasks', 'weather'] },
   evening: { time: '21:00', days: 'daily', sections: ['done', 'sent', 'files', 'waiting', 'tomorrow'] }
@@ -151,6 +155,18 @@ function BriefLine({ item, onRate, onOpen, busy }: { item: BriefItem; onRate: (v
   )
 }
 
+/** A suggestion kept for this brief: the same card and buttons as in the feed, and why it waited. */
+function HeldSuggestion({ item, onNavigate }: { item: BriefItem; onNavigate?: () => void }) {
+  const { data } = useNotifications()
+  const n = data?.notifications.find((x) => x.id === item.notification_id)
+  return (
+    <li className="space-y-1.5 rounded-lg px-2 py-2">
+      {n ? <SuggestionCard n={n} onNavigate={onNavigate} /> : <p className="text-sm text-fg">{item.text}</p>}
+      <p className="text-2xs text-fg-subtle">{item.why}</p>
+    </li>
+  )
+}
+
 function BriefBody({ brief, state, compact, onNavigate }: { brief: Brief; state: BriefState; compact?: boolean; onNavigate?: () => void }) {
   const navigate = useNavigate()
   const { feedback, setup } = useBriefActions()
@@ -192,30 +208,38 @@ function BriefBody({ brief, state, compact, onNavigate }: { brief: Brief; state:
             <div className="group flex items-center gap-1.5 px-2 pb-0.5">
               <SectionIcon size={13} className="text-fg-subtle" />
               <h4 className="flex-1 text-2xs font-semibold uppercase tracking-wider text-fg-subtle">{s.label}</h4>
-              <Thumbs value={s.feedback} onRate={(v) => rate(v, { section: s.id })} label={s.label.toLowerCase()} disabled={feedback.isPending} />
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <IconButton size="xs" label={`${s.label} options`} icon={<IconDots size={13} />} className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem icon={<IconEyeOff />} onSelect={() => turnOff(s.id)}>
-                    Turn off {s.label}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              {s.id !== 'held' && (
+                <>
+                  <Thumbs value={s.feedback} onRate={(v) => rate(v, { section: s.id })} label={s.label.toLowerCase()} disabled={feedback.isPending} />
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <IconButton size="xs" label={`${s.label} options`} icon={<IconDots size={13} />} className="opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem icon={<IconEyeOff />} onSelect={() => turnOff(s.id)}>
+                        Turn off {s.label}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
+              )}
             </div>
             <ul>
               {brief.items
                 .filter((i) => i.section === s.id)
-                .map((i) => (
-                  <BriefLine
-                    key={i.id}
-                    item={i}
-                    busy={feedback.isPending}
-                    onRate={(v) => rate(v, { item_id: i.id })}
-                    onOpen={() => (i.link?.startsWith('/') ? go(i.link) : i.link && openExternal(i.link))}
-                  />
-                ))}
+                .map((i) =>
+                  s.id === 'held' ? (
+                    <HeldSuggestion key={i.id} item={i} onNavigate={onNavigate} />
+                  ) : (
+                    <BriefLine
+                      key={i.id}
+                      item={i}
+                      busy={feedback.isPending}
+                      onRate={(v) => rate(v, { item_id: i.id })}
+                      onOpen={() => (i.link?.startsWith('/') ? go(i.link) : i.link && openExternal(i.link))}
+                    />
+                  )
+                )}
             </ul>
           </section>
         )

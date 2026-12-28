@@ -2133,7 +2133,7 @@ export type NotificationKind = 'info' | 'task' | 'approval' | 'proactive' | 'ski
 /** Daily Brief (docs/API.md section 6). */
 export type BriefKind = 'morning' | 'evening'
 /** Morning sections, then the Evening Brief's wrap-up sections. */
-export type BriefSectionId = 'calendar' | 'email' | 'tasks' | 'weather' | 'news' | 'done' | 'sent' | 'files' | 'waiting' | 'tomorrow'
+export type BriefSectionId = 'calendar' | 'email' | 'tasks' | 'weather' | 'news' | 'done' | 'sent' | 'files' | 'waiting' | 'tomorrow' | 'held'
 export type BriefFeedback = 'up' | 'down'
 
 export interface BriefItem {
@@ -2146,8 +2146,10 @@ export interface BriefItem {
   /** Why am I seeing this. */
   why: string
   feedback: BriefFeedback | null
-  /** Email items that came from a suggestion card. */
+  /** Items that came from a suggestion card. */
   notification_id?: string
+  /** Suggestions kept for this brief (section `held`). */
+  suggestion_id?: string
 }
 
 export interface Brief {
@@ -2238,6 +2240,8 @@ export interface SuggestionPayload {
   suggestion: ProactiveSuggestion
   status: 'pending' | 'approved' | 'dismissed'
   task_id: string | null
+  /** Why it was told now or kept for the brief. */
+  timing?: { decision: 'now' | 'brief'; reason: string }
 }
 
 export interface Notification {
