@@ -337,10 +337,11 @@ class Store:
         return int(row["n"]) if row else 0
 
     async def search_messages(self, query: str, limit: int = 10) -> list[dict]:
-        """Keyword search over past chats. Incognito chats are never found (#154)."""
+        """Keyword search over past chats. Incognito chats (#154) and a chat's ``event`` rows are never found."""
         rows = await self.fetchall(
             "SELECT m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid"
-            f" WHERE messages_fts MATCH ? AND {NOT_INCOGNITO.format(col='m.session_id')} ORDER BY rank LIMIT ?",
+            f" WHERE messages_fts MATCH ? AND m.role != 'event' AND {NOT_INCOGNITO.format(col='m.session_id')}"
+            " ORDER BY rank LIMIT ?",
             (query, limit),
         )
         return [dict(r) for r in rows]

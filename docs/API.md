@@ -49,7 +49,11 @@ All carry `session_id` and `turn_id`.
 
 **Every turn ends with exactly one `done`** (#334). That holds on `/ws`, on `POST /api/chat` and in the messaging
 apps: a finished reply, a stopped one (`cancelled: true`) and a failed one alike. A turn that fails sends `error` with
-`recoverable: false`, then `done` with `error` set, `content: ""` and `message_id: null`: nothing of that reply is saved. A
+`recoverable: false`, then `done` with `error` set, `content: ""` and `message_id: null`: nothing of that reply is saved,
+also when some of its text was already streamed. When the model failed, why is kept in the chat as an `event` row
+(section 2) with `name: "turn_failed"` and `content` JSON `{event: "turn_failed", message, code}`, so a reopened chat
+still shows the error with Retry (#582); the model never reads it. Other failures (a fault inside Sentient, a quick
+command that broke, a turn another app started over MCP or the API) are only sent, not saved. A
 `recoverable: true` error is only a note: the turn goes on and its `done` comes later. A window may treat a
 `recoverable: false` error as the end of the reply already and need not wait for the `done`. A steer that arrives
 after the last round starts a new turn with its own `turn_id` and its own `done` (section 10).
@@ -358,9 +362,12 @@ accept or loosen a rule.
   ```
   The UI folds each `assistant` message with `tool_calls` plus its following `tool` messages into one assistant turn.
   `other` (ADR 0029): a message someone other than the owner wrote in a paired group chat, `name` = their display
-  name; the model reads it as outside content, the window shows it as theirs. `event`: something the user did to the
-  chat, never sent to the model; `name: "trusted"` with `content` JSON `{event: "trusted", was, via: "desktop"|<channel
-  id>}` is "trusted this chat again".
+  name; the model reads it as outside content, the window shows it as theirs.
+  `event` describes the chat for the window and stays outside the model history. `name: "trusted"` with `content`
+  JSON `{event: "trusted", was, via: "desktop"|<channel id>}` is "trusted this chat again".
+  `name: "turn_interrupted"` carries a JSON array of unfinished call IDs when a turn ends early. The window shows
+  these steps as interrupted after a reload. A reply ended with Stop has no such event: its saved text ends in
+  `_(stopped)_`, which settles its unfinished calls the same way.
   `approval` (tool messages, #147) is how the user answered that call's approval request, `null` when it did not ask:
   `{decision: "allow"|"allow_session"|"allow_timed"|"allow_always"|"deny", asked_at, answered_at, target, risk_label,
   untrusted, rule, warning}` (a request nobody answered in time is `deny`; `rule` is the lasting rule then, e.g.
@@ -400,6 +407,12 @@ accept or loosen a rule.
   Errors and declined calls never count; memories stay in `memory_sources`. Recorded deterministically from tool
   results (never asked of the model), first mention wins, at most 12. A reply that used none has `[]`.
 - `GET /api/sessions/search?q=` → `[{session_id, message_id, role, snippet, created_at}]` (never incognito chats)
+- `POST /api/sessions/{id}/side-question` `{text}` → `{answer}` (#189). The desktop uses this for `/btw <question>`.
+  One tool-free model call reads a snapshot of the chat's recent stored messages and its existing summary. It uses
+  the chat's own model if set, otherwise the primary role. The window shows the answer in a temporary panel. The
+  question and answer stay out of chat history and memory, and a running reply continues on its own. Gateway
+  token required. 404 for a missing chat, 409 if stopped, 422 for blank text, 502 for an empty model answer and
+  503 if the model is unavailable.
 - `POST /api/chat` NDJSON fallback of the WebSocket turn: body `{text, session_id?, attachments?, model?, incognito?}` (`model`: this message only, as on `chat.send`); lines are the chat events above, first line `{type: "session", session_id}`. A chat's own model applies here too. A "Make this a rule?" card made for this chat while the reply runs comes as a line in the `/ws` envelope, `{type: "rule_proposal.updated", data: RuleProposal, ts}`, before the `approval_request` it causes; answer it with `POST /api/rule-proposals/{id}`. A check that ends after the reply is only on `/ws` and `GET /api/sessions/{id}/rule-proposals`.
 - **Incognito chats** (#154). A chat created with `incognito: true` (`chat.send`, `POST /api/chat`,
   `POST /api/sessions?incognito=true`) can't be switched later, and the engine enforces:
@@ -1455,7 +1468,7 @@ in Settings > Tasks (`tasks.email`):
 - `entity_picker`: the integration has devices to choose from (Home Assistant, see below), so the window shows which
   ones Sentient may use.
 - `alternative_for`: for optional keyed providers that replace a keyless builtin (`accuweather` → `weather`,
-  `newsapi` → `news`, `brave_search`/`google_cse` → `internet_search`, `google_maps` → `maps`); these have no tools
+  `newsapi` → `news`, `brave_search`/`youcom`/`google_cse` → `internet_search`, `google_maps` → `maps`); these have no tools
   of their own. `null` otherwise.
 - Builtins (`internet_search`, `web`, `weather`, `maps`, `news`, `charts`) are always `connected: true`.
 - Google integrations share one OAuth Desktop client stored once; after it is saved, their `setup.fields` come back
