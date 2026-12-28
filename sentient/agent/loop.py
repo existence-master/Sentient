@@ -26,6 +26,7 @@ import asyncio
 import base64
 import contextlib
 import inspect
+import itertools
 import json
 import logging
 import mimetypes
@@ -41,6 +42,7 @@ from pydantic import ValidationError
 
 from sentient import paths
 from sentient.agent import (
+    chat_summary,
     dry_run,
     fastpath,
     findings,
@@ -63,6 +65,7 @@ from sentient.app_names import clean_app_name, framed_app_name
 from sentient.config.schema import SentientConfig
 from sentient.files.extract import extract_text, is_image
 from sentient.integrations.base import IntegrationPlugin
+from sentient.integrations.redact import hide_secrets
 from sentient.llm import availability, claude_code
 from sentient.llm.errors import is_tool_support_error
 from sentient.llm.events import (
@@ -246,6 +249,11 @@ def _normalize_tool_calls(calls: Any) -> list[dict]:
         seen.add(call_id)
         out.append({"id": call_id, "type": "function", "function": {"name": name, "arguments": args}})
     return out
+
+
+SUMMARY_MIN_TURNS = 10  # messages past the history window before they are folded into the chat's summary
+SUMMARY_MAX_CHARS = 16_000  # and the most text folded at once, so it fits a small model's context
+UNFOLDED_MAX_CHARS = 12_000  # older messages the model still reads itself while their summary keeps failing (#576)
 
 
 def history_to_openai(rows: list[dict], *, api_turn: bool = False) -> list[dict]:
@@ -720,6 +728,7 @@ class Agent:
         self.app = app  # SentientApp; gives tools access to feature services via ctx.extra["app"]
         self.tool_selector = ToolSelector(self)
         self._background: set[asyncio.Task] = set()
+        self._compressing: set[str] = set()  # chats whose older part is being summarised
         self._steers: dict[str, SteerQueue] = {}
         self._turn_tasks: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()  # tasks running a chat reply
         # session id -> chat turns not finished yet, counted until their last write (incognito cleanup waits, #154)
@@ -908,8 +917,8 @@ class Agent:
             read_only_apps=self._read_only_apps(),
             mark_outside_content=self.config.chat.mark_outside_content,
         )
-        if session and session.get("context_summary"):
-            prompt += "\n\n## Earlier in this conversation\n" + session["context_summary"]
+        if session and (earlier := await self._earlier(session)):
+            prompt += "\n\n## Earlier in this conversation\n" + earlier
         if reads_memory and not personal:
             prompt += "\n\n" + memory_scopes.prompt_note(scope)
         if incognito:
@@ -917,6 +926,30 @@ class Agent:
         if channel == "api" and not reads_memory:
             prompt += "\n\n" + API_NO_MEMORY_NOTE
         return prompt, sources, notes
+
+    async def _earlier(self, session: dict) -> str:
+        """What the prompt says about a chat's older part: its summary, and the user's own standing instructions from
+        turns that left the history window but are not in the summary yet (#576)."""
+        kept, rest = chat_summary.split(session.get("context_summary"))
+        window = self.config.chat.history_window
+        if session.get("id") and await self.store.count_messages(session["id"]) > window:
+            rows = await self._unfolded(session["id"], session.get("context_upto") or "")
+            # the window counts tool messages too, so it can start later than the last ``window`` rows here
+            recent = await self.store.fetchall(
+                "SELECT rowid FROM messages WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (session["id"], window),
+            )
+            shown = {r["rowid"] for r in recent}
+            kept = chat_summary.merge(kept, self._instructions(session, [r for r in rows if r["rowid"] not in shown]))
+        return chat_summary.join(kept, rest)
+
+    def _instructions(self, session: dict | None, rows: list[Any]) -> list[str]:
+        """The user's own standing instructions in ``rows``, word for word (#576). Another app's messages are never
+        the user's words: API rows say so, and in an MCP app's chat no message can be told apart, so none count."""
+        if (session or {}).get("channel") == "mcp":
+            return []
+        own = [r["content"] or "" for r in rows if r["role"] == "user" and r["name"] != API_SOURCE]
+        return chat_summary.from_messages(own, hide_codes=self.config.integrations.hide_one_time_codes)
 
     def _read_only_apps(self) -> list[str]:
         """Names of the connected apps set to Read only that have tools Sentient now can't use (#141), so the model
@@ -2199,7 +2232,8 @@ class Agent:
                 user_text, channel, session, memory_allowed=memory_allowed
             )
             history = await self.store.recent_messages(session_id, self.config.chat.history_window)
-            convo = self.mark_outside_messages(history_to_openai(history, api_turn=bool(api_source)))
+            waiting = await self._waiting_turns(session_id, session, history)
+            convo = self.mark_outside_messages(history_to_openai([*waiting, *history], api_turn=bool(api_source)))
             result.browser_click_history.extend(browser_click_history(history))
             result.action_call_history.extend(action_call_history(history, self.registry))
             # the history window may not reach the session's first message: a missing record is then "unsure",
@@ -2527,9 +2561,10 @@ class Agent:
                 remaining -= len(excerpt)
             if remaining == 0:
                 break
+        instructions, summary = chat_summary.split(await self._earlier(session))
         snapshot = {
             "reply_in_progress": self.is_busy(session_id),
-            "earlier_summary": (session.get("context_summary") or "")[:2_000],
+            "earlier_summary": chat_summary.join(instructions, summary[:2_000]),
             "conversation": list(reversed(transcript)),
             "question": question,
         }
@@ -2916,57 +2951,97 @@ class Agent:
         except Exception as exc:
             log.warning("memory flush before compression failed: %s", exc)
 
+    async def _unfolded(self, session_id: str, upto: str) -> list[Any]:
+        """The user and assistant messages of a chat that are not in its summary yet, oldest first."""
+        after, params = after_watermark(upto, "created_at", "rowid")  # same-tick messages are not skipped (#236)
+        return await self.store.fetchall(
+            f"SELECT rowid, id, role, name, content, created_at FROM messages WHERE session_id = ? AND {after}"
+            " AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY created_at, rowid",
+            (session_id, *params),
+        )
+
+    def _summary_due(self, total: int) -> bool:
+        return total > max(self.config.chat.compress_after_messages, self.config.chat.history_window + 10)
+
+    async def _waiting_turns(self, session_id: str, session: dict | None, recent: list[dict]) -> list[dict]:
+        """The turns older than ``recent`` that a summary should hold by now but doesn't, because it failed or is
+        still to come (#576): what was said, without tool calls and their results. Bounded, so a model that keeps
+        failing can't fill a small context; what is left out is still stored and waits for the next summary."""
+        # without the message this turn just stored: it can't have been summarised yet
+        if not self._summary_due(await self.store.count_messages(session_id) - 1):
+            return []
+        shown = {r["id"] for r in recent}
+        rows = await self._unfolded(session_id, (session or {}).get("context_upto") or "")
+        waiting: list[dict] = []
+        room = UNFOLDED_MAX_CHARS
+        for row in reversed([r for r in rows if r["id"] not in shown]):
+            room -= len(row["content"])
+            if room < 0:
+                break
+            waiting.append({"role": row["role"], "name": row["name"], "content": row["content"]})
+        return waiting[::-1]
+
     async def _maybe_compress(self, session_id: str, *, flush: bool = True, private: bool = False) -> None:
         """Hermes-style context compression: fold turns that fell out of the history
         window into a running summary injected into the system prompt. ``flush=False`` (an incognito chat) keeps
         no facts from the folded turns. ``private``: a chat without memory, so Claude Code's own account details stay
-        out of the summary (#533)."""
+        out of the summary (#533). A failed or empty summary changes nothing: the turns stay unfolded, the next
+        turns still read them (``_waiting_turns``), and the next reply tries again (#576)."""
+        if session_id in self._compressing:  # one is waiting for the model already (#149): the next reply covers the rest
+            return
+        self._compressing.add(session_id)
         try:
-            total = await self.store.count_messages(session_id)
-            window = self.config.chat.history_window
-            if total <= max(self.config.chat.compress_after_messages, window + 10):
+            if not self._summary_due(await self.store.count_messages(session_id)):
                 return
             session = await self.store.get_session(session_id)
             upto = (session or {}).get("context_upto") or ""
-            after, params = after_watermark(upto, "created_at", "rowid")  # same-tick messages are not skipped (#236)
-            rows = await self.store.fetchall(
-                f"SELECT rowid, role, name, content, created_at FROM messages WHERE session_id = ? AND {after}"
-                " AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY created_at, rowid",
-                (session_id, *params),
-            )
-            older = rows[: max(0, len(rows) - window)]
-            if len(older) < 10:
+            rows = await self._unfolded(session_id, upto)
+            older = rows[: max(0, len(rows) - self.config.chat.history_window)]
+            if len(older) < SUMMARY_MIN_TURNS:
                 return
+            # after failures there can be many: the rest goes into the next summary
+            sizes = itertools.accumulate(min(800, len(r["content"] or "")) for r in older)
+            older = older[: max(SUMMARY_MIN_TURNS, sum(size <= SUMMARY_MAX_CHARS for size in sizes))]
             # Trusting a chat does not turn another app's words into the owner's statements when they are
             # compressed later. Keep their source in the transcript and hold any extracted facts for review.
             api_source = API_SOURCE if any(r["role"] == "user" and r["name"] == API_SOURCE for r in older) else ""
             lines = []
             for row in older:
                 source = f"(from {API_SOURCE}) " if row["role"] == "user" and row["name"] == API_SOURCE else ""
-                lines.append(f"{row['role']}: {source}{(row['content'] or '')[:800]}")
+                content = row["content"] or ""
+                if self.config.integrations.hide_one_time_codes:  # a summary would keep a code for good (#128)
+                    content = hide_secrets(content)
+                lines.append(f"{row['role']}: {source}{content[:800]}")
             transcript = "\n".join(lines)
             if flush:
                 await self._flush_memory(
                     transcript, (session or {}).get("untrusted") or api_source, session_id,
                     memory_scopes.of_session(self.config, session),
                 )
-            prev = (session or {}).get("context_summary") or ""
+            kept, prev = chat_summary.split((session or {}).get("context_summary"))
             with claude_code.private(private):
                 summary = await self.llm.complete_text(
                     "fast",
                     [
-                        {"role": "system", "content": "Update the running summary of a conversation. Keep decisions, facts, names, dates, open questions and anything the assistant promised. Max 250 words. Plain text."},
+                        {"role": "system", "content": chat_summary.SYSTEM},
                         {"role": "user", "content": f"Current summary:\n{prev or '(none)'}\n\nNew turns:\n{transcript}"},
                     ],
                 )
+            summary = chat_summary.tidy(summary, prev)
+            if not summary:
+                log.warning("the summary of the older part of chat %s came back empty; it is tried again later", session_id)
+                return
             await self.store.execute(
                 "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?",
-                (summary.strip(), next_watermark(upto, older, "created_at", "rowid"), session_id),
+                (chat_summary.join(chat_summary.merge(kept, self._instructions(session, older)), summary),
+                 next_watermark(upto, older, "created_at", "rowid"), session_id),
             )
-        except ModelRefused as exc:  # #474: the older turns drop out of the chat's history without a summary
-            log.warning("no model could summarise the older part of the chat, so it is left out unsummarised: %s", exc)
+        except ModelRefused as exc:  # #474
+            log.warning("no model could summarise the older part of the chat; it is tried again later: %s", exc)
         except Exception as exc:
-            log.debug("context compression skipped: %s", exc)
+            log.warning("summary of the older part of chat %s failed; it is tried again later: %s", session_id, exc)
+        finally:
+            self._compressing.discard(session_id)
 
     def drop_queued(self) -> dict[str, list[str]]:
         """Stop everything: take the messages waiting for running replies (steers) so they are never sent.
