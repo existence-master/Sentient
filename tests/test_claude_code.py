@@ -626,12 +626,15 @@ async def test_refuses_when_its_own_tools_stay_on(cc_config, fake_claude):
             pass
 
 
-async def test_signed_out_says_how_to_sign_in(cc_config, fake_claude):
-    fake_claude.scenario("signed_out")
+@pytest.mark.parametrize("scenario", ["signed_out", "expired"])
+async def test_signed_out_says_how_to_sign_in(cc_config, fake_claude, scenario):
+    fake_claude.scenario(scenario)
     llm = Provider(cc_config)
+    chunks = []
     with claude_code.attended(), pytest.raises(ProviderError, match="isn't signed in"):
-        async for _ in llm.stream("primary", [{"role": "user", "content": "hi"}], model=MODEL):
-            pass
+        async for chunk in llm.stream("primary", [{"role": "user", "content": "hi"}], model=MODEL):
+            chunks.append(chunk)
+    assert chunks == []  # Claude Code's own notice is never passed on as the reply (#582)
 
 
 async def test_refuses_unsafe_folder_names_for_a_cmd_launcher(cc_config, fake_claude, monkeypatch, tmp_path):
