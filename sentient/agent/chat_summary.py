@@ -78,15 +78,14 @@ def merge(*groups: Iterable[str]) -> list[str]:
     newest_first: list[str] = []
     seen: set[str] = set()
     for text in reversed([t for group in groups for t in group]):
-        key = text.casefold().strip(" .!")
-        if key and key not in seen:
-            seen.add(key)
+        if text.strip() and text not in seen:  # exactly the same words: /data/Foo and /data/foo are two things
+            seen.add(text)
             newest_first.append(text)
     kept: list[str] = []
     size = 0
     for text in newest_first:
         if len(text) > MAX_INSTRUCTIONS_CHARS:
-            continue  # one endless "sentence" is no instruction, and must not push out the real ones
+            continue  # one endless "sentence" is most likely pasted text, and must not push out the real ones
         size += len(text)
         if size > MAX_INSTRUCTIONS_CHARS:
             break

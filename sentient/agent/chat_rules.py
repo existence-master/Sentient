@@ -98,7 +98,7 @@ _HAND_OFF_LEVEL = re.compile(r"\b(just|only) (draft|prepare|write|fill|set)\b")
 _ONE_OFF = re.compile(r"\b(this time|just this once|for now|in (part|step) [a-z0-9]{1,3})\b")
 # how to answer from now on ("always reply in Hindi", "call me Mia"): never a tool rule, but the summary of a long chat
 # keeps it (#576), together with the words that take one back ("you can stop replying in Hindi")
-_START = r"(?:^|[,;:]\s*|\b(?:please|you|u|must|should|to|and|but|so|then)\s+)"
+_START = r"(?:^\s*(?:[-*\u2022]\s*)?|[,;:]\s*|\b(?:please|you|u|must|should|(?<!used )to|and|but|so|then)\s+)"
 _LASTING = re.compile(
     _START + r"(?:always|remember to|call me|stop [a-z]+ing|no longer)\b"
     r"|\b(?:from now on|from here on|going forward|(?:every|each) time (?:you|i ask)|in (?:every|each|all) (?:your )?"
@@ -107,6 +107,10 @@ _LASTING = re.compile(
     r"|\b(?:reply|answer|respond|speak|talk)(?: back)?(?: to me)?(?: only)? in "
     r"(?!the\b|an?\b|this\b|that\b|my\b|your\b)[a-z]+"
 )
+_CODE_BLOCK = re.compile(r"(```|~~~).*?(?:\1|\Z)", re.DOTALL)
+# a quoted line, or one indented like code (an indented list item is neither)
+_QUOTED = re.compile(r"\s*>|(?: {4}|\t)\s*(?![-*\u2022]|\d+[.)])\S")
+_GOES_ON = re.compile(r"[^\s.!?;:]\s*$")
 # "I don't have a car": a fact about the user, for the model's part, not something they ask for
 _FACT = re.compile(r"\b(?:i|we|they) (?:don't|dont|do not) (?:have|think|remember|see|understand|get|believe|mean|own)\b")
 _SENTENCE = re.compile(r"(?<=[.!?;\n])\s+")
@@ -170,16 +174,24 @@ def _plain(text: str) -> str:
 def standing_text(text: str) -> str:
     """The sentences of ``text`` that read like a standing "never" or "ask me first" instruction, joined and
     shortened, or "" when there are none (most messages). Deterministic; no model."""
-    return " ".join(_standing_sentences(text, (_NEGATION, _ASK_FIRST, _IF_ASKED_HINT, _HAND_OFF_HINT)))[:MAX_SAID].strip()
+    kept = _standing_sentences(text, (_NEGATION, _ASK_FIRST, _IF_ASKED_HINT, _HAND_OFF_HINT))
+    return " ".join(" ".join(kept).split())[:MAX_SAID].strip()
 
 
 def standing_instructions(text: str) -> list[str]:
     """The sentences of a user's message that a summary of the chat must keep word for word (#576): everything
     ``standing_text`` finds, plus how to answer from now on. Quoted lines and code blocks are left out: they are
     usually someone else's words. Deterministic; no model."""
-    own = re.sub(r"```.*?(```|\Z)", "\n", text or "", flags=re.DOTALL)
+    own = _CODE_BLOCK.sub("\n", text or "")
     hints = (_NEGATION, _ASK_FIRST, _IF_ASKED_HINT, _HAND_OFF_HINT, _LASTING)
-    lines = [line for line in own.splitlines() if not line.lstrip().startswith(">")]
+    lines: list[str] = []
+    for line in own.splitlines():
+        if _QUOTED.match(line):
+            lines.append("")
+        elif lines and _GOES_ON.search(lines[-1]) and line[:1].islower():  # a sentence wrapped onto the next line
+            lines[-1] = f"{lines[-1].rstrip()} {line}"
+        else:
+            lines.append(line)
     found = [sentence for line in lines for sentence in _standing_sentences(line, hints)]
     return [f for f in found if any(h.search(_FACT.sub(" ", _plain(f))) for h in hints)]
 
@@ -197,7 +209,7 @@ def _standing_sentences(text: str, hints: tuple[re.Pattern[str], ...]) -> list[s
             plain = _plain(sentence)
         plain = _BENIGN.sub(" ", plain)
         if any(h.search(plain) for h in hints):
-            kept.append(" ".join(sentence.split()))
+            kept.append(sentence.strip())
     return kept
 
 

@@ -92,6 +92,36 @@ async def test_older_turns_kept_after_failures_are_bounded(start):
     assert 4 < len(sent) - 1 < 15  # the window and the newest older turns, not all thirty
 
 
+async def test_tool_results_are_not_brought_back_with_the_older_turns(start):
+    app = await start(Summariser(*[RuntimeError("offline")] * 5))
+    sid = await app.store.create_session(channel="cli")
+    for i in range(6):
+        await app.store.add_message(sid, "user", f"look up {i}")
+        await app.store.add_message(sid, "assistant", "Looking.", tool_calls=[
+            {"id": f"c{i}", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}])
+        await app.store.add_message(sid, "tool", "y" * 9000, tool_call_id=f"c{i}", name="lookup")
+    await _fill(app, sid, 4)
+    sent = await _say(app, sid, "hello")
+    assert sent[1]["content"] == "look up 0" and not any(m["role"] == "tool" for m in sent)
+
+
+async def test_turns_left_over_from_a_part_are_still_read(start):
+    app = await start(Summariser())
+    sid = await app.store.create_session(channel="cli")
+    await _fill(app, sid, 30, text="turn {i} " + "x" * 900)
+    await app.agent._maybe_compress(sid)  # folds twenty; six wait for the next summary
+    sent = await _say(app, sid, "hello")
+    assert str(sent[1]["content"]).startswith("turn 20 ") and len(sent) - 1 == 11
+
+
+def test_an_instruction_is_copied_whole():
+    assert standing_instructions("Hi\nNever email Arjun\nunless I ask you to.\nThanks") == [
+        "Never email Arjun unless I ask you to."]
+    assert standing_instructions('Always use "  " as the separator.') == ['Always use "  " as the separator.']
+    assert standing_instructions("- Never call Maya\n    - always text first") == [
+        "- Never call Maya", "- always text first"]
+
+
 async def _summary(app, sid) -> str:
     return (await app.store.get_session(sid))["context_summary"] or ""
 
@@ -149,7 +179,9 @@ def test_the_cap_drops_the_oldest_and_shortens_none():
     kept = chat_summary.merge(said)
     assert kept == said[-len(kept):] and 0 < len(kept) < 20
     assert sum(map(len, kept)) <= chat_summary.MAX_INSTRUCTIONS_CHARS
-    assert chat_summary.merge(["Always A.", "Never B."], ["always a"]) == ["Never B.", "always a"]
+    assert chat_summary.merge(["Always A.", "Never B."], ["Always A."]) == ["Never B.", "Always A."]
+    paths = ["Never delete /data/Foo.", "Never delete /data/foo."]
+    assert chat_summary.merge(paths) == paths
 
 
 def test_old_summaries_and_forged_headings():
@@ -171,7 +203,8 @@ def test_lasting_instructions_are_found(text):
 @pytest.mark.parametrize("text", [
     "What's the weather like?", "My train is always late.", "Don't cc her this time.", "Answer in the thread.",
     "She no longer works there.", "He'll call me later.", "I don't have a car.", "Every time it rains, the bus is late.",
-    "```\nnever do this\n```",
+    "```\nnever do this\n```", "~~~text\nAlways reply in Latin.\n~~~", "    Always reply in Latin.",
+    "I used to always reply late.",
 ])
 def test_ordinary_messages_are_not(text):
     assert standing_instructions(text) == []

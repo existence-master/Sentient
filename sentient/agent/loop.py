@@ -2112,8 +2112,9 @@ class Agent:
             system, sources, notes = await self._system_prompt_with_sources(
                 user_text, channel, session, memory_allowed=memory_allowed
             )
-            history = await self.store.recent_messages(session_id, await self._history_limit(session_id, session))
-            convo = self.mark_outside_messages(history_to_openai(history, api_turn=bool(api_source)))
+            history = await self.store.recent_messages(session_id, self.config.chat.history_window)
+            waiting = await self._waiting_turns(session_id, session, history)
+            convo = self.mark_outside_messages(history_to_openai([*waiting, *history], api_turn=bool(api_source)))
             result.browser_click_history.extend(browser_click_history(history))
 
             # Replace the just-stored user message with the rich version (attachments inlined).
@@ -2827,7 +2828,7 @@ class Agent:
         """The user and assistant messages of a chat that are not in its summary yet, oldest first."""
         after, params = after_watermark(upto, "created_at", "rowid")  # same-tick messages are not skipped (#236)
         return await self.store.fetchall(
-            f"SELECT rowid, role, name, content, created_at FROM messages WHERE session_id = ? AND {after}"
+            f"SELECT rowid, id, role, name, content, created_at FROM messages WHERE session_id = ? AND {after}"
             " AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY created_at, rowid",
             (session_id, *params),
         )
@@ -2835,36 +2836,30 @@ class Agent:
     def _summary_due(self, total: int) -> bool:
         return total > max(self.config.chat.compress_after_messages, self.config.chat.history_window + 10)
 
-    async def _history_limit(self, session_id: str, session: dict | None) -> int:
-        """How many stored messages the model reads this turn: ``chat.history_window``, and also the older turns a
-        summary should hold by now but doesn't, because it failed (#576). Bounded, so a model that keeps failing
-        can't fill a small context; what is left out is still stored and waits for the next summary."""
-        window = self.config.chat.history_window
+    async def _waiting_turns(self, session_id: str, session: dict | None, recent: list[dict]) -> list[dict]:
+        """The turns older than ``recent`` that a summary should hold by now but doesn't, because it failed or is
+        still to come (#576): what was said, without tool calls and their results. Bounded, so a model that keeps
+        failing can't fill a small context; what is left out is still stored and waits for the next summary."""
         # without the message this turn just stored: it can't have been summarised yet
         if not self._summary_due(await self.store.count_messages(session_id) - 1):
-            return window
+            return []
+        shown = {r["id"] for r in recent}
         rows = await self._unfolded(session_id, (session or {}).get("context_upto") or "")
-        older = rows[: max(0, len(rows) - 1 - window)]
-        if len(older) < SUMMARY_MIN_TURNS:
-            return window
-        first, chars = older[-1], 0
-        for row in reversed(older):
-            chars += len(row["content"] or "")
-            if chars > UNFOLDED_MAX_CHARS:
+        waiting: list[dict] = []
+        room = UNFOLDED_MAX_CHARS
+        for row in reversed([r for r in rows if r["id"] not in shown]):
+            room -= len(row["content"])
+            if room < 0:
                 break
-            first = row
-        count = await self.store.fetchone(
-            "SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND (created_at > ? OR (created_at = ? AND rowid >= ?))",
-            (session_id, first["created_at"], first["created_at"], first["rowid"]),
-        )
-        return max(window, int(count["n"]))
+            waiting.append({"role": row["role"], "name": row["name"], "content": row["content"]})
+        return waiting[::-1]
 
     async def _maybe_compress(self, session_id: str, *, flush: bool = True, private: bool = False) -> None:
         """Hermes-style context compression: fold turns that fell out of the history
         window into a running summary injected into the system prompt. ``flush=False`` (an incognito chat) keeps
         no facts from the folded turns. ``private``: a chat without memory, so Claude Code's own account details stay
         out of the summary (#533). A failed or empty summary changes nothing: the turns stay unfolded, the next
-        turns still read them (``_history_limit``), and the next reply tries again (#576)."""
+        turns still read them (``_waiting_turns``), and the next reply tries again (#576)."""
         if session_id in self._compressing:  # one is waiting for the model already (#149): the next reply covers the rest
             return
         self._compressing.add(session_id)
