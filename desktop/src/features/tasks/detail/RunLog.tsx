@@ -24,7 +24,7 @@ import { ToolIcon } from '../tools'
 const EMBEDDED_LIMIT = 200
 
 type Entry =
-  | { kind: 'info' | 'thought' | 'final_answer' | 'error'; key: string; at: string; content: string }
+  | { kind: 'info' | 'thought' | 'final_answer' | 'error'; key: string; at: string; content: string; detail?: string }
   | { kind: 'tool'; key: string; at: string; name: string; args?: Record<string, unknown>; result?: unknown; hasResult: boolean; isError: boolean; resultAt?: string; problem?: string }
 
 function buildEntries(updates: ProgressUpdate[]): Entry[] {
@@ -50,7 +50,13 @@ function buildEntries(updates: ProgressUpdate[]): Entry[] {
         out.push({ kind: 'tool', key, at: u.timestamp, name: m.tool_name ?? 'tool', result: m.result, hasResult: true, isError: !!m.is_error })
       }
     } else {
-      out.push({ kind: m.type, key, at: u.timestamp, content: m.content ?? (typeof m.result === 'string' ? m.result : '') })
+      out.push({
+        kind: m.type,
+        key,
+        at: u.timestamp,
+        content: m.content ?? (typeof m.result === 'string' ? m.result : ''),
+        ...(typeof m.detail === 'string' && m.detail ? { detail: m.detail } : {}),
+      })
     }
   })
   return out
@@ -283,6 +289,29 @@ function LogEntry({ entry, last, live, tz, tried = false }: { entry: Entry; last
         <div className="flex min-w-0 flex-1 items-start gap-2">
           <span className="min-w-0 flex-1 text-sm text-danger">{entry.content}</span>
           {time}
+        </div>
+      </li>
+    )
+  }
+
+  if (entry.detail) {
+    return (
+      <li className="relative flex gap-2.5 pb-3">
+        {rail}
+        <Node tone={live ? 'info' : 'neutral'}>{live ? <Spinner size={11} /> : <IconInfoCircle size={13} />}</Node>
+        <div className="min-w-0 flex-1 pt-0.5">
+          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full min-w-0 items-start gap-2 text-left">
+            <span className={cn('min-w-0 flex-1 text-sm', live ? 'animate-pulse text-fg' : 'text-fg-muted')}>{entry.content}</span>
+            <IconChevronRight size={13} className={cn('mt-0.5 shrink-0 text-fg-faint transition-transform', open && 'rotate-90')} />
+            {time}
+          </button>
+          <AnimatePresence initial={false}>
+            {open && (
+              <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.15 }} className="overflow-hidden">
+                <pre className="selectable mt-2 whitespace-pre-wrap break-words rounded-lg border border-border bg-surface px-3 py-2 font-mono text-xs text-fg-subtle">{entry.detail}</pre>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </li>
     )

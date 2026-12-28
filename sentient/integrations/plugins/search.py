@@ -136,7 +136,8 @@ async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict
                 results = await searxng_search(cfg.searxng_url, query, n)
             else:
                 note = "No SearXNG URL is set; used DuckDuckGo instead."
-    except (httpx.HTTPError, IntegrationError, ValueError) as exc:  # ValueError: an answer that isn't JSON
+    except (httpx.HTTPError, IntegrationError, ValueError, AttributeError, TypeError, KeyError) as exc:
+        # the last four: an answer that isn't JSON, or not in the shape we expect
         note = _failure(provider, exc)
         if provider == "searxng":  # someone who runs their own search didn't agree to send it anywhere else
             raise IntegrationError(note) from None

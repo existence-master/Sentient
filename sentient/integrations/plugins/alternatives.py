@@ -182,7 +182,11 @@ class GoogleCSEPlugin(IntegrationPlugin):
         base_url = str(fields.get("base_url", "")).strip()
         if base_url and not base_url.lower().startswith(("http://", "https://")):
             raise IntegrationError("The API address has to start with http:// or https://.")
-        if base_url.lower().startswith("http://") and not local_host(urlsplit(base_url).hostname or ""):
+        try:
+            host = urlsplit(base_url).hostname or ""
+        except ValueError:  # http://[::1
+            raise IntegrationError("That doesn't look like a web address. Check it and try again.") from None
+        if base_url.lower().startswith("http://") and not local_host(host):
             raise IntegrationError("Use an https:// address: the key and your searches would travel unprotected. "
                                    "http:// is only for a service on your own network.")
         try:

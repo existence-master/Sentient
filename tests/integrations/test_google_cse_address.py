@@ -117,3 +117,10 @@ async def test_a_redirect_never_takes_the_key_along(app):
         with pytest.raises(httpx.HTTPStatusError):
             await google_cse_search("k", "c", "q", 1, "https://search.example.com/v1")
     assert first.call_count == 2 and not other.called
+
+
+@pytest.mark.parametrize("address", ["http://134744072/v1", "http://0x08080808/v1", "http://[::1"])
+async def test_an_address_that_only_looks_local_is_refused_before_the_key_is_sent(app, address):
+    with respx.mock() as router, pytest.raises(IntegrationError):
+        await app.integrations.connect("google_cse", {"api_key": "k", "cx": "c", "base_url": address})
+    assert not router.calls

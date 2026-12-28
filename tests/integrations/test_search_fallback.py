@@ -39,8 +39,9 @@ async def _connect(app, plugin, creds):
 
 @pytest.mark.parametrize("answer", [
     httpx.Response(403, json={"error": "gone"}), httpx.Response(200, text="<html>moved</html>"),
+    httpx.Response(200, json=[]), httpx.Response(200, json={"items": [1]}),
     httpx.ConnectError("no route"),
-], ids=["error status", "not json", "unreachable"])
+], ids=["error status", "not json", "a list", "odd items", "unreachable"])
 async def test_google_failing_uses_duckduckgo_and_never_shows_the_key(app, ctx, ddg, caplog, answer):
     app.config.integrations.search_provider = "google_cse"
     await _connect(app, "google_cse", {"api_key": KEY, "cx": "cx"})

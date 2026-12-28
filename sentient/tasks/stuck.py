@@ -41,14 +41,18 @@ def _minutes(seconds: float) -> str:
     return f"{text} minute" + ("" if text == "1" else "s")
 
 
+GENERIC_TOOL_LABEL = "A step"
+_TOOL_NAME = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+
+
 def tool_label(registry: Any, name: str) -> str:
-    """The app a tool belongs to, as the user knows it ("Browser"), else the tool's name."""
+    """The app a tool belongs to, as the user knows it ("Browser"), else a plain fallback without tool names."""
     tool = registry.get(name) if registry is not None else None
     if tool is not None:
         for plugin in registry.plugins():
             if plugin.id == tool.plugin and plugin.display_name:
                 return str(plugin.display_name)
-    return name
+    return GENERIC_TOOL_LABEL
 
 
 def error_text(result: Any, is_error: bool) -> str | None:
@@ -112,7 +116,12 @@ class Watch:
     def _errors_reason(self) -> str:
         assert self.last_error is not None
         name, error = self.last_error
-        return f"{tool_label(self.registry, name)} keeps failing with the same error: {error.rstrip('.')}"
+        label = tool_label(self.registry, name)
+        if error.lower().startswith("unknown tool "):
+            return f"{label} keeps failing: Sentient can't do that step yet"
+        if any(self.registry.get(word) is not None for word in _TOOL_NAME.findall(error)):
+            return f"{label} keeps failing in the same way"  # advice for the model ("use folder_search"); the log has it
+        return f"{label} keeps failing with the same error: {error.rstrip('.')}"
 
     def stalled(self) -> None:
         """No activity for ``stall_s``: name what it was waiting for."""
