@@ -597,6 +597,17 @@ class ChannelService(Service):
         said = str(getattr(exc, "description", "") or exc)  # Telegram's own words, without the error code
         return f"{ch.display_name} didn't take the message ({ch.redact(said)[:160] or type(exc).__name__})"
 
+    async def _remember_question(self, ch: Any, chat: dict, note: dict, ids: list) -> None:
+        """Which question these messages asked, so a reply to an old one never answers a newer one (#337)."""
+        payload = note.get("payload") or {}
+        if note.get("kind") != "task" or payload.get("event") != "question":
+            return
+        await self.store.add_question(
+            ch.id, chat["chat_id"], [str(i) for i in ids],
+            task_id=str(payload.get("task_id") or note.get("task_id") or ""), run_id=str(payload.get("run_id")),
+            request=request_stamp(payload),
+        )
+
     async def deliver_notification(self, note: dict) -> int:
         if self.is_approval(note) and getattr(self.app, "presence", None) is not None and self.app.presence.in_app():
             if note.get("id") and not (note.get("payload") or {}).get("status"):
@@ -642,6 +653,7 @@ class ChannelService(Service):
                     with contextlib.suppress(Exception):
                         await self.store.add_task_messages(
                             ch.id, chat["chat_id"], [str(i) for i in arrived], task_id=thread_task)
+                        await self._remember_question(ch, chat, note, arrived)
                 await self.record_delivery(ch, chat, md, what=what, reason=reason, ref=ref,
                                            error=self._delivery_error(ch, exc))
                 continue
@@ -649,11 +661,7 @@ class ChannelService(Service):
             ch.publish_message(chat["chat_id"], None, "out", md)
             if note.get("kind") == "task" and payload.get("event") == "question" and ids:
                 try:  # persisted, so a reply still answers the question after a restart
-                    await self.store.add_question(
-                        ch.id, chat["chat_id"], [str(i) for i in ids],
-                        task_id=str(payload.get("task_id") or note.get("task_id") or ""), run_id=str(payload.get("run_id")),
-                        request=request_stamp(payload),
-                    )
+                    await self._remember_question(ch, chat, note, ids)
                 except Exception:
                     log.exception("could not remember the delivered question")
             if thread_task and ids:

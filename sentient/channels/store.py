@@ -133,7 +133,12 @@ class ChannelStore:
             )
         # bounded: questions older than 90 days are no longer worth matching
         cutoff = (datetime.now(UTC) - timedelta(days=90)).isoformat()
-        await self.store.execute("DELETE FROM channel_questions WHERE created_at < ?", (cutoff,))
+        # ... but one that starts a task's thread stays with it, or a reply to it would answer a newer question
+        await self.store.execute(
+            "DELETE FROM channel_questions WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM channel_task_messages m"
+            " WHERE m.channel = channel_questions.channel AND m.chat_id = channel_questions.chat_id"
+            " AND m.message_id = channel_questions.message_id)", (cutoff,)
+        )
 
     async def question_for(self, channel: str, chat_id: str, message_id: str) -> dict | None:
         row = await self.store.fetchone(

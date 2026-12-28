@@ -178,3 +178,32 @@ async def test_a_long_lived_task_keeps_the_start_of_its_thread(tg):
     await store.add_task_messages("telegram", "42", ["3"], task_id="t-1")
     assert await store.task_thread("telegram", "42", "t-1") == "1"
     assert await store.task_for_message("telegram", "42", "2") is None  # the rest is still cleaned up
+
+
+async def test_a_question_that_starts_a_thread_stays_known_as_that_question(tg, monkeypatch):
+    store = tg.app.channels.store
+    await store.add_question("telegram", "42", ["1", "8"], task_id="t-1", run_id="r-1", request="q1")
+    await store.add_task_messages("telegram", "42", ["1"], task_id="t-1")
+    await store.store.execute("UPDATE channel_questions SET created_at = '2020-01-01T00:00:00+00:00'")
+    await store.add_question("telegram", "42", ["9"], task_id="t-1", run_id="r-1", request="q2")
+    assert (await store.question_for("telegram", "42", "1"))["request"] == "q1"
+    assert await store.question_for("telegram", "42", "8") is None  # not a thread's start: cleaned up as before
+
+    # a question cut off halfway is remembered as itself too
+    async def where(note):
+        return "default"
+
+    async def chunk(chat_id, text, buttons=None, reply_to=None):
+        if text == "two":
+            raise RuntimeError("the network went away")
+        return "7200"
+
+    await tg.pair(42)
+    monkeypatch.setattr(tg.ch, "render", lambda md: ["one", "two"])
+    monkeypatch.setattr(tg.ch, "send_chunk", chunk)
+    monkeypatch.setattr(tg.app.channels, "_task_delivery", where)
+    await tg.app.channels.deliver_notification({
+        "id": "n2", "kind": "task", "title": "T", "message": "Which?",
+        "payload": {"task_id": "t-2", "run_id": "r-2", "event": "question", "question": "Which?"},
+    })
+    assert (await store.question_for("telegram", "42", "7200"))["task_id"] == "t-2"
