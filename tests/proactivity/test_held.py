@@ -132,6 +132,24 @@ async def test_an_event_cancelled_today_interrupts_without_a_model(app, known):
     assert (await rows(app))[0]["reason"] == "It changes your plans for today"
 
 
+async def test_a_change_notice_lasts_as_long_as_its_event(app):
+    pro = app.proactivity
+    now, event = today_at(15)
+    day = {**EVENT, "id": "day", "summary": "Offsite", "start": now.date().isoformat(), "end": now.date().isoformat()}
+    for e in (event, day):
+        assert await pro._mark_seen("gcalendar", {**e, "status": "cancelled"})
+        assert await pro.process_event("gcalendar", "cancelled_event", {**e, "status": "cancelled"}, now=now)
+    assert '"Offsite" today was cancelled' in (await notes(app))[0]["message"]
+    assert await pro.expire_stale(now + timedelta(hours=1)) == 0  # the all-day one is not over at midnight
+    assert await pro.expire_stale(now + timedelta(hours=7)) == 1
+    # held by quiet hours until the event was over: there is nothing left to say
+    app.config.proactivity.quiet_hours = "00:00-23:59"
+    late = {**event, "id": "ev2", "summary": "Standup", "status": "cancelled"}
+    assert (await pro.process_event("gcalendar", "cancelled_event", late, now=now))["status"] == "deferred"
+    app.config.proactivity.quiet_hours = ""
+    assert await pro.flush_deferred(now + timedelta(hours=7)) == 0 and len(await notes(app)) == 2
+
+
 async def test_an_event_cancelled_another_day_takes_its_suggestions_along(app):
     pro, event = app.proactivity, {**EVENT, "start": at(48), "end": at(49)}
     await pro._mark_seen("gcalendar", event)

@@ -134,12 +134,12 @@ def _subject(item: dict) -> str:
 
 
 def topic(item: dict, kind: str) -> str | None:
-    """What stays the same when an item changes: the event, or a message's sender and subject. None without either, and
-    for a newsletter: its next issue is not a new version of the last one."""
+    """What stays the same when an item changes: the event, or an email's sender and subject. None for the rest: the
+    next issue of a newsletter, or the next call to a webhook, is not a new version of the last one."""
     if kind == "gcalendar":
         return str(item["id"]) if item.get("id") else None
     sender = str(item.get("sender_email") or item.get("from") or "").strip().lower()
-    return f"{sender}|{_subject(item)}" if _subject(item) and not reads_like_bulk(item) else None
+    return f"{sender}|{_subject(item)}" if kind == "gmail" and _subject(item) and not reads_like_bulk(item) else None
 
 
 def fingerprint(item: dict, kind: str) -> str:

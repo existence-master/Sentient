@@ -1040,12 +1040,13 @@ class ProactiveEngine(Service):
         if self._quiet(now):
             return 0
         rows = await self.app.store.fetchall(
-            "SELECT id, payload, threshold, created_at, delivered_at FROM proactive_suggestions WHERE status = 'deferred'"
+            "SELECT id, source, payload, threshold, created_at, delivered_at, due_at FROM proactive_suggestions WHERE status = 'deferred'"
             " ORDER BY created_at"
         )
         sent = 0
         for r in rows:
-            if (r["delivered_at"] or r["created_at"]) < _iso(now - timedelta(hours=24)):
+            over = r["source"] == "gcalendar" and r["due_at"] and r["due_at"] <= _iso(now)  # it started meanwhile
+            if over or (r["delivered_at"] or r["created_at"]) < _iso(now - timedelta(hours=24)):
                 await self.app.store.execute("UPDATE proactive_suggestions SET status = 'expired' WHERE id = ?", (r["id"],))
                 continue
             payload = json.loads(r["payload"])
@@ -1128,7 +1129,8 @@ class ProactiveEngine(Service):
         now = now or datetime.now(UTC)
         store = self.app.store
         rows = await store.fetchall(
-            "SELECT s.id, s.notification_id, s.source, s.status, s.created_at, s.delivered_at, seen.starts_at"
+            "SELECT s.id, s.notification_id, s.source, s.status, s.created_at, s.delivered_at,"
+            " COALESCE(s.due_at, seen.starts_at) AS starts_at"  # due_at: an all-day event counts until the day is over
             " FROM proactive_suggestions s"
             " LEFT JOIN proactive_seen seen ON seen.source = s.source AND seen.item_id = s.item_id"
             " WHERE s.status = 'pending' OR (s.status = 'held' AND s.brief_id IS NULL)"

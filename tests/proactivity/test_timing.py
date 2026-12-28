@@ -71,6 +71,7 @@ def test_topic_stays_when_the_words_change():
     assert timing.topic(mail, "gmail") != timing.topic({**mail, "sender_email": "jane@example.com"}, "gmail")
     assert timing.topic({**mail, "subject": ""}, "gmail") is None
     assert timing.topic({**mail, "body": "Ten reads. Unsubscribe"}, "gmail") is None  # the next issue is no new version
+    assert timing.topic({"id": "h1", "name": "Deploy alerts"}, "webhook") is None
     assert timing.topic({"id": "ev"}, "gcalendar") == "ev"
     event = {"id": "ev", "summary": "Review", "start": "2026-10-13T15:00:00+00:00", "status": "confirmed"}
     assert timing.fingerprint(event, "gcalendar") != timing.fingerprint({**event, "status": "cancelled"}, "gcalendar")
