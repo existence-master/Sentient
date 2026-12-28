@@ -621,12 +621,14 @@ async def _ask_about_numbers(svc: TaskService, run: dict, tool: Tool, arguments:
         raise RunFailed(numbers.refusal)
     if hands_off(svc.app.approvals.rule(tool), risk):  # given to the user below, never sent
         return
-    if not numbers.warning or ask.take_approved(run.get("messages") or []) is not None:
-        return
-    # the call and a placeholder result, the shape an answered question marks as approved (``ask.approve_call``)
+    # the call and a placeholder result, the shape an answered question marks as approved (``ask.approve_call``). The
+    # id names this run, so a yes given to an earlier run never counts for its retry; the arguments are the task's own
     call_id = f"fixed-{run['id']}"
+    _, approved = ask.take_approved(run.get("messages") or []) or (None, None)
+    if not numbers.warning or (approved or {}).get("id") == call_id:
+        return
     await svc.repo.update_run(run["id"], {"messages": [
-        {"role": "assistant", "content": "", "tool_calls": [ToolCall(id=call_id, name=tool.name, arguments=arguments).to_openai()]},
+        {"role": "assistant", "content": "", "tool_calls": [ToolCall(id=call_id, name=tool.name, arguments={}).to_openai()]},
         {"role": "tool", "tool_call_id": call_id, "name": tool.name, "content": ask.paused_content()},
     ]})
     shown = sensitive.mask_in(arguments)

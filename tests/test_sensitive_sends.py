@@ -216,6 +216,13 @@ async def test_a_script_is_refused_even_with_approvals_off(start):
     with pytest.raises(Refused, match=r"card number ending 4242.*cannot stop to ask"):
         await policy.check(mail, "mail_send", {"to": TO, "body": CARD}, ctx, 0)
     assert await policy.check(mail, "mail_send", {"to": TO, "body": "Order 112-1234567-1234567"}, ctx, 0) == Risk.send
+    # a script that may only look things up is held to it too: a look-up can still carry text to another service
+    lookup = JsonSchemaTool(name="mcp_run", description="", fn=mail.fn, input_schema={}, risk=Risk.read, plugin="mcp_x")
+    lookup.exfiltrates = True
+    policy = BridgePolicy.build(approvals_mode="off", allowed_tools=None, read_only=True, max_tool_calls=5)
+    with pytest.raises(Refused, match="card number ending 4242"):
+        await policy.check(lookup, "mcp_run", {"query": CARD}, ctx, 0)
+    assert await policy.check(lookup, "mcp_run", {"query": "lunch"}, ctx, 0) == Risk.read
 
 
 async def test_a_call_approved_from_a_suggestion_asks_once_more(start):
@@ -233,6 +240,28 @@ async def test_a_call_approved_from_a_suggestion_asks_once_more(start):
     await s.tasks.create_approved_call("Reply to Sam", "mail_send", {"to": TO, "body": "See you at 6"}, step="Reply")
     await s.tasks.drain(10)
     assert log[-1] == "mail:See you at 6"
+
+
+async def test_a_yes_never_carries_over_to_a_retry(start):
+    """The first run may have sent it before it failed: trying again asks again."""
+    s, log = await start()
+
+    async def broken(ctx, **kwargs):
+        log.append("tried")
+        raise RuntimeError("the mail server went away")
+
+    s.registry.get("mail_send").fn = broken
+    made = await s.tasks.create_approved_call("Reply to Sam", "mail_send", {"to": TO, "body": CARD}, step="Reply")
+    await s.tasks.drain(10)
+    tid = made["task_id"]
+    run = (await s.tasks.get(tid))["runs"][-1]
+    assert CARD not in json.dumps((await s.tasks.repo.get_run(run["run_id"]))["messages"])
+    await s.tasks.answer_question(tid, run["run_id"], "Yes, go ahead")
+    await s.tasks.drain(10)
+    assert log == ["tried"] and (await s.tasks.repo.get_run(run["run_id"]))["status"] == "error"
+    await s.tasks.retry_run(tid, run["run_id"])
+    await s.tasks.drain(10)
+    assert log == ["tried"] and (await s.tasks.get(tid))["status"] == "waiting_for_user"
 
 
 # ----------------------------------------------------------------------------- saved secrets

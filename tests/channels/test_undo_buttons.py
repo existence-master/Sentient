@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from sentient.llm.events import ApprovalRequest, UndoWindow
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from tests.channels.conftest import callback, until, update
@@ -122,6 +124,10 @@ async def test_the_phone_names_a_card_number_and_never_carries_it(tg, llm):
     await tg.ch.send_undo("42", UndoWindow(undo_id="u1", call_id="c1", name="mail_send", seconds=5, until="", preview=shown))
     await tg.app.channels.deliver_notification({
         "id": "n1", "kind": "approval", "title": "Pay", "message": f"Use {number}", "payload": {"approval_id": "a2"}})
-    texts = [p["text"] for p in tg.api.sent("sendMessage")][-4:]
+    question = {"run_id": "r1", "event": "question", "question": "Which card?", "options": [number, "None"]}
+    await tg.app.channels.deliver_notification({"id": "n2", "kind": "task", "title": "Pay", "message": "", "payload": question})
+    buttons = json.dumps(tg.api.button_messages()[-1]["reply_markup"])
+    assert "card number ending 4242" in buttons and number not in buttons
+    texts = [p["text"] for p in tg.api.sent("sendMessage")][-5:-1]
     assert all("card number ending 4242" in t and number not in t for t in texts), texts
     assert "This includes a card number" in texts[0] and "This includes a card number" in texts[1]

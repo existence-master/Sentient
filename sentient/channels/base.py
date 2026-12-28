@@ -962,7 +962,7 @@ class Channel:
             return None
 
     async def send_approval(self, chat_id: str, event: ApprovalRequest) -> str | None:
-        shown = previews.as_text(event.preview)
+        shown = previews.as_text(previews.for_phone(event.name, event.arguments, event.preview))
         if shown:  # what will be sent, the way a person reads it (#142)
             what = f"\n```\n{shown[:1500]}\n```"
         else:

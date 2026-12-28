@@ -8,6 +8,7 @@ import uuid
 
 import pytest
 
+from sentient.agent import preview
 from sentient.browser import safety
 from sentient.tools import sensitive as s
 
@@ -50,6 +51,8 @@ def _kinds(text: str) -> list[str]:
     ('{"ssn": "123 45 6789"}', s.SSN, "6789"),
     ("ABCPE1234F", s.PAN, "234F"),
     ("PAN: AAACB1234C", s.PAN, "234C"),
+    ("Pan number: AAACB1234C", s.PAN, "234C"),
+    ("Permanent Account Number AAACB1234C", s.PAN, "234C"),
     ("passport number A1234567", s.PASSPORT, "4567"),
     ("Passport No. 123456789", s.PASSPORT, "6789"),
     ("my passport is Z 1234567", s.PASSPORT, "4567"),
@@ -135,6 +138,21 @@ def test_nothing_made_from_a_finding_holds_the_number():
     assert "and 2 more" in s.warning(found) and s.warning([]) == ""
     assert s.mask_in({"body": f"use {CARD}", "ssn": "123456789", "n": 3}) == {
         "body": "use [card number ending 4242]", "ssn": "[US Social Security number ending 6789]", "n": 3}
+
+
+def test_a_cut_never_goes_through_a_number():
+    """Half a number isn't recognised any more, so it must not be left at the end of a shortened text."""
+    shown = preview.build("mail_send", {"to": "a@b.co", "subject": "x" * 281 + " 4242424242424242 trailing text"})
+    assert "424" not in preview.as_text(shown)
+    assert s.shorten(f"{'x' * 281} 4242&#8203;424242424242 trailing text", 300).endswith("...")
+    assert "4242424" not in s.shorten("x" * 281 + " 4242\u200b424242424242 trailing text", 300)
+    assert s.shorten("a" * 20, 10) == "aaaaaaa..." and s.shorten("short", 10) == "short"
+
+
+def test_a_number_only_its_argument_names_is_masked_for_a_phone():
+    args = {"passport_number": "A1234567", "body": "hi", "recipient_ssn": "123456789"}
+    text = preview.as_text(preview.for_phone("mail_send", args, preview.build("mail_send", args)))
+    assert "A1234567" not in text and "123456789" not in text
 
 
 def test_the_browser_keeps_its_own_wider_card_test():

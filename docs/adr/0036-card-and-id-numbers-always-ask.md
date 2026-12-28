@@ -1,4 +1,4 @@
-# 0036. Always ask before a card, bank or ID number leaves, and never send a saved secret
+# 0036. Always ask before a card, bank or ID number leaves
 
 - **Status:** Accepted
 - **Date:** 2026-12-27
@@ -27,10 +27,11 @@ time: a question about every order number would teach people to press Allow.
 - **It asks even when the user typed the number**, once per message. A yes sends the text unchanged.
 - **The user's own paired chat counts as sending.** What nobody can be asked about (an approval message, an undo
   message, a delivered notification) shows the number masked there; the app has the full text.
-- **The number is never written down anew.** A finding holds the last four characters only; the question, the kept
-  answer, logs and notifications are built from that.
-- **Values in Sentient's keychain are refused**, with no way to allow it. `sensitive.holds_saved_secret` is the one
-  place that decides this. It says no until the register of known secrets exists (#178).
+- **Asking writes no new copy.** A finding holds the last four characters only; the question, the kept answer, logs
+  and notifications are built from that. The chat or task itself keeps the call's text, as it always has.
+- **Planned, not active yet: values in Sentient's keychain are refused**, with no way to allow it. Every path already
+  refuses when `sensitive.holds_saved_secret` says so, but it always says no until the register of known secrets
+  exists (#178, PR #561).
 
 ## Consequences
 

@@ -148,6 +148,13 @@ class BridgePolicy:
             )
         if read_only_blocks(self.read_only_apps(), tool, risk):
             raise Refused(read_only_message(tool, (getattr(ctx, "extra", None) or {}).get("registry")))
+        numbers = sensitive.check(tool, risk, arguments, ctx)  # a card, bank or ID number, or a saved secret (#575)
+        if numbers.refusal:
+            raise Refused(numbers.refusal)
+        if numbers.warning:
+            raise Refused(
+                f"{numbers.warning} A script cannot stop to ask. Call '{name}' directly as a normal tool call instead."
+            )
         if self.read_only:
             if risk > Risk.read:
                 raise Refused(
@@ -163,13 +170,6 @@ class BridgePolicy:
             raise Refused(
                 f"'{name}' would open the user's home (unlock a door, turn off the alarm or open a garage door), which "
                 f"always needs the user's yes. Call '{name}' directly as a normal tool call instead."
-            )
-        numbers = sensitive.check(tool, risk, arguments, ctx)  # a card, bank or ID number, or a saved secret (#575)
-        if numbers.refusal:
-            raise Refused(numbers.refusal)
-        if numbers.warning:
-            raise Refused(
-                f"{numbers.warning} A script cannot stop to ask. Call '{name}' directly as a normal tool call instead."
             )
         if self.approvals_mode == "off":
             return risk

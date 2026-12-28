@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sentient.tools.sensitive import mask
+from sentient.tools.sensitive import mask, mask_in, shorten
 
 MAX_BODY = 4000
 MAX_VALUE = 300
@@ -115,10 +115,6 @@ def _text(value: Any) -> str:
     return ""
 
 
-def _short(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
-
-
 def build(
     name: str, arguments: dict | None, *, purchase: bool = False, app: str | None = None, to: list[str] | None = None,
 ) -> dict | None:
@@ -145,20 +141,29 @@ def build(
             label = "Item"
         if label is None:
             continue
-        fields.setdefault(label, []).append(_short(text, MAX_VALUE))
+        fields.setdefault(label, []).append(shorten(text, MAX_VALUE))
     if to and "To" not in fields:
-        fields = {"To": [_short(", ".join(to), MAX_VALUE)], **fields}
+        fields = {"To": [shorten(", ".join(to), MAX_VALUE)], **fields}
     if not fields and not body and kind == "action":
         return None
     out: dict[str, Any] = {
         "kind": kind,
         "title": TITLES.get(kind, "Action"),
         "fields": [{"label": label, "value": ", ".join(values)} for label, values in fields.items()],
-        "body": _short(body, MAX_BODY) if body else None,
+        "body": shorten(body, MAX_BODY) if body else None,
     }
     if app:
         out["app"] = app
     return out
+
+
+def for_phone(name: str, arguments: dict | None, shown: dict | None) -> dict | None:
+    """``shown`` (this call's preview) as it may leave this computer before the user answered: built again from the
+    masked arguments (#575). Masking the finished preview would miss a number only its argument's name gives away."""
+    if not shown:
+        return None
+    to = [f["value"] for f in shown.get("fields") or [] if f.get("label") == "To"]
+    return build(name, mask_in(arguments or {}), purchase=shown.get("kind") == "purchase", app=shown.get("app"), to=to)
 
 
 def as_text(preview: dict | None) -> str:
@@ -169,5 +174,5 @@ def as_text(preview: dict | None) -> str:
     lines = [mask(f"{f['label']}: {f['value']}") for f in preview.get("fields") or []]
     body = mask(str(preview.get("body") or "").strip())
     if body:
-        lines += ["", _short(body, 1200)]
+        lines += ["", shorten(body, 1200)]
     return "\n".join(lines)

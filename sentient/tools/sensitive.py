@@ -164,7 +164,8 @@ _BEFORE = 40
 _CARD_NAMED = re.compile(r"\b(?:cards?|visa|mastercard|amex|rupay|credit|debit|cc)\b[^\n]*$", re.IGNORECASE)
 _SSN_NAMED = re.compile(rf"\b(?:{SSN_WORDS})\b[^\d\n]*$", re.IGNORECASE)
 _AADHAAR_NAMED = re.compile(rf"\b(?:{AADHAAR_WORDS}|uidai)\b[^\d\n]*$", re.IGNORECASE)
-_PAN_NAMED = re.compile(r"(?:\bPAN\b|\bpan (?:card|number|no)\b|^pan:|\bpermanent account number\b)[^\d\n]*$")
+# a bare "pan" is a kitchen word, so on its own only "PAN" or an argument called pan counts
+_PAN_NAMED = re.compile(r"(?:\bPAN\b|^pan:|(?i:\bpan (?:card|number|no)\b|\bpermanent account number\b))[^\d\n]*$")
 # "order number 4242...", "invoice #...", "tracking: ...": the text says it is another kind of number
 _REFERENCE = re.compile(
     r"(?:\b(?:order|invoice|booking|reservation|transaction|payment|receipt|ticket|case|customer|item|part|serial|product|model|"
@@ -288,6 +289,21 @@ def mask(text: str) -> str:
     return "".join(out) + plain[at:]
 
 
+def shorten(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters, never through the middle of a number: a cut one isn't recognised any
+    more, so its first digits would get past ``mask``."""
+    if len(text) <= limit:
+        return text
+    cut = limit - 3
+    if len(_plain(text)) == len(text):
+        cut = min([a for a, b, _ in _spans(_plain(text)) if a < cut < b], default=cut)
+    else:  # hidden characters or HTML entities moved the positions: cut the masked text instead
+        text = mask(text)
+        if len(text) <= limit:
+            return text
+    return text[:cut].rstrip() + "..."
+
+
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _ID_KEYS = frozenset({"id", "ids", "ts", "uuid"})
 _PERSON_WORDS = frozenset({
@@ -299,10 +315,15 @@ def _key_words(key: Any) -> str:
     return re.sub(r"[_\-\s]+", " ", _CAMEL.sub(" ", str(key))).strip()
 
 
+def _is_app_id(key: str, text: str) -> bool:
+    """An app's own id (``chat_id``, ``message_id``: one unbroken value), which would ask on every message to a chat."""
+    words = key.lower().split()
+    return bool(words) and words[-1] in _ID_KEYS and not _PERSON_WORDS & set(words) and re.fullmatch(r"[\w-]*", text) is not None
+
+
 def _texts(value: Any, key: str = "") -> Iterator[str]:
     """Every text and whole number in a call's arguments, however nested, after the name of its argument, so
-    ``{"passport_number": "..."}`` reads "passport number: ...". An app's own id (``chat_id``, ``message_id``: one
-    unbroken value) is left out: the same chat's id would ask on every message."""
+    ``{"passport_number": "..."}`` reads "passport number: ...". An app's own ids are left out."""
     if isinstance(value, dict):
         for k, v in value.items():
             yield from _texts(v, _key_words(k))
@@ -310,10 +331,9 @@ def _texts(value: Any, key: str = "") -> Iterator[str]:
         for v in value:
             yield from _texts(v, key)
     elif isinstance(value, str | int) and not isinstance(value, bool):
-        text, words = str(value), key.lower().split()
-        if words and words[-1] in _ID_KEYS and not _PERSON_WORDS & set(words) and re.fullmatch(r"[\w-]*", text):
-            return
-        yield f"{key}: {text}" if key else text
+        text = str(value)
+        if not _is_app_id(key, text):
+            yield f"{key}: {text}" if key else text
 
 
 def find_in(arguments: Any) -> list[Finding]:
@@ -327,7 +347,7 @@ def mask_in(value: Any, key: str = "") -> Any:
         return {k: mask_in(v, _key_words(k)) for k, v in value.items()}
     if isinstance(value, list | tuple):
         return [mask_in(v, key) for v in value]
-    if isinstance(value, str | int) and not isinstance(value, bool):
+    if isinstance(value, str | int) and not isinstance(value, bool) and not _is_app_id(key, str(value)):
         lead = f"{key}: " if key else ""
         masked = mask(f"{lead}{value}")
         return masked[len(lead):] if masked != f"{lead}{value}" else value
