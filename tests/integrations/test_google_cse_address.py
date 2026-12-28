@@ -105,3 +105,15 @@ async def test_a_plain_http_address_on_the_internet_is_refused_before_the_key_is
     with respx.mock() as router, pytest.raises(IntegrationError, match="https://"):
         await app.integrations.connect("google_cse", {"api_key": "k", "cx": "c", "base_url": "http://search.example.com/v1"})
     assert not router.calls
+
+
+async def test_a_redirect_never_takes_the_key_along(app):
+    with respx.mock(assert_all_called=False) as router:
+        first = router.get(url__startswith="https://search.example.com/").mock(
+            return_value=httpx.Response(302, headers={"Location": "http://elsewhere.example.com/?key=k"}))
+        other = router.get(url__startswith="http://elsewhere.example.com/")
+        with pytest.raises(IntegrationError, match="another address"):
+            await app.integrations.connect("google_cse", {"api_key": "k", "cx": "c", "base_url": "https://search.example.com/v1"})
+        with pytest.raises(httpx.HTTPStatusError):
+            await google_cse_search("k", "c", "q", 1, "https://search.example.com/v1")
+    assert first.call_count == 2 and not other.called

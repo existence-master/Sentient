@@ -48,7 +48,9 @@ async def brave_search(key: str, query: str, n: int) -> list[dict]:
 
 async def google_cse_search(key: str, cx: str, query: str, n: int, base_url: str = "") -> list[dict]:
     async with http_client() as http:
-        r = await http.get(google_cse_url(base_url, {"key": key, "cx": cx, "q": query, "num": min(n, 10)}))
+        # never followed: a redirect would take the key along, maybe to an address without https
+        r = await http.get(google_cse_url(base_url, {"key": key, "cx": cx, "q": query, "num": min(n, 10)}),
+                           follow_redirects=False)
     r.raise_for_status()
     rows = r.json().get("items") or []
     return [{"title": x.get("title"), "url": x.get("link"), "snippet": x.get("snippet")} for x in rows]

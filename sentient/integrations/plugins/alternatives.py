@@ -154,11 +154,14 @@ class GoogleCSEPlugin(IntegrationPlugin):
                                    "http:// is only for a service on your own network.")
         try:
             async with http_client() as http:
-                r = await http.get(google_cse_url(base_url, {"key": key, "cx": cx, "q": "test", "num": 1}))
+                r = await http.get(google_cse_url(base_url, {"key": key, "cx": cx, "q": "test", "num": 1}),
+                                   follow_redirects=False)
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             if not base_url:
                 raise
             raise IntegrationError("Couldn't reach the API address. Check it and try again.") from exc
+        if r.is_redirect:  # the key would travel to wherever it points
+            raise IntegrationError("The API address sends requests on to another address. Enter that one instead.")
         if r.status_code == 400:
             raise IntegrationError("Google didn't accept the search engine ID. Check the 'cx' value.")
         _rejected(r, "Google Custom Search")
