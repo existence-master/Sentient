@@ -98,13 +98,17 @@ _HAND_OFF_LEVEL = re.compile(r"\b(just|only) (draft|prepare|write|fill|set)\b")
 _ONE_OFF = re.compile(r"\b(this time|just this once|for now|in (part|step) [a-z0-9]{1,3})\b")
 # how to answer from now on ("always reply in Hindi", "call me Mia"): never a tool rule, but the summary of a long chat
 # keeps it (#576), together with the words that take one back ("you can stop replying in Hindi")
+_START = r"(?:^|[,;:]\s*|\b(?:please|you|u|must|should|to|and|but|so|then)\s+)"
 _LASTING = re.compile(
-    r"(^|[,;:]\s*|\b(please|you|u|must|should|to|and|but|so)\s+)always\b"
-    r"|\b(from now on|from here on|going forward|every time|each time|in (every|each|all) (your )?(reply|replies|"
-    r"answers?|messages?|responses?)|(rest of|throughout) (this|the|our) (chat|conversation)|no longer|any ?more|"
-    r"go back to|stop [a-z]+ing|call me|you can (stop|now)|remember to)\b"
-    r"|\b(reply|answer|respond|speak|talk)( back)?( to me)?( only)? in (?!the\b|an?\b|this\b|that\b|my\b|your\b)[a-z]+"
+    _START + r"(?:always|remember to|call me|stop [a-z]+ing|no longer)\b"
+    r"|\b(?:from now on|from here on|going forward|(?:every|each) time (?:you|i ask)|in (?:every|each|all) (?:your )?"
+    r"(?:reply|replies|answers?|messages?|responses?)|(?:rest of|throughout) (?:this|the|our) (?:chat|conversation)|"
+    r"go back to|you can (?:stop|now))\b"
+    r"|\b(?:reply|answer|respond|speak|talk)(?: back)?(?: to me)?(?: only)? in "
+    r"(?!the\b|an?\b|this\b|that\b|my\b|your\b)[a-z]+"
 )
+# "I don't have a car": a fact about the user, for the model's part, not something they ask for
+_FACT = re.compile(r"\b(?:i|we|they) (?:don't|dont|do not) (?:have|think|remember|see|understand|get|believe|mean|own)\b")
 _SENTENCE = re.compile(r"(?<=[.!?;\n])\s+")
 _WORD = re.compile(r"[a-z0-9]+")
 _STOP = frozenset({
@@ -176,7 +180,8 @@ def standing_instructions(text: str) -> list[str]:
     own = re.sub(r"```.*?(```|\Z)", "\n", text or "", flags=re.DOTALL)
     hints = (_NEGATION, _ASK_FIRST, _IF_ASKED_HINT, _HAND_OFF_HINT, _LASTING)
     lines = [line for line in own.splitlines() if not line.lstrip().startswith(">")]
-    return [sentence for line in lines for sentence in _standing_sentences(line, hints)]
+    found = [sentence for line in lines for sentence in _standing_sentences(line, hints)]
+    return [f for f in found if any(h.search(_FACT.sub(" ", _plain(f))) for h in hints)]
 
 
 def _standing_sentences(text: str, hints: tuple[re.Pattern[str], ...]) -> list[str]:

@@ -162,6 +162,7 @@ def test_old_summaries_and_forged_headings():
 @pytest.mark.parametrize("text", [
     "Always reply in Hindi.", "Please always use metric units.", "From now on, keep it to two lines.",
     "Can you reply in French?", "Call me Mia.", "You can stop replying in Hindi.", "Never mention Arjun.",
+    "Every time you send a list, number it.", "I don't have a car, so never suggest driving.", "I don't want long answers.",
 ])
 def test_lasting_instructions_are_found(text):
     assert standing_instructions(text) == [text]
@@ -169,6 +170,7 @@ def test_lasting_instructions_are_found(text):
 
 @pytest.mark.parametrize("text", [
     "What's the weather like?", "My train is always late.", "Don't cc her this time.", "Answer in the thread.",
+    "She no longer works there.", "He'll call me later.", "I don't have a car.", "Every time it rains, the bus is late.",
     "```\nnever do this\n```",
 ])
 def test_ordinary_messages_are_not(text):
