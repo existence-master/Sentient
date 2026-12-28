@@ -98,7 +98,8 @@ def test_the_spec_builds_that_program_without_sentient_in_it():
 
 
 def test_script_entry_runs_a_run_folder_like_python_does(tmp_path):
-    folder = _run_folder(tmp_path, "import __main__, sys\nprint('\u20b9', __name__, sys.argv)\nexit(3)\n")
+    folder = _run_folder(tmp_path, "import __main__, sys\nx: int = 1\nassert __annotations__ == {'x': int}\n"
+                                   "print('\u20b9', __name__, sys.argv)\nexit(3)\n")
     out = _start([str(folder / runtime.RUNNER_FILE)], folder, SENTIENT_SANDBOX="1")
     assert out.returncode == 3, out.stderr
     assert out.stdout.strip() == f"\u20b9 __main__ ['{runtime.SCRIPT_FILE}']"

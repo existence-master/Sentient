@@ -85,7 +85,7 @@ def main() -> None:
     if getattr(sys, "frozen", False):
         sys.meta_path.insert(0, OnlyStandardLibrary(sys._MEIPASS))  # type: ignore[attr-defined]
     with open(path, encoding="utf-8") as fh:
-        code = compile(fh.read(), path, "exec")
+        code = compile(fh.read(), path, "exec", dont_inherit=True)  # not this file's __future__ import
     # like `python <path>`: the runner is __main__ and argv[0]
     module = types.ModuleType("__main__")
     module.__file__ = path

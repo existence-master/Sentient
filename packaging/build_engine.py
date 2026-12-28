@@ -78,8 +78,9 @@ def newest_source_mtime() -> float:
 
 
 def is_fresh() -> bool:
-    exe = STAGE / EXE_NAME
-    return exe.exists() and exe.stat().st_mtime >= newest_source_mtime()
+    newest = newest_source_mtime()
+    programs = [STAGE / EXE_NAME, STAGE / SCRIPT_NAME]
+    return all(p.exists() and p.stat().st_mtime >= newest for p in programs)
 
 
 def freeze(clean: bool) -> None:
@@ -116,7 +117,7 @@ def _call(port: int, token: str, method: str, path: str, body: dict | None = Non
 
 def _expect_script(what: str, res: dict) -> None:
     value = res.get("result") or {}
-    good = (res.get("ok") and value.get("tool") and value.get("text") == "\u20b9 \u092e\u091f\u0915\u093e"
+    good = (res.get("ok") and res.get("backend") == "process" and value.get("tool") and value.get("text") == "\u20b9 \u092e\u091f\u0915\u093e"
             and value.get("mean") == 2 and value.get("zone") == "Asia/Kolkata" and not value.get("reachable")
             and "\u20b9 printed" in res.get("stdout", "") and res.get("tool_calls") == 1)
     if not good:
@@ -127,9 +128,12 @@ def _expect_script(what: str, res: dict) -> None:
 def _script_check(port: int, token: str) -> None:
     """Scripts need Python, which an installed app doesn't have: v3.0.0-beta.1 shipped with every script, watch task
     and check script broken (#602). Run one the way `execute_code` does and one the way a watch task does."""
-    # the check task below must not reach a model that happens to run on this computer
+    # Not in Docker, which GitHub's Linux machines have: it would run its own Python and prove nothing. And the check
+    # task below must not reach a model that happens to run on this computer.
     closed = {"api_base": "http://127.0.0.1:9"}
-    _call(port, token, "PATCH", "/api/config", {"models": {"providers": {"ollama": closed, "ollama_chat": closed}}})
+    _call(port, token, "PATCH", "/api/config", {
+        "sandbox": {"backend": "process"}, "models": {"providers": {"ollama": closed, "ollama_chat": closed}},
+    })
     _expect_script("a script with a tool call", _call(port, token, "POST", "/api/sandbox/run", {"code": SCRIPT_CHECK}))
     failing = _call(port, token, "POST", "/api/sandbox/run", {"code": "x = 1\nraise ValueError('on purpose')"})
     if failing.get("ok") or "on line 2" not in str(failing.get("error")):
@@ -241,10 +245,14 @@ def verify() -> None:
 
 
 def stage() -> None:
-    if STAGE.exists():
-        shutil.rmtree(STAGE)
-    STAGE.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(BUNDLE, STAGE)
+    # copied next to it, then renamed, so an interrupted copy is never taken for a finished engine
+    copy = STAGE.with_name(STAGE.name + ".new")
+    for old in (copy, STAGE):
+        if old.exists():
+            shutil.rmtree(old)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(BUNDLE, copy)
+    copy.rename(STAGE)
     log(f"staged -> {STAGE} ({dir_size(STAGE) / 1e6:.0f} MB)")
 
 
