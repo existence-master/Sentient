@@ -111,6 +111,12 @@ def masked_note(note: dict) -> dict:
     return out
 
 
+def shown_answer(question: dict, answer: str) -> str:
+    """An answer as its chat shows it: masked together with the question, which may be what names the number (#575)."""
+    said = {"question": question.get("question"), "options": question.get("options"), "answer": str(answer or "")}
+    return summary_text(mask_in(said)["answer"], 80)
+
+
 def request_tag(stamp: str) -> str:
     """A short tag of ``request_stamp`` for button data (Telegram allows 64 bytes; ``ta:4:<run id>:<tag>`` is 46)."""
     return hashlib.sha1(stamp.encode("utf-8")).hexdigest()[:8] if stamp else ""
@@ -701,7 +707,7 @@ class ChannelService(Service):
         label = STATUS_LABELS[status]
         payload = note.get("payload") or {}
         if note.get("kind") == "task" and payload.get("event") == "question":
-            answer = summary_text(mask(str(payload.get("answer") or "")), 80)
+            answer = shown_answer(payload, payload.get("answer") or "")
             label = f"Answered: {answer}" if status == "answered" and answer else label
         elif note.get("kind") == "task" and str(payload.get("event") or "").startswith("away_"):
             pass  # the label as it is
@@ -888,7 +894,7 @@ class ChannelService(Service):
             text = str(exc) or "That didn't work."
             await ch.settle_buttons(chat_id, message_id, text[:120])
             return text[:190]
-        outcome = f"Answered: {summary_text(mask(answer), 80)}"
+        outcome = f"Answered: {shown_answer(found, answer)}"
         await ch.settle_buttons(chat_id, message_id, outcome)
         return outcome
 

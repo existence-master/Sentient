@@ -149,6 +149,8 @@ def test_all_text_arguments_are_read_whatever_they_are_called():
     assert s.find_in({"national_id": AADHAAR, "chat_id": CARD}) == [s.Finding(s.AADHAAR, "2346"), s.Finding(s.CARD, "4242")]
     assert [f.kind for f in s.find_in({"social_security_id": "123-45-6789", "bank_account_id": IBAN.replace(" ", ""),
                                        "record_id": "987-65-4321"})] == [s.SSN, s.IBAN]
+    assert s.find_in({"card_number": 4242424242424242.0}) == [s.Finding(s.CARD, "4242")]
+    assert s.mask_in({"n": 4242424242424242.0, "x": 1.5, "y": 2.0}) == {"n": "[card number ending 4242]", "x": 1.5, "y": 2.0}
     for value in (True, None, 1.5, {}, [], {"a": 1}):  # a name is sent too, whatever its value is
         assert s.find_in({"fields": {"4242424242424242": value}}) == [s.Finding(s.CARD, "4242")], value
     assert s.find_in({"ok": True, "n": 4242.4242, "none": None}) == []
@@ -227,6 +229,24 @@ def test_many_postal_and_card_numbers_are_read_quickly():
     text = f"9400 1000 0000 0000 0000 00 {CARD} " * 20000
     started = time.monotonic()
     assert s.find(text) == [s.Finding(s.CARD, "4242")] and time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize("text", [
+    "passport" + " " * 20000 + "!", "passport number is " * 5000, "4242 " * 20000, "4242-" * 20000, "1" * 100000,
+    "DE89 " * 20000, "ssn " * 20000, "&" * 50000, "123-45-" * 15000, "ABCPE1234" * 10000,
+], ids=lambda text: text[:8].strip())
+def test_no_text_can_make_the_check_slow(text):
+    """An email from anyone reaches this, and it runs before the question."""
+    started = time.monotonic()
+    s.find(text)
+    assert time.monotonic() - started < 5
+
+
+def test_many_numbers_in_one_call_are_masked_quickly():
+    records = [{"passport_number": f"A{i:07d}"} for i in range(1000)]
+    started = time.monotonic()
+    assert s.mask_in(records)[7] == {"passport_number": "[passport number ending 0007]"}
+    assert time.monotonic() - started < 5
 
 
 def test_the_browser_keeps_its_own_wider_card_test():

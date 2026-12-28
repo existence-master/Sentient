@@ -2070,7 +2070,8 @@ class TaskService(Service):
             context=detached("task"),
         )
         self._runs[run_id] = t
-        t.add_done_callback(lambda _t, rid=run_id: self._runs.pop(rid, None))
+        # only its own entry: a run answered while this worker was still finishing already has the next one here
+        t.add_done_callback(lambda done, rid=run_id: self._runs.pop(rid) if self._runs.get(rid) is done else None)
 
     async def _execute(self, task_id: str, run_id: str, *, resume: bool = False, answered: bool = False) -> None:
         if self._sem is None:

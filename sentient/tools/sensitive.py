@@ -23,7 +23,7 @@ from __future__ import annotations
 import bisect
 import html
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -160,7 +160,8 @@ _SSN_SHAPE = re.compile(r"(?<![\w])(?<!\w[.,-])(?P<a>\d{3})(?P<s>[ .-]?)(?P<g>\d
 _PAN = re.compile(r"(?<![\w])(?<!\w-)[A-Za-z]{3}[ABCFGHLJPTabcfghljpt][A-Za-z]\d{4}[A-Za-z](?![\w])(?!-\w)")
 _IBAN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}(?=[ -]?[A-Za-z0-9]{4})")
 _PASSPORT = re.compile(
-    r"\bpassport[\"']?\s*(?:number|num|no\b\.?|id|#)?[\"']?\s*(?:is\b|[:=#-])?\s*[\"']?"
+    # the gaps are bounded: open ones would share a long run of spaces between them in every possible way
+    r"\bpassport[\"']?\s{0,8}(?:number|num|no\b\.?|id|#)?[\"']?\s{0,8}(?:is\b|[:=#-])?\s{0,8}[\"']?"
     r"(?P<n>[A-Za-z]{1,2} ?\d{6,8}|\d{8,9})(?![\w])",
     re.IGNORECASE,
 )
@@ -309,6 +310,13 @@ def _key_words(key: Any) -> str:
     return re.sub(r"[_\-\s]+", " ", _CAMEL.sub(" ", str(key))).strip()
 
 
+def _as_text(value: Any) -> str | None:
+    """A text or whole number as text (``4242424242424242.0`` too, which JSON may turn a number into), else None."""
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e19:
+        return str(int(value))
+    return str(value) if isinstance(value, str | int) and not isinstance(value, bool) else None
+
+
 def _texts(value: Any, key: str = "") -> Iterator[str]:
     """Every text and whole number in a call's arguments, however nested, after the name of its argument, so
     ``{"passport_number": "..."}`` reads "passport number: ..."."""
@@ -319,8 +327,8 @@ def _texts(value: Any, key: str = "") -> Iterator[str]:
     elif isinstance(value, list | tuple | set | frozenset):
         for v in value:
             yield from _texts(v, key)
-    elif isinstance(value, str | int) and not isinstance(value, bool):
-        yield f"{key}: {value}" if key else str(value)
+    elif (text := _as_text(value)) is not None:
+        yield f"{key}: {text}" if key else text
 
 
 def find_in(arguments: Any) -> list[Finding]:
@@ -336,19 +344,21 @@ def mask_in(value: Any) -> Any:
         plain = _plain(text)
         for span in _spans(plain):
             known.setdefault(plain[span[0]:span[1]], _finding(plain, span).masked)
-    return _masked(value, "", known) if known else value
+    if not known:
+        return value
+    longest_first = "|".join(re.escape(number) for number in sorted(known, key=len, reverse=True))
+    again = re.compile(rf"(?<![A-Za-z0-9])(?:{longest_first})(?![A-Za-z0-9])")
+    return _masked(value, "", lambda text: again.sub(lambda m: known[m.group(0)], text))
 
 
-def _masked(value: Any, key: str, known: dict[str, str]) -> Any:
+def _masked(value: Any, key: str, again: Callable[[str], str]) -> Any:
     if isinstance(value, dict):
-        return {_masked(k, "", known) if isinstance(k, str) else k: _masked(v, _key_words(k), known) for k, v in value.items()}
+        return {_masked(k, "", again) if isinstance(k, str) else k: _masked(v, _key_words(k), again) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return [_masked(v, key, known) for v in value]
-    if isinstance(value, str | int) and not isinstance(value, bool):
-        lead, plain = _plain(f"{key}: ") if key else "", _plain(str(value))
-        text = _mask_after(lead + plain, len(lead)) or plain
-        for number, label in known.items():
-            text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(number)}(?![A-Za-z0-9])", lambda m, label=label: label, text)
+        return [_masked(v, key, again) for v in value]
+    if (said := _as_text(value)) is not None:
+        lead, plain = _plain(f"{key}: ") if key else "", _plain(said)
+        text = again(_mask_after(lead + plain, len(lead)) or plain)
         return text if text != plain else value
     return value
 

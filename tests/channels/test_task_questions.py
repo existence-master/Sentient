@@ -7,7 +7,13 @@ import json
 
 import pytest
 
-from sentient.channels.service import OLDER_REQUEST, OLDER_REQUEST_REPLY, masked_note, request_tag
+from sentient.channels.service import (
+    OLDER_REQUEST,
+    OLDER_REQUEST_REPLY,
+    masked_note,
+    request_tag,
+    shown_answer,
+)
 from tests.channels.conftest import callback, eventually, until
 from tests.conftest import FakeProvider, tool_call
 
@@ -213,6 +219,12 @@ def test_an_id_that_looks_like_a_card_number_keeps_its_buttons_working():
     assert out["id"] == stamp and out["payload"]["run_id"] == out["payload"]["request_id"] == stamp
     assert out["message"] == out["payload"]["options"][0] == "[card number ending 4242]"
     assert note["message"] == "4242 4242 4242 4242"
+
+
+def test_an_answer_only_its_question_names_is_masked_too():
+    asked = {"question": "Is it passport 123456789?", "options": ["123456789", "No"]}
+    assert shown_answer(asked, "123456789") == "[passport number ending 6789]"
+    assert shown_answer(asked, "No") == "No"
 
 
 async def test_a_card_number_never_reaches_the_chat_and_the_task_still_gets_it(tg, llm):
