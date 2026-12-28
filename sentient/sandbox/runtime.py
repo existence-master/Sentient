@@ -109,7 +109,7 @@ def _mailbox(payload):
     return data
 
 
-def call_tool(name, **arguments):
+def call_tool(name, /, **arguments):
     """Call the Sentient tool ``name`` with keyword arguments and return its result."""
     payload = {"tool": name, "arguments": arguments}
     data = _mailbox(payload) if _CONFIG.get("mailbox") else _http(payload)
