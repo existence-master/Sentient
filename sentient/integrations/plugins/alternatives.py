@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import httpx
 
 from sentient.integrations.base import IntegrationError, IntegrationPlugin, SetupField
 from sentient.integrations.common import http_client
+from sentient.integrations.plugins.home_assistant import _local_host as local_host
 from sentient.integrations.plugins.search import google_cse_url
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -180,13 +182,19 @@ class GoogleCSEPlugin(IntegrationPlugin):
         base_url = str(fields.get("base_url", "")).strip()
         if base_url and not base_url.lower().startswith(("http://", "https://")):
             raise IntegrationError("The API address has to start with http:// or https://.")
+        if base_url.lower().startswith("http://") and not local_host(urlsplit(base_url).hostname or ""):
+            raise IntegrationError("Use an https:// address: the key and your searches would travel unprotected. "
+                                   "http:// is only for a service on your own network.")
         try:
             async with http_client() as http:
-                r = await http.get(google_cse_url(base_url, {"key": key, "cx": cx, "q": "test", "num": 1}))
+                r = await http.get(google_cse_url(base_url, {"key": key, "cx": cx, "q": "test", "num": 1}),
+                                   follow_redirects=False)
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             if not base_url:
                 raise
             raise IntegrationError("Couldn't reach the API address. Check it and try again.") from exc
+        if r.is_redirect:  # the key would travel to wherever it points
+            raise IntegrationError("The API address sends requests on to another address. Enter that one instead.")
         if r.status_code == 400:
             raise IntegrationError("Google didn't accept the search engine ID. Check the 'cx' value.")
         _rejected(r, "Google Custom Search")
