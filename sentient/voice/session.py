@@ -601,8 +601,9 @@ class VoiceSession:
                 elif etype in {"done", "error"}:
                     enqueue(splitter.flush())
                 data = event.model_dump()
-                if etype == "approval_request":  # it goes to a phone or glasses before the user answered (#575)
+                if etype in {"tool_call", "approval_request"}:  # they reach a phone or glasses before the user answers (#575)
                     data["arguments"] = mask_in(event.arguments)
+                if etype == "approval_request":
                     data["preview"] = preview.for_phone(event.name, event.arguments, event.preview)
                 await self.send(data)
         except asyncio.CancelledError:

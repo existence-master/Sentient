@@ -2729,7 +2729,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   number ending 4242. Sentient always asks before sending that."`, followed by the second look's own warning when
   there is one. A single task run pauses and asks; a one-call task (`fixed_call`) does too, before its call; helpers
   and swarm workers hold the call; a script's call is refused. A try run notes it with `asks: true`.
-- `approval_request.arguments` and `preview` hold the exact text, except in a voice session, where both are masked.
+- `approval_request.arguments` and `preview` hold the exact text, except in a voice session, where both (and
+  `tool_call.arguments`) are masked.
   `undo_window.preview` is masked. Everything stored or sent to a phone before the
   answer has the number masked as `[card number ending 4242]`: `messages.approval.target`, a task's `pending_question`
   (question and preview), the approval notification, messaging-app approval and undo messages, and any notification
