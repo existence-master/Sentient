@@ -58,7 +58,10 @@ UNRELATED = [
     ("Mera office Pune mein hai.", "Maya's office is in Pune.", DENTIST),
     ("Meri behen Pune mein rehti hai.", "Maya's sister lives in Pune.", "Meri maa Delhi mein rehti hai."),
     ("Rohan ki behen Delhi mein rehti hai.", "Rohan's sister lives in Delhi.", "Rohan Pune mein rehta hai."),
+    ("Mera office moved to Pune.", "Maya's office moved to Pune.", "Maya lives in Delhi."),
     # the same place or the user's name is not enough
+    ("the best biryani is in delhi", "The best biryani is in Delhi.", "the dentist appointment is in delhi"),
+    ("the dentist appointment is in new delhi", "The dentist is in New Delhi.", "the best biryani is in new delhi"),
     ("रोहन दिल्ली में रहता है।", "Rohan lives in Delhi.", DENTIST),
     ("The landlord told Maya he lives in Delhi.", "The landlord told Maya he lives in Delhi.", "Maya lives in Pune."),
 ]
@@ -147,7 +150,9 @@ def test_common_ground(new, old, shared):
     [
         ("Meri behen Pune mein rehti hai.", {"maya rao's sister"}),
         ("Mera dentist Delhi chala gaya.", {"maya rao's dentist"}),
-        ("Mera office Pune mein hai.", {"maya rao"}),
+        ("Mera office Pune mein hai.", {"maya rao's office"}),
+        ("Mera naya daftar Pune mein hai.", {"maya rao's office"}),
+        ("Mera naam Maya hai.", {"maya rao"}),
         ("Rohan ki behen Pune mein rehti hai.", {"rohan's sister"}),
         ("Rohan Pune mein rehta hai.", {"rohan"}),
     ],
@@ -162,3 +167,19 @@ def test_my_sister_and_my_mother_in_hinglish_are_two_people():
     assert not same_subject(sister, mother, USER)
     assert correction_of(sister, mother, USER) is None
     assert correction_of("Meri behen ab Delhi mein rehti hai.", sister, USER)
+
+
+@pytest.mark.parametrize("user", ["", "May"])
+async def test_the_users_own_job_is_still_corrected_whatever_the_user_is_called(memory, config, user):
+    # CodeRabbit on #590: "user" (no name set) and "may" are also words that say nothing
+    config.assistant.user_name = user
+    _llm, mem = memory
+    fid = await add_fact(mem, "I work at Acme.")
+    out = await mem.remember("I now work at Globex.", use_llm=False)
+    assert out["action"] == "UPDATE" and out["id"] == fid
+
+
+def test_my_office_in_hinglish_is_corrected_by_my_office_only():
+    old = "Mera office Delhi mein hai."
+    assert correction_of("Mera office ab Pune mein hai.", old, USER)
+    assert correction_of("Meri gym ab Pune mein hai.", old, USER) is None

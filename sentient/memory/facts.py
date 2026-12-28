@@ -344,9 +344,10 @@ def fact_subjects(text: str, user_name: str = "") -> set[str]:
         if low in _OWNER_PRONOUNS:
             return relation(SOMEONE, i + 1) or set()
         if low in HINGLISH_MY:
-            rel = words[i + 1].lower() if i + 1 < len(words) else ""
-            rel = HINGLISH_RELATIONS.get(rel) or (rel if rel in _RELATION_WORDS else "")
-            return {f"{user}'s {rel}" if rel else user}  # the next word may be a place ("Mera dentist Delhi ...")
+            # what is the user's: "Meri behen", "Mera naya office". My office is not me, so it never corrects my home
+            own = next((x for x in words[i + 1:i + 4] if x.lower() not in _NOT_A_TOPIC), "")
+            rel = HINGLISH_RELATIONS.get(own.lower()) or HINDI_THINGS.get(own.lower()) or own.lower()
+            return {f"{user}'s {rel}" if own and not own[0].isupper() else user}
         # a place or a time right after a preposition is never the subject ("the trip to Goa", "moved to Austin")
         after_prep = i > 0 and words[i - 1].lower() in _PREPOSITIONS
         is_name = (w[0].isupper() and root not in _LEAD_SKIP and not after_prep) or root == user
@@ -632,9 +633,12 @@ def _fact_words(text: str) -> list[str]:
     words = [w.removesuffix("'s") for w in _FACT_WORD_RE.findall(
         unicodedata.normalize("NFC", (text or "").replace(_RSQUO, "'")))]
     out: list[str] = []
-    in_place = False  # inside a run of capitalised words after a preposition
+    in_place = False  # the word after a preposition ("in delhi"), and the rest of a longer name ("in New Delhi")
     for i, w in enumerate(words):
-        in_place = w[0].isupper() and i > 0 and (in_place or words[i - 1].lower() in _PREPOSITIONS)
+        before = words[i - 1].lower() if i else ""
+        in_place = w.lower() not in {"the", "a", "an", "my", "her", "his", "their", "our"} and (
+            before in _PREPOSITIONS or (in_place and (w[0].isupper() or before in {"new", "north", "south", "east", "west"}))
+        )
         if not in_place and not (i + 1 < len(words) and words[i + 1].lower() in PLACE_AFTER):
             out.append(w)
     return out
@@ -668,12 +672,13 @@ def common_ground(new_fact: str, existing: str, user_name: str = "") -> bool:
     the name the other is about, a topic word ("dentist", "डेंटिस्ट") or a relation ("sister", "बहन"). The user's own
     name, places, days, numbers and words like "moved" or "favourite" don't count: most facts have one. When in doubt
     this is False and both facts are kept: the nightly tidying can merge two memories, a lost one is gone."""
-    sa = {s for s in subject_aliases(new_fact, user_name) if s not in _NOT_A_TOPIC}
-    sb = {s for s in subject_aliases(existing, user_name) if s not in _NOT_A_TOPIC}
-    if sa and sb:
-        return True
     full = (user_name or "").strip().lower()
     user = {"user", full, *full.split()}
+    # "Favourite tea is ..." is not about someone called Favourite, but "user" and a user called May are somebody
+    sa = {s for s in subject_aliases(new_fact, user_name) if s in user or s not in _NOT_A_TOPIC}
+    sb = {s for s in subject_aliases(existing, user_name) if s in user or s not in _NOT_A_TOPIC}
+    if sa and sb:
+        return True
     names = {s for s in sa | sb if "'s " not in s and not any(names_match(s, u) for u in user if u)}
     other = _fact_words(existing if sa else new_fact)
     # across scripts only a capitalised word is a name: "ray" sounds like "रिया"
