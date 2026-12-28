@@ -247,7 +247,7 @@ exe = EXE(  # noqa: F821
 # small executable is Python with the whole standard library and nothing of Sentient's: PyInstaller only bundles
 # modules something imports, and a script may import any of them. See packaging/script_entry.py.
 SCRIPT_SKIP = {
-    "antigravity", "ensurepip", "idlelib", "lib2to3", "test", "this", "tkinter", "turtle", "turtledemo", "venv",
+    "_tkinter", "antigravity", "ensurepip", "idlelib", "lib2to3", "test", "this", "tkinter", "turtle", "turtledemo", "venv",
 }
 
 
@@ -271,7 +271,9 @@ script_a = Analysis(  # noqa: F821
     hiddenimports=[*stdlib_modules(), *tz_hidden],
     hookspath=[],
     runtime_hooks=[],
-    excludes=["sentient", "tkinter", "setuptools", "pkg_resources", "numpy", "pytest"],
+    # the win32 ones: logging.handlers would pull pywin32 in for the Windows event log
+    excludes=["sentient", "tkinter", "_tkinter", "setuptools", "pkg_resources", "numpy", "pytest", "win32api",
+              "win32con", "win32evtlog", "win32evtlogutil", "pythoncom", "pywintypes"],
     noarchive=False,
     optimize=0,
 )

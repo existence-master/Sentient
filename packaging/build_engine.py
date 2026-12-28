@@ -46,7 +46,7 @@ with open("note.txt") as fh:
     text = fh.read()
 print("\\u20b9 printed")
 reachable = []
-for name in ("sentient.secrets", "sentient.app", "sentient.config", "keyring", "litellm"):
+for name in ("sentient", "sentient.secrets", "keyring", "litellm", "numpy", "cryptography"):
     try:
         __import__(name)
         reachable.append(name)

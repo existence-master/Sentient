@@ -13,6 +13,7 @@ the environment the sandbox makes (``sentient/sandbox/backends.py``). Anything e
 from __future__ import annotations
 
 import builtins
+import importlib.machinery
 import os
 import sys
 import types
@@ -39,6 +40,32 @@ def runner_path(argv: list[str]) -> str | None:
     return path
 
 
+class OnlyStandardLibrary:
+    """Hides everything in the installed bundle that isn't Python's own.
+
+    The engine shares the folder, so the data and library files of its packages (numpy, sentient ...) would import as
+    empty packages: ``numpy.array`` would then fail with an AttributeError instead of a clear "not installed here".
+    Modules the script puts in its own folder, or adds to sys.path, still work.
+    """
+
+    ALLOWED = frozenset(sys.stdlib_module_names) | {"tzdata"}  # zoneinfo reads tzdata on Windows
+
+    def __init__(self, bundle: str):
+        self.bundle = os.path.normcase(os.path.realpath(bundle))
+
+    def _theirs(self) -> list[str]:
+        paths = [p or os.getcwd() for p in sys.path if isinstance(p, str)]
+        return [p for p in paths if not (os.path.normcase(os.path.realpath(p)) + os.sep).startswith(self.bundle + os.sep)]
+
+    def find_spec(self, fullname, path=None, target=None):
+        if path is not None or fullname.partition(".")[0] in self.ALLOWED:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(fullname, self._theirs())
+        if spec is None:
+            raise ModuleNotFoundError(f"No module named {fullname!r}", name=fullname)
+        return spec
+
+
 def _add_site_names() -> None:
     """``exit()``, ``quit()`` and ``help()``: Python's site module adds them, and a frozen program doesn't run it."""
     import _sitebuiltins
@@ -54,6 +81,8 @@ def main() -> None:
         sys.stderr.write("sentient-script only runs scripts that Sentient starts.\n")
         raise SystemExit(REFUSED)
     _add_site_names()
+    if getattr(sys, "frozen", False):
+        sys.meta_path.insert(0, OnlyStandardLibrary(sys._MEIPASS))  # type: ignore[attr-defined]
     with open(path, encoding="utf-8") as fh:
         code = compile(fh.read(), path, "exec")
     # like `python <path>`: the runner is __main__ and argv[0]

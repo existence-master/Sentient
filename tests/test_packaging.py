@@ -104,6 +104,24 @@ def test_script_entry_runs_a_run_folder_like_python_does(tmp_path):
     assert out.stdout.strip() == f"\u20b9 __main__ ['{runtime.SCRIPT_FILE}']"
 
 
+def test_scripts_see_only_the_standard_library_of_the_bundle(tmp_path, monkeypatch):
+    """The engine's packages leave data folders next to the script program; they must not import as empty packages."""
+    spec = importlib.util.spec_from_file_location("script_entry", SCRIPT_ENTRY)
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+    bundle, run = tmp_path / "engine" / "_internal", tmp_path / "run"
+    for folder in (bundle / "leftover_pkg", run):
+        folder.mkdir(parents=True)
+    (run / "my_helper.py").write_text("VALUE = 7", encoding="utf-8")
+    monkeypatch.setattr(sys, "path", [str(run), str(bundle), *sys.path])
+    assert importlib.util.find_spec("leftover_pkg") is not None  # what happens without the finder
+    finder = entry.OnlyStandardLibrary(str(bundle))
+    with pytest.raises(ModuleNotFoundError, match="No module named 'leftover_pkg'"):
+        finder.find_spec("leftover_pkg")
+    assert finder.find_spec("my_helper").origin == str(run / "my_helper.py")
+    assert finder.find_spec("json") is None and finder.find_spec("email.mime", ["x"]) is None  # Python's own finders
+
+
 def test_script_entry_reports_the_failing_line(tmp_path):
     folder = _run_folder(tmp_path, "x = 1\nraise ValueError('on purpose')\n")
     out = _start([str(folder / runtime.RUNNER_FILE)], folder, SENTIENT_SANDBOX="1")
