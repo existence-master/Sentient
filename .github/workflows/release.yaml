@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -35,7 +35,14 @@ jobs:
           # exactly the versions in uv.lock, which CI tested, into .venv
           # voice brings numpy, which the engine imports on start (sentient.voice); the heavy voice runtimes stay
           # out of the frozen engine through the EXCLUDES in packaging/sentient-engine.spec
-          uv sync --locked --python 3.12 --extra dev --extra voice --extra whatsapp
+          extra=()
+          if [ "$RUNNER_OS-$RUNNER_ARCH" = macOS-X64 ]; then
+            # onnxruntime has no Intel Mac wheels any more; it stays out of the frozen engine anyway (EXCLUDES).
+            # cryptography has none either: build it, with OpenSSL inside instead of linked to Homebrew's.
+            extra=(--no-install-package onnxruntime)
+            export OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1
+          fi
+          uv sync --locked --python 3.12 --extra dev --extra voice --extra whatsapp ${extra[@]+"${extra[@]}"}
           uv pip freeze
       - name: Build installer
         working-directory: desktop
