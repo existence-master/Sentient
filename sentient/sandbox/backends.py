@@ -61,6 +61,17 @@ class Outcome:
 
 
 # ---------------------------------------------------------------------------- environment
+# The installed app has no Python: its engine is a frozen executable that only knows Sentient's commands. The
+# installer ships this small program next to it, which runs a run folder's runner file and nothing else
+# (packaging/script_entry.py, #602).
+SCRIPT_PROGRAM = "sentient-script.exe" if IS_WINDOWS else "sentient-script"
+
+
+def _script_program() -> Path | None:
+    """The installed app's script program, or None when running from source."""
+    return Path(sys.executable).with_name(SCRIPT_PROGRAM) if getattr(sys, "frozen", False) else None
+
+
 def _interpreter() -> tuple[str, dict[str, str]]:
     """The engine's Python. In a Windows venv, ``python.exe`` is a launcher that starts the real
     interpreter as a second process; run the base interpreter directly and tell it about the venv
@@ -73,7 +84,8 @@ def _interpreter() -> tuple[str, dict[str, str]]:
 
 def scrubbed_env(run_dir: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k.upper() in _KEEP_ENV}
-    env.update(_interpreter()[1])
+    if _script_program() is None:
+        env.update(_interpreter()[1])
     tmp = str(run_dir / TMP_DIR)
     home = str(run_dir / HOME_DIR)
     env.update({
@@ -87,6 +99,9 @@ def scrubbed_env(run_dir: Path) -> dict[str, str]:
 
 
 def python_argv(run_dir: Path) -> list[str]:
+    program = _script_program()
+    if program is not None:  # built isolated, unbuffered and in UTF-8 mode (packaging/sentient-engine.spec)
+        return [str(program), str(run_dir / RUNNER_FILE)]
     # -I: ignore PYTHON* variables and the user site; -u: unbuffered so output streams live
     return [_interpreter()[0], "-I", "-u", "-X", "utf8", str(run_dir / RUNNER_FILE)]
 
