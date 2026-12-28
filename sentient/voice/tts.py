@@ -35,6 +35,7 @@ from sentient.voice.base import (
     VoiceError,
     download_file,
     has_key,
+    missing_extra,
     models_dir,
     raise_for_status,
     require_key,
@@ -360,10 +361,12 @@ class KokoroTTS(TTSProvider):
                 try:
                     from kokoro_onnx import Kokoro
                 except ImportError as exc:  # installed builds ship without the optional voice extras
-                    raise VoiceError(
+                    raise VoiceError(missing_extra(
+                        "The Kokoro voice isn't part of the installed app. Pick the system voice or a cloud voice in "
+                        "Settings > Voice.",
                         "The Kokoro voice needs the voice extras. Install them with: "
-                        "uv pip install -e .[voice], or pick the system voice in Settings > Voice."
-                    ) from exc
+                        "uv pip install -e .[voice], or pick the system voice in Settings > Voice.",
+                    )) from exc
 
                 started = time.perf_counter()
                 kokoro = Kokoro(str(self.model_path), str(self.voices_path))
