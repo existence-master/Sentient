@@ -21,6 +21,7 @@ function reportsDir(t, files) {
 
 function fake(issues = []) {
   const calls = [];
+  const queries = [];
   const rest = {
     issues: {
       listForRepo: 'listForRepo',
@@ -30,8 +31,9 @@ function fake(issues = []) {
   };
   return {
     calls,
+    queries,
     args: {
-      github: { rest, paginate: async () => issues },
+      github: { rest, paginate: async (_, query) => (queries.push(query), issues) },
       context: { repo: { owner: 'o', repo: 'r' }, serverUrl: 'https://github.com', runId: 42 },
       core: { info: () => {} },
     },
@@ -68,6 +70,8 @@ test('a later failure comments on the open issue instead of opening another', as
   assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0][0], 'comment');
   assert.equal(f.calls[0][1].issue_number, 9);
+  assert.equal(f.queries[0].state, 'open');
+  assert.equal(f.queries[0].creator, 'github-actions[bot]');
 });
 
 test('a dry run changes nothing', async (t) => {

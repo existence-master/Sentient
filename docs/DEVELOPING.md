@@ -43,7 +43,7 @@ a pull request or slip into an installer untested.
 1. Add it to `dependencies` in `pyproject.toml`, or to the extra it belongs to, with a lower limit (`"segno>=1.6.6"`).
    Add an upper limit only for a known break, with a comment linking the issue.
 2. Run `uv lock` and commit `pyproject.toml` and `uv.lock` together. It only adds what is needed and leaves the other
-   versions alone.
+   versions alone. Use a current uv (`uv self update`, or `uvx uv@latest lock`): an old one rewrites most of the file.
 3. Run the `uv sync` command above to install it.
 
 Do the same after removing a package, changing a limit, or changing the version of Sentient itself. If you forget, the

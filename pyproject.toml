@@ -114,6 +114,10 @@ environments = [
     "sys_platform == 'darwin' and python_full_version < '3.15'",
     "sys_platform == 'linux' and python_full_version < '3.15'",
 ]
+# Newer onnxruntime (voice) has no build for Intel Macs; this makes the lock keep an older one just for them.
+required-environments = [
+    "sys_platform == 'darwin' and platform_machine == 'x86_64' and python_full_version < '3.13'",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["sentient"]
