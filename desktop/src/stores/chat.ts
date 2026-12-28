@@ -93,6 +93,9 @@ async function finishTurn(key: string, sessionId: string | null) {
   }
   const l = useChat.getState().live[key]
   if (!l || l.streaming) return
+  // §1: a non-recoverable error ended the reply, and nothing of it was saved whatever streamed before it: keep the
+  // error (and that text) visible until the next send or retry. A reopened chat shows the saved error (#582).
+  if (l.turn.error?.recoverable === false) return
   // Cancelled/failed turns aren't persisted by the engine: keep showing "Stopped" / the error
   // on top of the history the turn started from, until the next send or retry in this chat
   // (or an app restart).

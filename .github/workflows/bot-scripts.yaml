@@ -6,6 +6,9 @@ on:
     paths:
       - .github/scripts/**
       - .github/workflows/assign.yaml
+      - .github/workflows/cla.yaml
+      - .github/workflows/cla-help.yaml
+      - .github/workflows/labeler.yaml
       - .github/workflows/stale.yaml
       - .github/workflows/update.yaml
       - .github/workflows/bot-scripts.yaml
