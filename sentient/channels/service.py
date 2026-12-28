@@ -41,7 +41,7 @@ from sentient.proactivity.brief import DailyBrief
 from sentient.services import Service
 from sentient.tasks.delivery import WHATSAPP_SELF
 from sentient.tools.rules import RULE_TITLES
-from sentient.tools.sensitive import mask_in
+from sentient.tools.sensitive import mask, mask_in
 
 log = logging.getLogger(__name__)
 
@@ -608,11 +608,13 @@ class ChannelService(Service):
         if where == "desktop":
             return 0
         chosen = isinstance(where, list)
-        # nobody is asked before a delivery, so a card, bank or ID number in it (text or a button) stays in the app (#575)
+        # nobody is asked before a delivery, so a card, bank or ID number in it stays in the app (#575): masked before it
+        # is formatted (buttons, names of fields) and after (a task's summary is looked up while formatting)
         formatted = await self.format_notification(mask_in(note), chosen=chosen)
         if formatted is None:
             return 0
         md, buttons = formatted
+        md = mask(md)
         subagent_id = (note.get("payload") or {}).get("subagent_id")
         sent = 0
         targets = await self._chosen_targets(where) if isinstance(where, list) else await self._delivery_targets()
@@ -663,7 +665,7 @@ class ChannelService(Service):
         label = STATUS_LABELS[status]
         payload = note.get("payload") or {}
         if note.get("kind") == "task" and payload.get("event") == "question":
-            answer = summary_text(str(payload.get("answer") or ""), 80)
+            answer = summary_text(mask(str(payload.get("answer") or "")), 80)
             label = f"Answered: {answer}" if status == "answered" and answer else label
         elif note.get("kind") == "task" and str(payload.get("event") or "").startswith("away_"):
             pass  # the label as it is
@@ -849,7 +851,7 @@ class ChannelService(Service):
             text = str(exc) or "That didn't work."
             await ch.settle_buttons(chat_id, message_id, text[:120])
             return text[:190]
-        outcome = f"Answered: {summary_text(answer, 80)}"
+        outcome = f"Answered: {summary_text(mask(answer), 80)}"
         await ch.settle_buttons(chat_id, message_id, outcome)
         return outcome
 

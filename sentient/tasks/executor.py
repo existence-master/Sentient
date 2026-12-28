@@ -612,21 +612,24 @@ def fixed_call_of(task: dict) -> dict | None:
     return call if isinstance(call, dict) and call.get("tool") else None
 
 
-async def _ask_about_numbers(svc: TaskService, run: dict, tool: Tool, arguments: dict, ctx: Any) -> None:
+async def _ask_about_numbers(svc: TaskService, run: dict, tool: Tool, arguments: dict, ctx: Any) -> bool:
     """Pause a fixed call that would send a card, bank or ID number until the user says yes to exactly that (#575).
-    The yes to the call itself came from a card that didn't point the number out. A saved secret fails the run."""
+    The yes to the call itself came from a card that didn't point the number out. A saved secret fails the run. True when it wasn't asked about because a "Hand it
+    to me" rule gives the call to the user: it must then be handed over, even if the rule changes meanwhile."""
     risk = await effective_risk(tool, arguments, ctx)
     numbers = sensitive.check(tool, risk, arguments, ctx)
     if numbers.refusal:
         raise RunFailed(numbers.refusal)
-    if hands_off(svc.app.approvals.rule(tool), risk):  # given to the user below, never sent
-        return
+    if not numbers.warning:
+        return False
+    if hands_off(svc.app.approvals.rule(tool), risk):
+        return True
     # the call and a placeholder result, the shape an answered question marks as approved (``ask.approve_call``). The
     # id names this run, so a yes given to an earlier run never counts for its retry; the arguments are the task's own
     call_id = f"fixed-{run['id']}"
     _, approved = ask.take_approved(run.get("messages") or []) or (None, None)
-    if not numbers.warning or (approved or {}).get("id") == call_id:
-        return
+    if (approved or {}).get("id") == call_id:
+        return False
     await svc.repo.update_run(run["id"], {"messages": [
         {"role": "assistant", "content": "", "tool_calls": [ToolCall(id=call_id, name=tool.name, arguments={}).to_openai()]},
         {"role": "tool", "tool_call_id": call_id, "name": tool.name, "content": ask.paused_content()},
@@ -665,8 +668,7 @@ async def execute_fixed_call(svc: TaskService, task: dict, run: dict, *, resume:
         refusal = app.approvals.read_only_refusal(tool, await effective_risk(tool, arguments, ctx), app.registry)
         if refusal:
             raise RunFailed(refusal)
-    if not run.get("dry_run"):
-        await _ask_about_numbers(svc, run, tool, arguments, ctx)
+    hand_over = not run.get("dry_run") and await _ask_about_numbers(svc, run, tool, arguments, ctx)
     if svc.holding(run_id):  # paused before its one call started (#408); once it has started, it runs to the end
         raise RunHeld()
     await svc.progress(task_id, run_id, {"type": "tool_call", "tool_name": name, "parameters": arguments})
@@ -686,7 +688,7 @@ async def execute_fixed_call(svc: TaskService, task: dict, run: dict, *, resume:
         await svc.progress(task_id, run_id, {"type": "tool_result", "tool_name": name, "result": result, "is_error": False})
         return LoopResult(text=dry_run.NOTED, tool_calls=1, tools_used=[tool.plugin])
     risk = risk if risk is not None else await effective_risk(tool, arguments, ctx)
-    if hands_off(app.approvals.rule(tool), risk) and app.agent is not None and ctx is not None:
+    if (hand_over or hands_off(app.approvals.rule(tool), risk)) and app.agent is not None and ctx is not None:
         # "Hand it to me" (#140): the approved call is prepared for the user, never run
         handed = await app.agent.hand_off(tool, arguments, ctx, risk)
         await svc.progress(task_id, run_id, {"type": "tool_result", "tool_name": name, "result": handed, "is_error": False})

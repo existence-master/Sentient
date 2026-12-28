@@ -124,6 +124,8 @@ def test_all_text_arguments_are_read_and_an_apps_own_ids_are_not():
         s.Finding(s.PASSPORT, "4567"), s.Finding(s.SSN, "6789")]
     assert s.find_in({"chat_id": 4242424242424242, "messageId": "4242424242424242", "order_number": "4242424242424242"}) == []
     assert s.find_in({"national_id": AADHAAR, "chat_id": CARD}) == [s.Finding(s.AADHAAR, "2346"), s.Finding(s.CARD, "4242")]
+    assert [f.kind for f in s.find_in({"social_security_id": "123-45-6789", "bank_account_id": IBAN.replace(" ", ""),
+                                       "record_id": "123-45-6789"})] == [s.SSN, s.IBAN]
     assert s.find_in({"ok": True, "n": 4242.4242, "none": None}) == []
 
 
@@ -138,6 +140,8 @@ def test_nothing_made_from_a_finding_holds_the_number():
     assert "and 2 more" in s.warning(found) and s.warning([]) == ""
     assert s.mask_in({"body": f"use {CARD}", "ssn": "123456789", "n": 3}) == {
         "body": "use [card number ending 4242]", "ssn": "[US Social Security number ending 6789]", "n": 3}
+    assert s.mask_in({"fields": {"4242424242424242": "yes"}, "chat_id": 4242424242424242}) == {
+        "fields": {"[card number ending 4242]": "yes"}, "chat_id": 4242424242424242}
 
 
 def test_a_cut_never_goes_through_a_number():

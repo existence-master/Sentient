@@ -2722,24 +2722,24 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
 - `sentient.tools.sensitive.check(tool, risk, arguments, ctx) -> Check{refusal, warning}` reads every text and whole
   number in the arguments of a call where `rules.sends_out` is true, nested ones and attachment names included, in
   code only. It finds card numbers (issuer prefix, length and Luhn), IBANs (country length and mod 97), Aadhaar
-  (Verhoeff), PAN, US Social Security and passport numbers. One unbroken value under a key ending in `id`, `ids`,
+  (Verhoeff), PAN, US Social Security and passport numbers. A value of digits only under a key ending in `id`, `ids`,
   `ts` or `uuid` is an app's own id and is skipped, unless the key names a document (`national_id`).
 - A match works like a second look's warning (above), whatever the mode, rules, "Allow for this chat" or grants say:
   the call is raised to at least `send` and asks with `choices: ["allow", "deny"]` and `warning: "This includes a card
   number ending 4242. Sentient always asks before sending that."`, followed by the second look's own warning when
   there is one. A single task run pauses and asks; a one-call task (`fixed_call`) does too, before its call; helpers
   and swarm workers hold the call; a script's call is refused. A try run notes it with `asks: true`.
-- `approval_request.arguments` and `preview` hold the exact text, except in a voice session, where both (and
-  `tool_call.arguments`) are masked.
-  `undo_window.preview` is masked. Everything stored or sent to a phone before the
-  answer has the number masked as `[card number ending 4242]`: `messages.approval.target`, a task's `pending_question`
-  (question and preview), the approval notification, messaging-app approval and undo messages, and any notification
-  delivered to a paired chat.
+- `approval_request.arguments` holds the original text and `preview` a shortened selection of it, unmasked, except in a
+  voice session, where both (and `tool_call.arguments`) are masked. `undo_window.preview` is masked. So are, as
+  `[card number ending 4242]`: `messages.approval.target`, a task's `pending_question` (question and preview), the
+  approval notification, messaging-app approval and undo messages, and any notification delivered to a paired chat. The
+  transcript's tool call keeps the original arguments, as for every call.
+- A yes belongs to the run it was given in: retrying a run asks again.
 - `refusal` (a value Sentient keeps in the keychain) is the call's `{error}`; it never becomes a question.
   `sensitive.holds_saved_secret(arguments)` decides it, and is always false until the register of known secrets
   (#178) is there.
 - Browser tools keep their own rules for typing into a page; a browser action that sends (effective risk `send`) is
-  also checked for bank and ID numbers. Card numbers the browser refuses itself.
+  also checked. A card number the browser refuses by itself isn't asked about first.
 
 ### Previews, undo windows and the trash (#142, ADR 0026)
 - **Preview.** `approval_request.preview`, `undo_window.preview` and a task's approval question

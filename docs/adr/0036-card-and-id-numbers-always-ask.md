@@ -43,7 +43,7 @@ an order, tracking or reference number. The cost of that exception: a card numbe
 "order number" goes out without a question. Not covered: the contents of attached files and forwarded
 emails, a number split over several arguments or spelled out, a chat reply the model writes, bank account numbers
 that aren't IBANs, and passwords Sentient doesn't keep. Typing into a web page keeps the browser's own rules; only a
-browser action that sends is also checked, for ID and bank numbers.
+browser action that sends is also checked.
 
 ## Alternatives considered
 

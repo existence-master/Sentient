@@ -276,17 +276,19 @@ def find(text: str) -> list[Finding]:
 def mask(text: str) -> str:
     """``text`` with the middle of every number found taken out: "Card [card number ending 4242], thanks". For text
     that leaves this computer or is written down before the user said yes. Unchanged when nothing is found."""
-    plain = _plain(str(text or ""))
-    spans = sorted(_spans(plain))
-    if not spans:
-        return text
-    out, at = [], 0
-    for span in spans:
-        if span[0] < at:  # inside the one before
+    return _mask_after(_plain(str(text or "")), 0) or text
+
+
+def _mask_after(plain: str, start: int) -> str:
+    """Plain text from ``start`` on, masked; what comes before only helps to recognise a number. "" when none is
+    found there."""
+    out, at = [], start
+    for span in sorted(_spans(plain)):
+        if span[1] <= start or (span[0] < at and at > start):  # before the part asked for, or inside the one before
             continue
-        out += [plain[at:span[0]], _finding(plain, span).masked]
+        out += [plain[at:max(at, span[0])], _finding(plain, span).masked]
         at = span[1]
-    return "".join(out) + plain[at:]
+    return "".join(out) + plain[at:] if out else ""
 
 
 def shorten(text: str, limit: int) -> str:
@@ -308,6 +310,7 @@ _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _ID_KEYS = frozenset({"id", "ids", "ts", "uuid"})
 _PERSON_WORDS = frozenset({
     "card", "national", "government", "gov", "govt", "tax", "identity", "passport", "aadhaar", "aadhar", "pan", "ssn", "personal",
+    "social", "bank",
 })
 
 
@@ -316,9 +319,9 @@ def _key_words(key: Any) -> str:
 
 
 def _is_app_id(key: str, text: str) -> bool:
-    """An app's own id (``chat_id``, ``message_id``: one unbroken value), which would ask on every message to a chat."""
+    """An app's own id (``chat_id``, ``message_id``: digits only), which would ask on every message to a chat."""
     words = key.lower().split()
-    return bool(words) and words[-1] in _ID_KEYS and not _PERSON_WORDS & set(words) and re.fullmatch(r"[\w-]*", text) is not None
+    return bool(words) and words[-1] in _ID_KEYS and not _PERSON_WORDS & set(words) and text.isdigit()
 
 
 def _texts(value: Any, key: str = "") -> Iterator[str]:
@@ -344,13 +347,12 @@ def find_in(arguments: Any) -> list[Finding]:
 def mask_in(value: Any, key: str = "") -> Any:
     """A copy of a call's arguments with every number found masked."""
     if isinstance(value, dict):
-        return {k: mask_in(v, _key_words(k)) for k, v in value.items()}
+        return {mask(k) if isinstance(k, str) else k: mask_in(v, _key_words(k)) for k, v in value.items()}
     if isinstance(value, list | tuple):
         return [mask_in(v, key) for v in value]
     if isinstance(value, str | int) and not isinstance(value, bool) and not _is_app_id(key, str(value)):
-        lead = f"{key}: " if key else ""
-        masked = mask(f"{lead}{value}")
-        return masked[len(lead):] if masked != f"{lead}{value}" else value
+        lead = _plain(f"{key}: ") if key else ""
+        return _mask_after(lead + _plain(str(value)), len(lead)) or value
     return value
 
 
@@ -382,7 +384,8 @@ def check(tool: Tool, risk: Risk, arguments: dict | None, ctx: Any = None) -> Ch
         return Check(refusal=SECRET_REFUSAL)
     found = find_in(arguments)
     if tool.plugin == "browser":
-        # typing into a page keeps the browser's own rules (browser/safety.py): it refuses card numbers itself, so
-        # asking about one first would be a question whose yes does nothing. A send (a message box) is checked.
-        found = [f for f in found if f.kind != CARD] if Risk(risk) >= Risk.send else []
+        # typing into a page keeps the browser's own rules (browser/safety.py); a send (a message box) is checked. A card
+        # number the browser refuses itself needs no question first: its yes would do nothing.
+        refused = looks_like_card_number(str((arguments or {}).get("text") or ""))
+        found = [f for f in found if not (refused and f.kind == CARD)] if Risk(risk) >= Risk.send else []
     return Check(warning=warning(found))

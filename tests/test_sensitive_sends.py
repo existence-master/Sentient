@@ -13,6 +13,7 @@ from sentient.integrations.base import JsonSchemaTool
 from sentient.integrations.plugins.gcalendar import invites_others
 from sentient.llm.events import ApprovalRequest, ToolResultEvent, UndoWindow
 from sentient.sandbox.policy import BridgePolicy, Refused
+from sentient.tasks import ask, executor
 from sentient.tools import sensitive
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from tests.conftest import FakeProvider, tool_call
@@ -155,6 +156,13 @@ async def test_other_warnings_and_outside_content_are_still_said(start):
     assert asked.warning.startswith(SAID) and "x@evil.example" in asked.warning
 
 
+async def test_a_second_warning_never_quotes_the_number(start, caplog):
+    caplog.set_level(logging.INFO, logger="sentient")
+    s, _ = await start([tool_call("mail_send", to=TO, body="please pay $4242424242424242")], "ok")
+    [asked] = await _turn(s, f"email {TO} about lunch")
+    assert "an amount that isn't in what you asked" in asked.warning and "4242424242" not in asked.warning + caplog.text
+
+
 async def test_nothing_new_keeps_the_number(start):
     """The answer kept with the message and the notification another app's turn raises have it masked."""
     s, _ = await start([tool_call("mail_send", to=TO, subject="Pay", body=f"card {CARD}")], "ok")
@@ -264,6 +272,44 @@ async def test_a_yes_never_carries_over_to_a_retry(start):
     assert log == ["tried"] and (await s.tasks.get(tid))["status"] == "waiting_for_user"
 
 
+async def test_a_retry_never_takes_over_a_yes_the_run_did_not_use(start):
+    """Cancelled between the yes and the send: trying again must not find the yes in the transcript."""
+    s, _ = await start()
+    made = await s.tasks.create_approved_call("Reply to Sam", "mail_send", {"to": TO, "body": CARD}, step="Reply")
+    await s.tasks.drain(10)
+    tid, run = made["task_id"], (await s.tasks.get(made["task_id"]))["runs"][-1]["run_id"]
+    yes = ask.approve_call((await s.tasks.repo.get_run(run))["messages"], f"fixed-{run}")
+    assert ask.take_approved(yes) is not None
+    await s.tasks.repo.update_run(run, {"messages": yes, "status": "cancelled"})
+    await s.tasks.retry_run(tid, run)
+    await s.tasks.drain(10)
+    newest = (await s.tasks.get(tid))["runs"][-1]
+    assert newest["run_id"] != run and newest["status"] == "waiting_for_user"
+    assert ask.take_approved((await s.tasks.repo.get_run(newest["run_id"]))["messages"]) is None
+
+
+async def test_a_call_to_hand_over_stays_handed_over_when_the_rule_changes(start, monkeypatch):
+    s, log = await start()
+    s.config.tools.approvals.rules = {"mail_send": "hand_off"}
+    progress = s.tasks.progress
+
+    async def then_allow(*args, **kw):
+        s.config.tools.approvals.rules = {"mail_send": "allow"}
+        return await progress(*args, **kw)
+
+    asked = executor._ask_about_numbers
+
+    async def ask_then_change(*args):
+        monkeypatch.setattr(s.tasks, "progress", then_allow)
+        return await asked(*args)
+
+    monkeypatch.setattr(executor, "_ask_about_numbers", ask_then_change)
+    made = await s.tasks.create_approved_call("Reply to Sam", "mail_send", {"to": TO, "body": CARD}, step="Reply")
+    await s.tasks.drain(10)
+    assert s.config.tools.approvals.rules == {"mail_send": "allow"}
+    assert log == [] and (await s.tasks.get(made["task_id"]))["status"] == "completed"
+
+
 # ----------------------------------------------------------------------------- saved secrets
 async def test_a_saved_secret_is_refused_on_every_path(start, monkeypatch):
     """What the register of known secrets (#178) will switch on: refused, never a question."""
@@ -288,4 +334,6 @@ def test_the_browser_send_keeps_its_own_card_rule():
     typing.exfiltrates = True
     assert sensitive.check(typing, Risk.write, {"text": "SSN 123-45-6789"}) == sensitive.Check()  # as before
     assert sensitive.check(typing, Risk.send, {"text": CARD}) == sensitive.Check()  # the browser refuses this itself
+    dotted = {"text": "4242.4242.4242.4242"}  # the browser doesn't recognise this one, so it is asked about
+    assert "card number ending 4242" in sensitive.check(typing, Risk.send, dotted).warning
     assert "Social Security" in sensitive.check(typing, Risk.send, {"text": "SSN 123-45-6789"}).warning

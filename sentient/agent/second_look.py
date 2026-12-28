@@ -46,6 +46,7 @@ from sentient.agent.prompt import is_marked
 from sentient.llm import claude_code
 from sentient.llm.provider import ModelRefused, parse_json_loose
 from sentient.store.db import now_iso
+from sentient.tools import sensitive
 from sentient.tools.base import Risk, Tool, describe_call
 from sentient.tools.rules import (
     _brief,
@@ -801,6 +802,7 @@ class Look:
         known = await known_addresses(self.agent.store, unknown) if unknown else set()
         warning = deterministic(self.arguments, ev, untrusted=getattr(self.ctx, "untrusted", "") or "", known=known)
         warning = warning or destination_check(dests, ev, known) or (DESTINATIONS_UNREAD if self._unread else "")
+        warning = sensitive.mask(warning)  # it can quote an amount or a recipient, and goes to logs and phones (#575)
         if warning:
             log.info("second look: %s flagged (rules): %s", self.tool.name, warning)
         return warning
@@ -816,6 +818,7 @@ class Look:
             warning = await model_check(
                 self.agent.llm, self.request(), action, self.arguments, attended=self.attended, model=self.model_name,
             )
+        warning = sensitive.mask(warning)
         if warning:
             log.info("second look: %s flagged (model): %s", self.tool.name, warning)
         else:

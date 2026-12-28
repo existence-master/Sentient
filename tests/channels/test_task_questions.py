@@ -204,3 +204,22 @@ async def test_an_older_question_of_the_same_run_cant_answer_a_newer_one(tg, llm
     await tg.app.tasks.drain()
     assert (await tg.app.tasks.get(task_id))["status"] == "completed"
     assert _executor_answer(llm, 2) == "Aisle"
+
+
+async def test_a_card_number_never_reaches_the_chat_and_the_task_still_gets_it(tg, llm):
+    """An option, the answer shown after a tap and the finished task's summary are masked (#575)."""
+    number = "4242 4242 4242 4242"
+    llm.replies = [[tool_call("ask_user", question="Which card?", options=[number, "None"])], "Done."]
+    llm.json_replies = [{**RESULT, "summary": f"Paid with {number}."}]
+    await tg.pair(42)
+    await _waiting_task(tg.app, "Pay the bill")
+    await until(lambda: bool(tg.api.button_messages()))
+    msg = tg.api.button_messages()[-1]
+    tg.ch.dispatch(callback(42, msg["_id"], msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"]))
+    await tg.ch.wait_idle()
+    await tg.app.tasks.drain()
+    await until(lambda: any("Paid with" in t for t in tg.api.screen()))
+    said = json.dumps(tg.api.calls, default=str)
+    assert "Answered: [card number ending 4242]" in said and "Paid with [card number ending 4242]" in said
+    assert number not in said
+    assert _executor_answer(llm, 1) == number
