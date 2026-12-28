@@ -278,6 +278,18 @@ class FeedEngine:
         await self.app.store.execute("DELETE FROM integration_seen WHERE seen_at < ?", (cutoff,))
 
     # ------------------------------------------------------------------ shared seen record + source.items
+    async def seen(self, source: str, keys: list[str]) -> set[str]:
+        """Return the subset of ``keys`` already recorded in ``integration_seen`` for ``source``."""
+        unique = list(dict.fromkeys(k for k in keys if k))
+        if not unique:
+            return set()
+        placeholders = ",".join("?" * len(unique))
+        rows = await self.app.store.fetchall(
+            f"SELECT item_key FROM integration_seen WHERE source = ? AND item_key IN ({placeholders})",
+            (source, *unique),
+        )
+        return {str(r["item_key"]) for r in rows}
+
     async def claim(self, source: str, keys: list[str], origin: str) -> set[str]:
         """Record keys as emitted; returns the ones that were not seen before."""
         db = self.app.store.db

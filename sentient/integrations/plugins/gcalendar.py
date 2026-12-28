@@ -9,6 +9,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
+from dateutil.rrule import rrulestr
 
 from sentient.integrations.base import FeedBatch, IntegrationError, itool, manager_from
 from sentient.integrations.common import event_blocked
@@ -78,6 +79,8 @@ def normalize_event(e: dict) -> dict:
         "created": e.get("created"),
         "updated": e.get("updated"),
         "meet_link": e.get("hangoutLink"),
+        "recurring_event_id": e.get("recurringEventId"),
+        "recurrence": list(e["recurrence"]) if e.get("recurrence") else None,
     }
 
 
@@ -306,6 +309,8 @@ NEW_EVENT_WINDOW = timedelta(minutes=2)
 FEED_PAGES = 20
 CANCELLED_EVENT = "cancelled_event"  # for proactivity; triggered tasks only see it when they name it
 FULL_SYNC_PAGES = 40
+MAX_CANCEL_LOOKUPS = 10  # max extra Google GET requests per check for bare cancelled events
+_UNPARSEABLE_RRULE = object()
 
 
 def _ts(value: Any) -> datetime | None:
@@ -339,21 +344,109 @@ def _ended(e: dict, now: datetime) -> bool:
     return False
 
 
+def _parse_rrule(rules_text: str, dtstart: datetime, cutoff: datetime) -> datetime | object | None:
+    """Evaluate ``rrulestr`` against ``dtstart`` and return the next occurrence >= ``cutoff``."""
+    try:
+        rule = rrulestr(rules_text, dtstart=dtstart, forceset=True)
+        return rule.after(cutoff, inc=True)
+    except ValueError:
+        # Handle naive vs aware UNTIL/EXDATE mismatch by retrying with the opposite tz awareness.
+        try:
+            if dtstart.tzinfo is not None:
+                alt_start = dtstart.astimezone(UTC).replace(tzinfo=None)
+                alt_cutoff = cutoff.astimezone(UTC).replace(tzinfo=None)
+                nxt = rrulestr(rules_text, dtstart=alt_start, forceset=True).after(alt_cutoff, inc=True)
+                return nxt.replace(tzinfo=UTC).astimezone(dtstart.tzinfo) if nxt is not None else None
+            alt_start = dtstart.replace(tzinfo=UTC)
+            alt_cutoff = cutoff.replace(tzinfo=UTC)
+            nxt = rrulestr(rules_text, dtstart=alt_start, forceset=True).after(alt_cutoff, inc=True)
+            return nxt.replace(tzinfo=None) if nxt is not None else None
+        except Exception:
+            return _UNPARSEABLE_RRULE
+    except Exception:
+        return _UNPARSEABLE_RRULE
+
+
+def _next_occurrence(e: dict, now: datetime) -> tuple[dict, dict] | object | None:
+    """Return ``(start_dict, end_dict)`` for the next upcoming (or in-progress) occurrence of a recurring event,
+    ``None`` when the series has finished, or ``_UNPARSEABLE_RRULE`` when the rule cannot be parsed."""
+    recurrence = e.get("recurrence")
+    if not isinstance(recurrence, list) or not recurrence:
+        return None
+    rules_text = "\n".join(str(r) for r in recurrence if r)
+    if not rules_text:
+        return None
+    start = e.get("start") or {}
+    end = e.get("end") or {}
+    if start.get("dateTime"):
+        start_dt = _ts(start["dateTime"])
+        if start_dt is None:
+            return _UNPARSEABLE_RRULE
+        end_dt = _ts(end.get("dateTime")) or (start_dt + timedelta(hours=1))
+        duration = max(timedelta(0), end_dt - start_dt)
+        cutoff = (now - duration).astimezone(start_dt.tzinfo)
+        nxt = _parse_rrule(rules_text, start_dt, cutoff)
+        if nxt is _UNPARSEABLE_RRULE or nxt is None:
+            return nxt
+        assert isinstance(nxt, datetime)
+        tz_meta = {"timeZone": start["timeZone"]} if start.get("timeZone") else {}
+        end_tz_meta = {"timeZone": end["timeZone"]} if end.get("timeZone") else tz_meta
+        return (
+            {"dateTime": nxt.isoformat(), **tz_meta},
+            {"dateTime": (nxt + duration).isoformat(), **end_tz_meta},
+        )
+    if start.get("date"):
+        try:
+            s_day = date.fromisoformat(start["date"])
+            e_day = date.fromisoformat(end["date"]) if end.get("date") else s_day + timedelta(days=1)
+        except ValueError:
+            return _UNPARSEABLE_RRULE
+        span = max(1, (e_day - s_day).days)
+        dtstart = datetime.combine(s_day, time.min)
+        cutoff = datetime.combine(now.date() - timedelta(days=span - 1), time.min)
+        nxt = _parse_rrule(rules_text, dtstart, cutoff)
+        if nxt is _UNPARSEABLE_RRULE or nxt is None:
+            return nxt
+        assert isinstance(nxt, datetime)
+        nxt_day = nxt.date()
+        return {"date": nxt_day.isoformat()}, {"date": (nxt_day + timedelta(days=span)).isoformat()}
+    return _UNPARSEABLE_RRULE
+
+
+def _with_next_occurrence(e: dict, now: datetime) -> tuple[dict, bool]:
+    """Resolve a recurring master event to its next upcoming occurrence and report whether the event has ended."""
+    if e.get("recurrence"):
+        nxt = _next_occurrence(e, now)
+        if nxt is None:
+            return e, True
+        if nxt is _UNPARSEABLE_RRULE:
+            return e, False
+        assert isinstance(nxt, tuple)
+        next_start, next_end = nxt
+        return {**e, "start": next_start, "end": next_end}, False
+    return e, _ended(e, now)
+
+
+def _cancel_key(e: dict) -> str:
+    return f"{e['id']}:cancelled:{e.get('updated')}"
+
+
 def _declined(e: dict) -> bool:
     return any(a.get("self") and a.get("responseStatus") == "declined" for a in e.get("attendees") or [])
 
 
-async def cancelled_item(mgr: IntegrationManager, e: dict, now: datetime) -> dict | None:
+async def cancelled_item(mgr: IntegrationManager, e: dict, now: datetime, *, lookup: bool = True) -> dict | None:
     """A cancelled event as a ``cancelled_event`` item (#574), or None when it is over, or the user cancelled or declined
-    it themselves. Google promises only the id of a cancelled event, so its details are looked up when they are missing;
-    without them the consumer has to know the event already."""
-    if not e.get("summary") or not e.get("start"):
+    it themselves. Google promises only the id of a cancelled event, so its details are looked up when they are missing
+    and ``lookup`` is allowed; without them the consumer has to know the event already."""
+    if lookup and (not e.get("summary") or not e.get("start")):
         with contextlib.suppress(Exception):
             e = {**e, **await gapi(None, PID, "GET", f"{API}/calendars/primary/events/{quote(str(e['id']), safe='')}", mgr=mgr)}
-    if (e.get("organizer") or {}).get("self") or _declined(e) or _ended(e, now):
+    e, ended = _with_next_occurrence(e, now)
+    if (e.get("organizer") or {}).get("self") or _declined(e) or ended:
         return None
     item = {**normalize_event(e), "summary": e.get("summary") or "", "status": "cancelled"}
-    return {**item, "_key": f"{e['id']}:cancelled:{e.get('updated')}", "_event": CANCELLED_EVENT}
+    return {**item, "_key": _cancel_key(e), "_event": CANCELLED_EVENT}
 
 
 async def _event_pages(mgr: IntegrationManager, params: dict, max_pages: int) -> tuple[list[dict], str | None]:
@@ -384,7 +477,8 @@ async def gcal_change_feed(mgr: IntegrationManager, cursor: str | None) -> FeedB
     """Events created or changed since the stored sync token.
 
     No cursor: full sync to get a token (nothing emitted). 410 (token expired): full resync without
-    re-emitting old events. Events already over are skipped; cancelled ones come as ``cancelled_event``.
+    re-emitting old events. Events already over are skipped; repeating meetings use their next upcoming
+    date; cancelled ones come as ``cancelled_event`` with extra Google lookups capped per check.
     """
     if not cursor:
         return FeedBatch(cursor=await _full_sync_token(mgr), rebaselined=True)
@@ -397,20 +491,44 @@ async def gcal_change_feed(mgr: IntegrationManager, cursor: str | None) -> FeedB
         raise
     now = datetime.now(UTC)
     items: list[dict] = []
+    lookups = 0
+    deferred_cancels = False
+    bare_cancel_keys = [
+        _cancel_key(e) for e in raw
+        if e.get("id") and e.get("status") == "cancelled" and (not e.get("summary") or not e.get("start"))
+    ]
+    seen_cancels = await mgr.feeds.seen(PID, bare_cancel_keys) if bare_cancel_keys and hasattr(mgr, "feeds") else set()
     for e in raw:
-        if not e.get("id") or _ended(e, now):
+        if not e.get("id"):
             continue
         if e.get("status") == "cancelled":
-            if (gone := await cancelled_item(mgr, e, now)) is not None:
+            needs_lookup = not e.get("summary") or not e.get("start")
+            key = _cancel_key(e)
+            if needs_lookup:
+                if key in seen_cancels:
+                    continue
+                if lookups >= MAX_CANCEL_LOOKUPS:
+                    deferred_cancels = True
+                    continue
+                lookups += 1
+            gone = await cancelled_item(mgr, e, now, lookup=needs_lookup)
+            if gone is not None:
                 items.append(gone)
+            if needs_lookup and hasattr(mgr, "feeds") and (gone is None or gone.get("_key") != key):
+                # Record the raw feed key too (bare cancellations often omit `updated` until fetched),
+                # so the next sync while cursor is held back skips it without another Google request.
+                await mgr.feeds.claim(PID, [key], "feed")
             continue
-        item = normalize_event(e)
-        item["_key"] = f"{e['id']}:{e.get('updated')}"
-        item["_event"] = event_kind(e)
-        if _declined(e):
+        resolved, ended = _with_next_occurrence(e, now)
+        if ended:
+            continue
+        item = normalize_event(resolved)
+        item["_key"] = f"{resolved['id']}:{resolved.get('updated')}"
+        item["_event"] = event_kind(resolved)
+        if _declined(resolved):
             item["declined"] = True
         items.append(item)
-    return FeedBatch(cursor=token or cursor, items=items)
+    return FeedBatch(cursor=cursor if deferred_cancels else (token or cursor), items=items)
 
 
 class GCalendarPlugin(GooglePlugin):
@@ -448,8 +566,19 @@ class GCalendarPlugin(GooglePlugin):
         for i in items:
             i["_key"] = f"{i['id']}:{i.get('updated')}"
             i["_event"] = event_kind(i)
-        gone = [await cancelled_item(mgr, e, now) for e in res.get("items") or [] if e.get("id") and e.get("status") == "cancelled"]
-        return items + [i for i in gone if i is not None]
+        gone: list[dict] = []
+        lookups = 0
+        for e in res.get("items") or []:
+            if not e.get("id") or e.get("status") != "cancelled":
+                continue
+            needs_lookup = not e.get("summary") or not e.get("start")
+            allow_lookup = needs_lookup and lookups < MAX_CANCEL_LOOKUPS
+            if allow_lookup:
+                lookups += 1
+            item = await cancelled_item(mgr, e, now, lookup=allow_lookup)
+            if item is not None:
+                gone.append(item)
+        return items + gone
 
 
 __all__ = ["GCalendarPlugin", "event_blocked", "free_slots", "normalize_event"]

@@ -208,6 +208,130 @@ async def test_events_the_user_declined_say_so(app, keychain):
     assert [event_pre_filter(i, "gcalendar", "me@example.com") for i in polled] == [True, False]
 
 
+async def test_calendar_feed_uses_next_upcoming_date_for_repeating_meetings(app, keychain):
+    """A changed repeating meeting whose first date is in the past still emits with its next upcoming date (#601)."""
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    await mgr.feeds.save("gcalendar", cursor="s1")
+    now = datetime.now(UTC)
+    past_start = (now - timedelta(days=60)).replace(minute=0, second=0, microsecond=0)
+    active_series = {
+        **cal_event("rec1", "Design sync", created=past_start, updated=now, start=past_start),
+        "recurrence": ["RRULE:FREQ=WEEKLY"],
+    }
+    ended_series = {
+        **cal_event("rec_done", "Old bootcamp", created=past_start, updated=now, start=past_start),
+        "recurrence": ["RRULE:FREQ=WEEKLY;COUNT=2"],
+    }
+    all_day_start = (now - timedelta(days=30)).date()
+    all_day_series = {
+        "id": "rec_day",
+        "summary": "Monthly review",
+        "status": "confirmed",
+        "created": past_start.isoformat().replace("+00:00", "Z"),
+        "updated": now.isoformat().replace("+00:00", "Z"),
+        "start": {"date": all_day_start.isoformat()},
+        "end": {"date": (all_day_start + timedelta(days=1)).isoformat()},
+        "recurrence": ["RRULE:FREQ=WEEKLY"],
+        "organizer": {"email": "jane@example.com"},
+    }
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(
+            return_value=httpx.Response(200, json={"items": [active_series, ended_series, all_day_series], "nextSyncToken": "s2"})
+        )
+        async with app.bus.subscribe() as q:
+            res = await mgr.feeds.sync("gcalendar")
+            events = source_items(drain(q))
+    assert res == {"ok": True, "emitted": 2, "rebaselined": False}
+    emitted = {i["id"]: i for b in events for i in b["items"]}
+    assert set(emitted) == {"rec1", "rec_day"}
+    next_dt = datetime.fromisoformat(emitted["rec1"]["start"])
+    assert next_dt >= now - timedelta(hours=1)
+    assert next_dt < now + timedelta(days=8)
+    assert emitted["rec1"]["recurrence"] == ["RRULE:FREQ=WEEKLY"]
+    assert emitted["rec_day"]["start"] >= now.date().isoformat()
+
+
+async def test_calendar_feed_caps_bare_cancellation_lookups_per_check(app, keychain, monkeypatch):
+    """Extra Google requests for bare cancellations are capped per check; the rest wait for the next check (#601)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 3)
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    await mgr.feeds.save("gcalendar", cursor="s1")
+    now = datetime.now(UTC)
+    soon = now + timedelta(hours=4)
+
+    bare = [{"id": f"c{i}", "status": "cancelled", "updated": now.isoformat()} for i in range(1, 8)]
+    details = {}
+    for i in range(1, 8):
+        ev = cal_event(f"c{i}", f"Meeting {i}", created=now, updated=now, start=soon, status="cancelled")
+        ev["organizer"] = {"email": "me@example.com", "self": True} if i == 2 else {"email": "jane@example.com"}
+        details[f"c{i}"] = ev
+
+    lookup_hits: list[str] = []
+
+    def lookup_handler(request: httpx.Request) -> httpx.Response:
+        eid = request.url.path.rsplit("/", 1)[-1]
+        lookup_hits.append(eid)
+        return httpx.Response(200, json=details[eid])
+
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(
+            return_value=httpx.Response(200, json={"items": bare, "nextSyncToken": "s2"})
+        )
+        router.get(host=CAL, path__regex=rf"^{EVENTS}/c\d+$").mock(side_effect=lookup_handler)
+        async with app.bus.subscribe() as q:
+            r1 = await mgr.feeds.sync("gcalendar")
+            s1_state = await mgr.feeds.state("gcalendar")
+            r2 = await mgr.feeds.sync("gcalendar")
+            s2_state = await mgr.feeds.state("gcalendar")
+            r3 = await mgr.feeds.sync("gcalendar")
+            s3_state = await mgr.feeds.state("gcalendar")
+            emitted = [i["id"] for b in source_items(drain(q)) for i in b["items"]]
+
+    # Check 1: c1..c3 looked up (c2 is user's own -> 2 emitted), cursor stays at s1.
+    assert r1["emitted"] == 2 and s1_state["cursor"] == "s1"
+    # Check 2: c4..c6 looked up (c1..c3 skipped with 0 extra requests), cursor still s1.
+    assert r2["emitted"] == 3 and s2_state["cursor"] == "s1"
+    # Check 3: c7 looked up, all done -> cursor advances to s2.
+    assert r3["emitted"] == 1 and s3_state["cursor"] == "s2"
+    assert lookup_hits == ["c1", "c2", "c3", "c4", "c5", "c6", "c7"]
+    assert emitted == ["c1", "c3", "c4", "c5", "c6", "c7"]
+
+
+async def test_calendar_poll_caps_bare_cancellation_lookups(app, keychain, monkeypatch):
+    """Polling also caps extra Google GET lookups for bare cancellations (#601)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 2)
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    now = datetime.now(UTC)
+    soon = now + timedelta(hours=3)
+    bare = [{"id": f"p{i}", "status": "cancelled", "updated": now.isoformat()} for i in range(1, 6)]
+
+    lookup_hits: list[str] = []
+
+    def lookup_handler(request: httpx.Request) -> httpx.Response:
+        eid = request.url.path.rsplit("/", 1)[-1]
+        lookup_hits.append(eid)
+        ev = cal_event(eid, f"Event {eid}", created=now, updated=now, start=soon, status="cancelled")
+        ev["organizer"] = {"email": "jane@example.com"}
+        return httpx.Response(200, json=ev)
+
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(return_value=httpx.Response(200, json={"items": bare}))
+        router.get(host=CAL, path__regex=rf"^{EVENTS}/p\d+$").mock(side_effect=lookup_handler)
+        polled = await mgr.poll_source("gcalendar", None)
+
+    assert lookup_hits == ["p1", "p2"]
+    assert len(polled) == 5
+    assert polled[0]["summary"] == "Event p1" and polled[1]["summary"] == "Event p2"
+    assert polled[2]["summary"] == ""
+
+
 # ----------------------------------------------------------------------------- poll + feed dedupe
 async def test_poll_and_feed_never_emit_the_same_item_twice(app, keychain):
     mgr = app.integrations

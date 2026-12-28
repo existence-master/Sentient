@@ -25,6 +25,7 @@ _BULK_RE = re.compile(
 )
 _LINK_RE = re.compile(r"(https?://[^/\s?#]+)\S*", re.IGNORECASE)
 _ANSWER_RE = re.compile(r"\b(now|wait)\b", re.IGNORECASE)
+_INSTANCE_RE = re.compile(r"^(.+)_\d{8}(?:T\d{6}Z)?$")
 _DUE_KEYS = ("deadline", "due_at", "due", "due_date")
 
 
@@ -142,6 +143,26 @@ def is_cancelled(item: dict) -> bool:
     return str(item.get("status") or "").lower() == "cancelled"
 
 
+def calendar_series_id(item: dict) -> str | None:
+    """Series id of a recurring calendar instance (explicit ``recurring_event_id`` or Google's ``<id>_YYYYMMDD...``)."""
+    if item.get("recurring_event_id"):
+        return str(item["recurring_event_id"]).strip() or None
+    eid = str(item.get("id") or "").strip()
+    m = _INSTANCE_RE.match(eid)
+    return m.group(1) if m else None
+
+
+def calendar_group_key(item: dict) -> str | None:
+    """Grouping key for calendar changes arriving together: same series, else same organizer, else same title."""
+    if sid := calendar_series_id(item):
+        return f"series:{sid}"
+    if org := str(item.get("organizer_email") or "").strip().lower():
+        return f"organizer:{org}"
+    if title := " ".join(str(item.get("summary") or "").lower().split()):
+        return f"summary:{title}"
+    return None
+
+
 def _subject(item: dict) -> str:
     text = str(item.get("subject") or item.get("name") or "")
     return " ".join(re.sub(r"^(\s*(re|fwd?)\s*:)+", "", text, flags=re.IGNORECASE).lower().split())
@@ -161,8 +182,9 @@ def fingerprint(item: dict, kind: str) -> str:
     subject or its words. The same message sent again has the same fingerprint, also when its links carry other tracking
     codes (only a link's site counts)."""
     if kind == "gcalendar":
+        recurrence = ",".join(str(r) for r in (item.get("recurrence") or ()))
         parts: Iterable[Any] = (item.get("summary"), _instant(item.get("start")), _instant(item.get("end")), item.get("location"),
-                                "cancelled" if is_cancelled(item) else "")
+                                "cancelled" if is_cancelled(item) else "", recurrence)
     else:
         words = _LINK_RE.sub(r"\1", str(item.get("body") or item.get("snippet") or item.get("summary") or ""))
         parts = (item.get("sender_email") or item.get("from"), _subject(item), words)
