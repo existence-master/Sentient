@@ -115,6 +115,8 @@ async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict
     provider = cfg.search_provider
     note = None
     results: list[dict] | None = None
+    if provider == "searxng" and not cfg.searxng_url:
+        raise IntegrationError("Add your SearXNG address in Settings > Integrations, or pick another web search.")
     try:
         if provider == "brave":
             c = await mgr.get_credentials("brave_search") if await mgr.is_connected("brave_search") else None
@@ -132,10 +134,7 @@ async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict
             c = await mgr.get_credentials("youcom") if await mgr.is_connected("youcom") else None
             results = await youcom_search((c or {}).get("api_key") or None, query, n)
         elif provider == "searxng":
-            if cfg.searxng_url:
-                results = await searxng_search(cfg.searxng_url, query, n)
-            else:
-                note = "No SearXNG URL is set; used DuckDuckGo instead."
+            results = await searxng_search(cfg.searxng_url, query, n)
     except (httpx.HTTPError, IntegrationError, ValueError, AttributeError, TypeError, KeyError) as exc:
         # the last four: an answer that isn't JSON, or not in the shape we expect
         note = _failure(provider, exc)
@@ -144,7 +143,14 @@ async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict
         note += " Used DuckDuckGo instead."
     if results is None:
         provider = "duckduckgo"
-        results = await ddg_search(query, n)
+        try:
+            results = await ddg_search(query, n)
+        except Exception as exc:
+            if not note:
+                raise
+            log.warning("the DuckDuckGo fallback failed: %s", type(exc).__name__)
+            why = note.removesuffix(" Used DuckDuckGo instead.")
+            raise IntegrationError(f"{why} DuckDuckGo didn't answer either. Try again in a moment.") from None
     out: dict = {"query": query, "provider": provider, "results": results}
     if note:
         out["note"] = note

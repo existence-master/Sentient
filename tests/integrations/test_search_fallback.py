@@ -69,3 +69,24 @@ async def test_your_own_searxng_is_never_replaced(app, ctx, ddg):
         router.get(url__startswith="https://search.example.com").mock(return_value=httpx.Response(502))
         res = await app.registry.get("web_search").call(ctx, {"query": "private question"})
     assert ddg == [] and "SearXNG server answered with an error (502)" in res["error"]
+
+
+async def test_searxng_without_an_address_asks_for_it(app, ctx, ddg):
+    app.config.integrations.search_provider = "searxng"
+    app.config.integrations.searxng_url = ""
+    res = await app.registry.get("web_search").call(ctx, {"query": "private question"})
+    assert ddg == [] and "Add your SearXNG address" in res["error"]
+
+
+async def test_when_the_fallback_fails_too_the_first_reason_stays(app, ctx, monkeypatch):
+    async def down(query, n):
+        raise RuntimeError("rate limited")
+
+    monkeypatch.setattr(search, "ddg_search", down)
+    app.config.integrations.search_provider = "google_cse"
+    await _connect(app, "google_cse", {"api_key": KEY, "cx": "cx"})
+    with respx.mock() as router:
+        router.get(url__startswith=search.GOOGLE_CSE_URL).mock(return_value=httpx.Response(403))
+        res = await app.registry.get("web_search").call(ctx, {"query": "x"})
+    assert "January 1, 2027" in res["error"] and "DuckDuckGo didn't answer either" in res["error"]
+    assert "Used DuckDuckGo" not in res["error"] and KEY not in str(res)
