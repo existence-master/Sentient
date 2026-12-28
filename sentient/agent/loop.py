@@ -377,6 +377,85 @@ def browser_click_history(rows: list[dict]) -> list[dict]:
     return out
 
 
+def action_call_history(rows: list[dict], registry) -> list[dict]:
+    """Completed action-tool outcomes in stored chat history, oldest first (#492)."""
+    calls: dict[str, dict] = {}
+    others: dict[str, Any] = {}  # calls of tools with no clear outcome: one may have done the action its own way
+    out: list[dict] = []
+    for row in rows:
+        if row.get("role") == "assistant":
+            for call in _normalize_tool_calls(row.get("tool_calls")):
+                tool = registry.get(call["function"]["name"]) if registry is not None else None
+                kind = outcomes.kind_of(tool)
+                if kind not in outcomes.KINDS:
+                    others[call["id"]] = tool
+                else:
+                    calls[call["id"]] = {
+                        "kind": kind,
+                        "targets": outcomes.targets_of(
+                            kind, _arguments(call["function"].get("arguments"))
+                        ),
+                    }
+            continue
+        if row.get("role") != "tool":
+            continue
+        call_id = str(row.get("tool_call_id") or "")
+        call = calls.pop(call_id, None)
+        raw = str(row.get("content") or "")
+        if call is None:
+            if (tool := others.pop(call_id, None)) is not None:
+                try:
+                    res, _ = json.JSONDecoder().raw_decode(raw.lstrip())
+                except ValueError:  # cut short: it may well have worked, so it counts as unsure
+                    res = {}
+                res = res if isinstance(res, dict) else {}
+                failed = bool(res.get("declined") or _error_text(res)) or outcomes.result_problem(res) is not None
+                if not failed and outcomes.untracked_action(tool, res):
+                    out.append({"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False, "targets": []})
+            continue
+        body = raw.lstrip()
+        try:
+            # a stored result can carry text after the JSON: the loop appends the outcome note when the
+            # read-back disagrees (#386), and long results get a cut marker. Decode the leading JSON and
+            # judge what follows on its own.
+            res, end = json.JSONDecoder().raw_decode(body)
+        except (TypeError, ValueError):
+            # a result cut mid-JSON does not decode: preserve an explicit outcome flag that appears
+            # before the cut, and treat the rest as unknown, not a failure (#495 review)
+            res, end = {}, 0
+            if match := re.search(r'"ok"\s*:\s*(true|false)\b', body):
+                res["ok"] = match.group(1) == "true"
+            if match := re.search(r'"error"\s*:\s*"((?:[^"\\]|\\.)*)"', body):
+                with contextlib.suppress(ValueError):
+                    res["error"] = json.loads(f'"{match.group(1)}"')
+            if re.search(r'"declined"\s*:\s*true\b', body):
+                res["declined"] = True
+        if isinstance(res, dict) and (rule_levels.is_handed_off(res) or res.get("try_run")):
+            continue  # prepared or noted, never done: neither proof it happened nor that it was refused
+        tail = body[end:].strip()
+        cut_json = end == 0 and "[Result cut:" in body
+        # an appended outcome note means the read-back said it did not work: never a success later. A cut
+        # marker ("[Result cut: ...]") says nothing about the outcome and stays a success, so a true reply
+        # is never corrected for it; the note can also follow the cut marker, so it is checked on its own.
+        noted_failure = "[Sentient checked afterwards" in tail or (
+            bool(tail) and not tail.startswith("[Result") and not cut_json
+        )
+        declined = isinstance(res, dict) and bool(res.get("declined"))
+        err = _error_text(res)
+        call.update(
+            declined=declined,
+            # the check semantics: no problem found means it worked (#165); a terse stored result
+            # errs toward never correcting a true reply
+            ok=not declined and not err and not noted_failure and outcomes.result_problem(res) is None,
+            # a stored error is definite evidence the call failed (the tool returned it, e.g. a server
+            # refusal), so it reads "couldn't send", not "couldn't confirm": only a tool that did not
+            # finish is uncertain, since its effect may still have happened (#495 review)
+            uncertain=not declined and bool(err) and err.startswith("tool did not finish"),
+        )
+        out.append(call)
+    return out
+
+
 def is_tool_format_error(exc: Exception) -> bool:
     """True when the provider rejected the request because the model cannot do tool calling
     (e.g. an old Ollama model template emitting malformed tool calls)."""
@@ -479,6 +558,16 @@ class LoopResult:
     browser_clicks: list[dict] = field(default_factory=list)
     # completed browser clicks from earlier chat turns, consulted only for an explicit reference to one (#402)
     browser_click_history: list[dict] = field(default_factory=list)
+    # action calls with a clear outcome attempted in this run, recorded by code so a final reply cannot invent
+    # one (#492): send email/message, file write, calendar create, Home Assistant calls
+    action_calls: list[dict] = field(default_factory=list)
+    # completed action calls from earlier chat turns, consulted only for an explicit reference to one (#492)
+    action_call_history: list[dict] = field(default_factory=list)
+    # False when the loaded chat history doesn't cover the whole session: a missing record then means "unsure",
+    # never "never made" (#492 review)
+    action_history_complete: bool = True
+    # what the user wrote this turn: a text they asked for is theirs, never the assistant's claim (#492)
+    requests: list[str] = field(default_factory=list)
 
 
 def _hosts(raw: Any) -> set[str]:
@@ -943,6 +1032,7 @@ class Agent:
                         yield e
                     if source == "chat" and not unprompted:
                         ctx.user_words.append(text)  # the user's own words count for "Only if I asked" (#140)
+                        result.requests.append(text)
             text_acc = ""
             think_acc = ""
             shown = 0  # characters of text_acc streamed so far; a possible written-out tool call is held back (#532)
@@ -1061,6 +1151,7 @@ class Agent:
                             yield e
                         if source == "chat" and not unprompted:
                             ctx.user_words.append(text)
+                            result.requests.append(text)
                     continue
                 if pending and steer is not None:
                     steer.restore(pending)  # no rounds left: the caller starts a new turn with them
@@ -1079,10 +1170,20 @@ class Agent:
                     result.from_findings = True
                     log.info("%s: the model gave no answer after its tool calls; answering from the results", source)
                     yield TextDelta(text=text_acc, **ev)
+                asked = {"requests": result.requests, "user_name": self.config.assistant.user_name}
                 note = outcomes.unmade_browser_click_note(
-                    text_acc, result.browser_clicks, result.browser_click_history
+                    text_acc, result.browser_clicks, result.browser_click_history, **asked
                 )
                 # the model may copy an earlier correction from the chat into its reply: one is enough
+                if note and f"Correction: {note}" not in text_acc:
+                    correction = f"\n\nCorrection: {note}"
+                    text_acc += correction
+                    yield TextDelta(text=correction, **ev)
+                note = outcomes.unmade_action_note(
+                    text_acc, result.action_calls, result.action_call_history,
+                    history_complete=result.action_history_complete, **asked,
+                )
+                # the model may copy an earlier correction from the chat into its reply: one is enough (#488)
                 if note and f"Correction: {note}" not in text_acc:
                     correction = f"\n\nCorrection: {note}"
                     text_acc += correction
@@ -1221,7 +1322,19 @@ class Agent:
 
         result.hit_step_limit = True
         result.text = text_acc or "I reached the step limit before finishing. Tell me how to continue."
-        note = outcomes.unmade_browser_click_note(result.text, result.browser_clicks, result.browser_click_history)
+        asked = {"requests": result.requests, "user_name": self.config.assistant.user_name}
+        note = outcomes.unmade_browser_click_note(
+            result.text, result.browser_clicks, result.browser_click_history, **asked
+        )
+        if note and f"Correction: {note}" not in result.text:
+            correction = f"\n\nCorrection: {note}"
+            result.text += correction
+            yield TextDelta(text=correction, **ev)
+        note = outcomes.unmade_action_note(
+            result.text, result.action_calls, result.action_call_history,
+            history_complete=result.action_history_complete, **asked,
+        )
+        # the model may copy an earlier correction from the chat into its reply: one is enough (#488)
         if note and f"Correction: {note}" not in result.text:
             correction = f"\n\nCorrection: {note}"
             result.text += correction
@@ -1799,6 +1912,9 @@ class Agent:
         check = await self._check_outcome(p, res, is_error, ctx) if ran else None
         if check is not None:
             result.checks.append(check)
+        if (action := outcomes.action_call(p.tool, tc.arguments, res, ran=ran, declined=declined,
+                                           is_error=is_error, err=err, check=check)) is not None:
+            result.action_calls.append(action)  # the run's own record, so a reply cannot invent the action (#492)
         if (is_error or err) and err != DECLINED:
             result.tool_errors.append({"name": tc.name, "error": err or str(res)[:500]})
         elif check is not None and check.get("ok") is False:  # the call said it worked but did not (#165)
@@ -2060,7 +2176,7 @@ class Agent:
                 del self._steers[session_id]
             return left
 
-        result = LoopResult()
+        result = LoopResult(requests=[user_text])
         partial = ""
         unfinished_calls: set[str] = set()
 
@@ -2101,6 +2217,10 @@ class Agent:
             history = await self.store.recent_messages(session_id, self.config.chat.history_window)
             convo = self.mark_outside_messages(history_to_openai(history, api_turn=bool(api_source)))
             result.browser_click_history.extend(browser_click_history(history))
+            result.action_call_history.extend(action_call_history(history, self.registry))
+            # the history window may not reach the session's first message: a missing record is then "unsure",
+            # never proof the action never happened (#492 review)
+            result.action_history_complete = await self.store.count_messages(session_id) <= len(history)
 
             # Replace the just-stored user message with the rich version (attachments inlined).
             # Keep the stored user message unchanged. Add the current time to the
@@ -2605,7 +2725,11 @@ class Agent:
         without memory never looks: which claims it corrects would tell what is stored (#551)."""
         if result.error or not result.text:
             return ""
-        claim = outcomes.unmade_memory_claim(result.text, result.memory_saves)
+        claim = outcomes.unmade_memory_claim(
+            result.text, result.memory_saves, requests=result.requests, user_name=self.config.assistant.user_name
+        )
+        if claim and outcomes.unmade_action_note(claim, result.action_calls):
+            return ""  # "I've saved it." after a declined file write: the action check (#492) already corrected it
         if not claim or (memory_allowed and await self._memory_backs(claim)):
             return ""
         note = outcomes.MEMORY_NOT_SAVED_INCOGNITO if incognito else outcomes.MEMORY_NOT_SAVED

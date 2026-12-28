@@ -25,7 +25,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
-      - run: uvx ruff@0.17.3 check sentient tests packaging
+      - name: uv.lock matches pyproject.toml
+        run: |
+          if ! uv lock --check; then
+            echo "::error title=uv.lock is out of date::pyproject.toml and uv.lock don't match. Run 'uv lock' and commit uv.lock (docs/DEVELOPING.md, Python packages)."
+            exit 1
+          fi
+      - name: Ruff
+        # the version in uv.lock, so there is one place to update it
+        run: |
+          version=$(python3 -c "import tomllib; print(*{p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'ruff'})")
+          uvx "ruff@$version" check sentient tests packaging
 
   engine:
     name: Engine tests (${{ matrix.os }})
@@ -47,7 +57,10 @@ jobs:
           enable-cache: true
           activate-environment: true
       - name: Install
-        run: uv pip install -e ".[dev,voice,node,whatsapp]" keyrings.alt
+        # exactly the versions in uv.lock; newest-packages.yaml tries the newest ones once a week
+        run: uv sync --locked --extra dev --extra voice --extra node --extra whatsapp --group ci
+      - name: Installed versions
+        run: uv pip freeze
       - name: Test
         # one worker per CPU: in one process the Windows job took 35 to 43 minutes. A failed test runs once more
         # (--reruns 1); the next step lists every test that needed it, so flakes are seen and get an issue.

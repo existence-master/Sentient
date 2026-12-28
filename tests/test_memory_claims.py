@@ -108,7 +108,6 @@ async def test_a_failed_memory_call_does_not_back_the_claim(config, isolated_hom
     "I didn\u2019t save that as a memory.",
     "Nothing was saved to memory.",
     "I haven't saved that you wake up at 7 yet.",
-    "I've saved the file to notes.md.",  # a file save is #492's to check, never a memory claim
     "I saved the report to your Documents folder.",
     "I've set a reminder for 7 a.m.",
     "I've saved that as a task for 7 a.m.",
@@ -125,6 +124,19 @@ async def test_replies_that_claim_no_memory_save_are_left_alone(config, isolated
         sid = await s.store.create_session(channel="cli")
         text, _ = await _turn(s, sid, "remember that I wake up at 7 a.m.")
         assert text == reply
+    finally:
+        await s.stop()
+
+
+async def test_a_file_save_claim_is_the_action_checks_not_the_memory_checks(config, isolated_home):
+    """A file save is #492's to check, never a memory claim: no memory note, the action correction instead."""
+    reply = "I've saved the file to notes.md."
+    llm = FakeProvider(replies=[reply])
+    s = await _app(config, isolated_home, llm, "file-save")
+    try:
+        sid = await s.store.create_session(channel="cli")
+        text, _ = await _turn(s, sid, "remember that I wake up at 7 a.m.")
+        assert text == reply + "\n\nCorrection: I didn't write the file, so nothing changed."
     finally:
         await s.stop()
 
