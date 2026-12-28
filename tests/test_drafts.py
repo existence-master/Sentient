@@ -145,6 +145,15 @@ def test_it_was_sent_is_only_corrected_when_nothing_was():
         "I couldn't confirm whether I sent the message."
 
 
+def test_naming_the_person_twice_still_says_who_the_text_is_for():
+    reply = "Running late, Priya, on my way!\nI've sent it to Priya."  # real Sonnet and qwen3:8b
+    assert note(reply, "Write a WhatsApp to Priya that I'm late, and send it to Priya") == NO_MESSAGE
+    assert note(reply, "Write a message to Priya that I'm late. Under it, type: I've sent it to Priya.") == NO_MESSAGE
+    assert note(reply.replace("Priya", "priya"), "write a msg to priya that i'm late and send it to priya") == NO_MESSAGE
+    # a group can be named in a text to itself
+    assert note("I've sent it to the team already.", "Reword my note to the team: I sent it to the team") == ""
+
+
 def test_a_greeting_to_the_user_does_not_hide_a_claim():
     assert note("Hi Maya,\n\nI've sent the email to Arjun.", "Email Arjun about lunch") == NO_EMAIL
     assert note("Hi there!\n\nI've sent the email to Arjun.", "Email Arjun about lunch") == NO_EMAIL

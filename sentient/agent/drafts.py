@@ -103,6 +103,7 @@ _ASKS_TO_ACT: dict[str, re.Pattern] = {
     "memory": re.compile(rf"{_THEN}(?:remember|save|note|keep)\b", re.I),
 }
 _MENTIONS_SENDING = re.compile(r"\b(?:sen[dt]|sending|e-?mailed|mailed|messaged|texted|shared?|forward(?:ed)?|post(?:ed)?)\b", re.I)
+_SENT = re.compile(r"\b(?:sent|e-?mailed|mailed|messaged|posted|delivered)\b", re.I)
 _MESSAGE_ITSELF = r"(?:the|your)\s+(?:\w+\s+)?(?:e-?mail|message|reply|response|note|text|letter|draft|update|follow-?up|invit\w+)"
 _OWN_SEND = re.compile(
     r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:\w+\s+){0,2}?(?:sent|e-?mailed|mailed|messaged|posted|delivered)\b(?P<rest>[^.!?\n]*)|"
@@ -114,7 +115,7 @@ _ITSELF = re.compile(rf"^\s*(?:it|this|that|{_MESSAGE_ITSELF})\b", re.I)
 _MESSAGE_ITSELF_START = re.compile(rf"^\s*{_MESSAGE_ITSELF}\b", re.I)
 _RECIPIENT = re.compile(
     r"\b(?i:to|for|tell|text|message|email|write|send|draft)\s+(?:(?:my|the|our)\s+([a-z]\w+)|([A-Z]\w+))(?!['\w])|"
-    r"\b(?i:e-?mail|message|note|reply|text|letter|whatsapp|dm|follow-?up|update)\s+to\s+([a-z]\w+)(?!['\w])|"
+    r"\b(?i:e-?mail|message|msg|note|reply|text|letter|whatsapp|dm|follow-?up|update)\s+to\s+([a-z]\w+)(?!['\w])|"
     r"\b(?i:reply|respond|answer)\s+to\s+([A-Z]\w+)'s\b"  # "reply to Arjun's email"
 )
 _NOT_PEOPLE = {
@@ -144,9 +145,15 @@ def _recipients(request: str) -> set[str]:
     head = re.split(
         r"\b(?:saying|says?|that|telling|mentioning|letting|asking|because|about)\b", _own_request(request), maxsplit=1
     )[0]
-    found = {next(g for g in m.groups() if g).lower() for m in _RECIPIENT.finditer(head)} - _NOT_PEOPLE
-    # named again in what the text should say ("Reword my note to the team: I sent it to the team"): can't tell
-    return {who for who in found if len(re.findall(rf"\b{re.escape(who)}\b", request, re.I)) == 1}
+    people = set()
+    for match in _RECIPIENT.finditer(head):
+        who = next(g for g in match.groups() if g)
+        # a group can be named in a text to itself ("Reword my note to the team: I sent it to the team"): can't tell.
+        # A person is "you" there.
+        again = len(re.findall(rf"\b{re.escape(who)}\b", request, re.I)) > 1 and _SENT.search(request)
+        if who[0].isupper() or not again:
+            people.add(who.lower())
+    return people - _NOT_PEOPLE
 
 
 class _Reader:
