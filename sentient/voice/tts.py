@@ -23,6 +23,7 @@ from typing import Any
 
 import httpx
 
+from sentient.speech.engines import run_kokoro, warm_up_kokoro
 from sentient.voice.audio import (
     float_to_wav,
     pcm16_to_float,
@@ -270,7 +271,7 @@ class SystemTTS(TTSProvider):
         if not self._pyttsx3_failed:
             self._engine()  # SAPI5/COM start-up takes ~0.5-1 s the first time
 
-    async def prepare(self) -> AsyncIterator[dict[str, Any]]:
+    async def prepare(self, download: bool = True) -> AsyncIterator[dict[str, Any]]:
         try:
             await self._worker().submit(self._warm_job)
         except Exception as exc:  # synthesis falls back on its own; warming is best effort
@@ -299,9 +300,6 @@ KOKORO_MODELS = {
     "int8": "kokoro-v1.0.int8.onnx",
 }
 KOKORO_VOICES_FILE = "voices-v1.0.bin"
-KOKORO_DEFAULT_VOICE = "af_heart"
-# first letter of a voice id is its language
-KOKORO_LANG = {"a": "en-us", "b": "en-gb", "e": "es", "f": "fr-fr", "h": "hi", "i": "it", "p": "pt-br", "j": "ja", "z": "cmn"}
 KOKORO_LANG_NAME = {"a": "en-US", "b": "en-GB", "e": "es", "f": "fr-FR", "h": "hi", "i": "it", "p": "pt-BR", "j": "ja", "z": "zh"}
 KOKORO_KNOWN_VOICES = [
     "af_heart", "af_bella", "af_nicole", "af_sarah", "af_sky", "af_nova", "af_river", "af_alloy",
@@ -362,38 +360,26 @@ class KokoroTTS(TTSProvider):
                     from kokoro_onnx import Kokoro
                 except ImportError as exc:  # installed builds ship without the optional voice extras
                     raise VoiceError(missing_extra(
-                        "The Kokoro voice isn't part of the installed app. Pick the system voice or a cloud voice in "
-                        "Settings > Voice.",
+                        # the installed app speaks with the speech pack instead (sentient.voice.program)
+                        "The Kokoro voice needs the speech pack. Download it in Settings > Voice.",
                         "The Kokoro voice needs the voice extras. Install them with: "
                         "uv pip install -e .[voice], or pick the system voice in Settings > Voice.",
                     )) from exc
 
                 started = time.perf_counter()
                 kokoro = Kokoro(str(self.model_path), str(self.voices_path))
-                try:  # onnxruntime's first run is slow; pay it while loading, not on the first reply
-                    kokoro.create("Hi.", voice=self._resolve_voice(kokoro, self.voice), speed=1.0, lang="en-us")
+                try:
+                    warm_up_kokoro(kokoro, self.voice)
                 except Exception as exc:
                     log.debug("kokoro warm-up failed: %s", exc)
                 self._kokoro = kokoro
                 log.info("kokoro %s loaded in %.1fs", self.variant, time.perf_counter() - started)
             return self._kokoro
 
-    @staticmethod
-    def _resolve_voice(k: Any, voice: str) -> str:
-        wanted = (voice or "").strip()
-        available = set(k.get_voices())
-        if wanted in available:
-            return wanted
-        return KOKORO_DEFAULT_VOICE if KOKORO_DEFAULT_VOICE in available else sorted(available)[0]
-
     def _synth(self, text: str, voice: str) -> bytes:
-        k = self._load()
-        vid = self._resolve_voice(k, voice)
-        lang = KOKORO_LANG.get(vid[:1], "en-us")
-        audio, sr = k.create(text, voice=vid, speed=float(self.speed), lang=lang)
-        return float_to_wav(audio, sr)
+        return float_to_wav(*run_kokoro(self._load(), text, voice, self.speed))
 
-    async def prepare(self) -> AsyncIterator[dict[str, Any]]:
+    async def prepare(self, download: bool = True) -> AsyncIterator[dict[str, Any]]:
         if self._prepare_lock is None:
             self._prepare_lock = asyncio.Lock()
         async with self._prepare_lock:
@@ -566,14 +552,17 @@ class ElevenLabsTTS(TTSProvider):
         return self._voices_cache
 
 
-def build_tts(config: Any) -> TTSProvider:
-    """``config`` is the root SentientConfig."""
+LocalKokoro = Callable[[str, float, str], TTSProvider]  # (voice, speed, variant)
+
+
+def build_tts(config: Any, kokoro: LocalKokoro = KokoroTTS) -> TTSProvider:
+    """``config`` is the root SentientConfig. ``kokoro`` makes the Kokoro voice, see ``build_stt``."""
     v = config.voice
     if v.tts_provider == "system" or (config.models.local_only and v.tts_provider in {"openai", "elevenlabs"}):
         # Local only (#148): replies are never read aloud by a cloud service; the system voice speaks instead
         return SystemTTS(v.tts_voice if v.tts_provider == "system" else "", v.tts_speed)
     if v.tts_provider == "kokoro":
-        return KokoroTTS(v.tts_voice, v.tts_speed, v.kokoro_variant)
+        return kokoro(v.tts_voice, v.tts_speed, v.kokoro_variant)
     if v.tts_provider == "openai":
         pc = config.models.providers.get("openai")
         return OpenAITTS(v.tts_voice, v.tts_speed, v.tts_model, pc.api_base if pc is not None else None)
