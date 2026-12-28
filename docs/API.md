@@ -2857,6 +2857,9 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
 ### Hooks other packages rely on
 - Before compressing old turns, `run_turn` calls the memory package's
   `FactMemory.flush_conversation(transcript: str, user_name: str) -> list[dict]` so durable facts survive compression.
+- The summary (`sessions.context_summary`, `agent/chat_summary.py`) starts with the user's own standing instructions, copied
+  word for word by code (#576), then the model's part under fixed headings. A failed or empty summary leaves it and
+  `context_upto` as they are: the older turns stay in what the model reads and the next reply tries again.
 - The system prompt includes `await app.user_model.context_for(user_text)` (a short markdown block, may be empty).
 - `chat.turn_completed` data: `{session_id, turn_id, tool_calls, tool_errors, skills_viewed: [name], user_text, reply}`.
   Task runs publish `task.run_finished` `{task_id, run_id, status, tool_errors, skills_viewed}`.
