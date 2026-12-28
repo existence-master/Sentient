@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -321,3 +322,10 @@ async def test_a_power_cut_while_sending_now_sends_it_once(app, monkeypatch):
     assert (await rows(app))[0]["status"] == "pending" and len(await notes(app)) == 1
     with pytest.raises(SuggestionError):
         await app.proactivity.act_on_suggestion("missing", "dismiss")
+
+
+async def test_the_minute_check_never_waits_for_a_brief_being_made(app):
+    await suggest(app, NEWSLETTER, READ_IT)
+    async with app.proactivity.held_lock:
+        await asyncio.wait_for(app.proactivity.check_held(), 2)
+    assert (await rows(app))[0]["status"] == "held"

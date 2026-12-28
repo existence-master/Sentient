@@ -1119,6 +1119,8 @@ class ProactiveEngine(Service):
         """Every minute: finish or take back what a brief was showing when the power went, tell now what can no longer
         wait for the next brief, and list the rest quietly when no brief is coming any more."""
         now = now or datetime.now(UTC)
+        if self.held_lock.locked():  # a brief is being made and may wait for the model: look again in a minute
+            return
         async with self.held_lock:
             store = self.app.store
             for r in await store.fetchall(
