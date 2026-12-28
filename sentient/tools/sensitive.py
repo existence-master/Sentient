@@ -20,6 +20,7 @@ chooses those words. A ``Finding`` keeps the last four characters only, so nothi
 
 from __future__ import annotations
 
+import bisect
 import html
 import re
 from collections.abc import Iterator
@@ -197,7 +198,8 @@ def _spans(text: str) -> Iterator[tuple[int, int, str, bool]]:
     postal = [m.span() for m in _POSTAL.finditer(text)]
 
     def in_postal(start: int) -> bool:
-        return any(a <= start < b for a, b in postal)
+        i = bisect.bisect_right(postal, (start, len(text) + 1)) - 1  # the last one that starts at or before it
+        return i >= 0 and start < postal[i][1]
 
     pos = 0
     while (m := _CARD_GROUPED.search(text, pos)) is not None:
@@ -312,6 +314,7 @@ def _texts(value: Any, key: str = "") -> Iterator[str]:
     ``{"passport_number": "..."}`` reads "passport number: ..."."""
     if isinstance(value, dict):
         for k, v in value.items():
+            yield str(k)  # sent as well, whatever its value is
             yield from _texts(v, _key_words(k))
     elif isinstance(value, list | tuple | set | frozenset):
         for v in value:

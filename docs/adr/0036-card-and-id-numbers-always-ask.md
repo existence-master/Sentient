@@ -18,7 +18,7 @@ time: a question about every order number would teach people to press Allow.
   IBANs, Aadhaar and PAN (India), US Social Security numbers and passports. A kind with a checksum must pass it; one
   without needs its own shape or its name right before it. Bare numbers that are usually something else (12 digits,
   17 to 19 digits, 9 digits) need grouping or a name.
-- **A word can add a finding, never remove one.** A number that passes its check asks even when the text calls it an
+- **A word can add a finding, never remove one.** A number the check recognises asks even when the text calls it an
   "order number", a prefix is glued to it (`ORD-4242...`) or the argument is named `chat_id`: a model or an injected
   instruction chooses those words. When only the look says so, the card says it that way: "This looks like a card
   number ending 4242."

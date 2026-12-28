@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import random
 import re
+import time
 import uuid
 
 import pytest
 
 from sentient.agent import preview
+from sentient.agent import second_look as sl
 from sentient.browser import safety
 from sentient.tools import sensitive as s
 
@@ -146,6 +148,8 @@ def test_all_text_arguments_are_read_whatever_they_are_called():
     assert s.find_in({"national_id": AADHAAR, "chat_id": CARD}) == [s.Finding(s.AADHAAR, "2346"), s.Finding(s.CARD, "4242")]
     assert [f.kind for f in s.find_in({"social_security_id": "123-45-6789", "bank_account_id": IBAN.replace(" ", ""),
                                        "record_id": "987-65-4321"})] == [s.SSN, s.IBAN]
+    for value in (True, None, 1.5, {}, [], {"a": 1}):  # a name is sent too, whatever its value is
+        assert s.find_in({"fields": {"4242424242424242": value}}) == [s.Finding(s.CARD, "4242")], value
     assert s.find_in({"ok": True, "n": 4242.4242, "none": None}) == []
 
 
@@ -185,6 +189,25 @@ def test_the_card_leaves_room_for_an_order_number():
     assert s.warning(s.find("my card 4242424242424242")) == "This includes a card number ending 4242." + end
     assert s.warning(s.find(f"order 123-45-6789, {IBAN}")) == (
         "This includes a bank account number (IBAN) ending 5432 and what looks like a US Social Security number ending 6789." + end)
+
+
+def test_a_recipient_worked_out_from_headers_is_masked_for_a_phone():
+    args = {"message_id": "m1", "body": "Yes"}
+    shown = preview.build("gmail_reply", args, to=["4242424242424242@example.com"])
+    assert "4242424242" not in str(preview.for_phone("gmail_reply", args, shown))
+    assert "4242424242424242" in str(shown)  # the app still shows who it really goes to
+
+
+def test_a_second_look_never_quotes_part_of_a_number():
+    where = sl.Place("Gmail", "x" * 64 + " 4242424242424242 <sender@example.com>", "text", "")
+    assert "42424" not in where.describe()
+    assert "42424" not in sl.parse_verdict({"match": False, "reason": "x" * 184 + " 4242424242424242 trailing"})[1]
+
+
+def test_many_postal_and_card_numbers_are_read_quickly():
+    text = f"9400 1000 0000 0000 0000 00 {CARD} " * 20000
+    started = time.monotonic()
+    assert s.find(text) == [s.Finding(s.CARD, "4242")] and time.monotonic() - started < 10
 
 
 def test_the_browser_keeps_its_own_wider_card_test():

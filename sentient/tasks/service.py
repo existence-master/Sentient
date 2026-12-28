@@ -1035,8 +1035,10 @@ class TaskService(Service):
             dry_run=trying,
         )
         checkpoint = run.get("messages") if isinstance(run.get("messages"), list) else []
-        if (taken := ask.take_approved(checkpoint)) is not None:
-            checkpoint = taken[0]  # a yes was for that run only: its held call asks again (#575)
+        if (unused := next((m for m in checkpoint if m.get(ask.APPROVED_KEY)), None)) is not None:
+            # a yes was for that run only: its call never started (the mark goes first), so it asks again (#575)
+            checkpoint = [{k: v for k, v in m.items() if k != ask.APPROVED_KEY} for m in checkpoint]
+            checkpoint = ask.fill_result(checkpoint, unused.get("tool_call_id"), json.dumps({"error": ask.UNUSED_YES_NOTE}))
         fields: dict[str, Any] = {"retry_of": run_id}
         if checkpoint:
             problem = run.get("error") or "the run was cancelled before it finished"

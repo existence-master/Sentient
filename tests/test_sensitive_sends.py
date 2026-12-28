@@ -273,7 +273,7 @@ async def test_a_yes_never_carries_over_to_a_retry(start):
     assert log == ["tried"] and (await s.tasks.get(tid))["status"] == "waiting_for_user"
 
 
-async def test_a_retry_never_takes_over_a_yes_the_run_did_not_use(start):
+async def test_a_retry_never_takes_over_a_yes_the_run_did_not_use(start, monkeypatch):
     """Cancelled between the yes and the send: trying again must not find the yes in the transcript."""
     s, _ = await start()
     made = await s.tasks.create_approved_call("Reply to Sam", "mail_send", {"to": TO, "body": CARD}, step="Reply")
@@ -286,6 +286,15 @@ async def test_a_retry_never_takes_over_a_yes_the_run_did_not_use(start):
     await s.tasks.drain(10)
     newest = (await s.tasks.get(tid))["runs"][-1]
     assert newest["run_id"] != run and newest["status"] == "waiting_for_user"
+    # a task the model runs reads this in the transcript it carries on from: the call wasn't made, so it may ask again
+    first = await s.tasks.repo.insert_run(tid, now=s.tasks.now_iso(), plan=[], trigger_data=None)
+    await s.tasks.repo.update_run(first, {"messages": yes, "status": "cancelled"})
+    await s.tasks.repo.update_run(newest["run_id"], {"status": "cancelled"})
+    monkeypatch.setattr(s.tasks, "_dispatch", lambda *a, **k: None)
+    await s.tasks.retry_run(tid, first)
+    carried = (await s.tasks.get(tid))["runs"][-1]["run_id"]
+    [held] = [m for m in (await s.tasks.repo.get_run(carried))["messages"] if m["role"] == "tool"]
+    assert "was not made" in held["content"] and ask.APPROVED_KEY not in held
     assert ask.take_approved((await s.tasks.repo.get_run(newest["run_id"]))["messages"]) is None
 
 

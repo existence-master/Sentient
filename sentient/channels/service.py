@@ -438,7 +438,7 @@ class ChannelService(Service):
             if event in TASK_RESULT_EVENTS and cfg.deliver_task_results:
                 md = f"**{title or 'Task update'}**\n{message}"
                 if event == "run_completed":
-                    summary = summary_text(await self._task_result(task_id), 900)
+                    summary = summary_text(mask(await self._task_result(task_id) or ""), 900)  # before the cut (#575)
                     if summary:
                         md += f"\n\n{summary}"
                 return md, None

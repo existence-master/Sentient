@@ -176,7 +176,7 @@ class Place:
         """Where an address came from, for the approval card."""
         if not self.sender:
             return self.source
-        sender = " ".join(self.sender.split())[:80]
+        sender = sensitive.mask(" ".join(self.sender.split()))[:80]  # masked first: a cut number isn't recognised
         part = "the text" if self.field == "text" else f"the {self.field} line"
         return f"{part} of an email from {sender} ({self.source})"
 
@@ -657,7 +657,7 @@ def parse_verdict(data: Any) -> tuple[bool | None, str]:
     value = next((data[k] for k in ("match", "matches", "ok") if k in data), None)
     if isinstance(value, str):
         value = {"true": True, "yes": True, "false": False, "no": False}.get(value.strip().lower())
-    reason = " ".join(str(data.get("reason") or "").split())[:MAX_REASON]
+    reason = sensitive.mask(" ".join(str(data.get("reason") or "").split()))[:MAX_REASON]
     return (value if isinstance(value, bool) else None), reason
 
 

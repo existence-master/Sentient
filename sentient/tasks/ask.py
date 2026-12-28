@@ -53,6 +53,10 @@ INTERRUPTED_NOTE = (
 )
 
 
+# a held call the user said yes to in a run that ended before the call started: a retry doesn't take the yes over (#575)
+UNUSED_YES_NOTE = "This call was not made. If it is still needed, make the same call again and the user will be asked."
+
+
 def clean_options(raw: Any) -> list[str]:
     """Up to ``MAX_OPTIONS`` short, distinct, non-empty choices."""
     out: list[str] = []

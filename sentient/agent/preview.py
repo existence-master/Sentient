@@ -162,7 +162,7 @@ def for_phone(name: str, arguments: dict | None, shown: dict | None) -> dict | N
     masked arguments (#575). Masking the finished preview would miss a number only its argument's name gives away."""
     if not shown:
         return None
-    to = [f["value"] for f in shown.get("fields") or [] if f.get("label") == "To"]
+    to = [mask(f["value"]) for f in shown.get("fields") or [] if f.get("label") == "To"]
     return build(name, mask_in(arguments or {}), purchase=shown.get("kind") == "purchase", app=shown.get("app"), to=to)
 
 

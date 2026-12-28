@@ -210,7 +210,7 @@ async def test_a_card_number_never_reaches_the_chat_and_the_task_still_gets_it(t
     """An option, the answer shown after a tap and the finished task's summary are masked (#575)."""
     number = "4242 4242 4242 4242"
     llm.replies = [[tool_call("ask_user", question="Which card?", options=[number, "None"])], "Done."]
-    llm.json_replies = [{**RESULT, "summary": f"Paid with {number}."}]
+    llm.json_replies = [{**RESULT, "summary": f"Paid with {number}. " + "x" * 850 + f" {number} and more"}]
     await tg.pair(42)
     await _waiting_task(tg.app, "Pay the bill")
     await until(lambda: bool(tg.api.button_messages()))
