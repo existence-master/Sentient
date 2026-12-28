@@ -2722,11 +2722,12 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
 - `sentient.tools.sensitive.check(tool, risk, arguments, ctx) -> Check{refusal, warning}` reads every text and whole
   number in the arguments of a call where `rules.sends_out` is true, nested ones and attachment names included, in
   code only. It finds card numbers (issuer prefix, length and Luhn), IBANs (country length and mod 97), Aadhaar
-  (Verhoeff), PAN, US Social Security and passport numbers. A value of digits only under a key ending in `id`, `ids`,
-  `ts` or `uuid` is an app's own id and is skipped, unless the key names a document (`national_id`).
+  (Verhoeff), PAN, US Social Security and passport numbers. The words
+  around a number, a prefix or the argument's name can add a finding but never remove one.
 - A match works like a second look's warning (above), whatever the mode, rules, "Allow for this chat" or grants say:
   the call is raised to at least `send` and asks with `choices: ["allow", "deny"]` and `warning: "This includes a card
-  number ending 4242. Sentient always asks before sending that."`, followed by the second look's own warning when
+  number ending 4242. Sentient always asks before sending that."` (`"This looks like a card number ..."` when only the
+  number's own look says so, as for an order number that passes the card check), followed by the second look's own warning when
   there is one. A single task run pauses and asks; a one-call task (`fixed_call`) does too, before its call; helpers
   and swarm workers hold the call; a script's call is refused. A try run notes it with `asks: true`.
 - `approval_request.arguments` holds the original text and `preview` a shortened selection of it, unmasked, except in a

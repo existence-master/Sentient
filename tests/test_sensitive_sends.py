@@ -135,7 +135,8 @@ async def test_no_grant_rule_or_mode_lets_it_through(start, mode):
     (tool_call("mail_send", to=TO, subject=f"Card {CARD}", body="hi"), True),
     (tool_call("mail_send", to=TO, body="hi", attachments=["passport number A1234567.pdf"]), True),
     (tool_call("chatapp_send_message", chat_id="me", text=f"card {CARD}"), True),  # the user's own paired chat too
-    (tool_call("chatapp_send_message", chat_id="4242424242424242", text="see you at 6"), False),
+    (tool_call("chatapp_send_message", chat_id="123456789012", text="see you at 6"), False),
+    (tool_call("chatapp_send_message", chat_id="me", text="order number 4242424242424242"), True),
     (tool_call("mcp_desk_update_ticket", fields={"notes": [{"text": "SSN 123-45-6789"}]}), True),
     (tool_call("mcp_desk_update_ticket", fields={"notes": [{"text": "order 112-1234567-1234567"}]}), False),
     (tool_call("cal_create_event", title="Call", description=f"card {CARD}", attendees=[TO]), True),
@@ -147,7 +148,7 @@ async def test_messages_mcp_writes_and_invites(start, call, asks):
     asked = await _turn(s, f"please do this for {TO}: {json.dumps(call['arguments'])}")
     assert len(asked) == int(asks) and len(log) == int(not asks)
     if asks:
-        assert asked[0].warning.startswith("This includes a")
+        assert asked[0].warning.startswith(("This includes a", "This looks like a card"))
 
 
 async def test_other_warnings_and_outside_content_are_still_said(start):
