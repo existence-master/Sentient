@@ -2951,7 +2951,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   snapshots") say where it ran and what it was for.
   `allowed_tools`: tool names or plugin ids the script may call (`None` = every tool the policy allows).
   `on_output(kind, text)`: sync or async callback per output chunk. `read_only`: only effective risk `read` tool calls run.
-- Backends: `process` runs the engine's Python (`-I`, one process per run, killed as a whole tree on timeout) in an
+- Backends: `process` runs the engine's Python (`-I`; in an installed app the bundled `sentient-script`, isolated the
+  same way, with the standard library only; one process per run, killed as a whole tree on timeout) in an
   isolated working folder `~/.sentient/sandbox/<run_id>` (removed afterwards) with a scrubbed environment; tools are
   reached over a loopback-only HTTP endpoint with a one-time token. `docker` runs `sandbox.docker_image` (default
   `python:3.12-slim`) with the folder mounted, memory/CPU/pids limits and no capabilities; with

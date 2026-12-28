@@ -269,7 +269,8 @@ Uninstalling leaves `~/.sentient` alone: that is the user's memories and tasks.
 
 `packaging/build_engine.py` checks the frozen engine before staging it: `version`, then `selfcheck` (a hidden
 command that imports everything the engine needs at runtime, including litellm and numpy, and the database
-migrations), then a real `serve` on a throwaway data folder until `GET /api/health` answers. Before a release, also
+migrations), then `claude-code-tools` and `mcp`, then a real `serve` on a throwaway data folder in which it runs a
+script with a tool call and a task's check script. Before a release, also
 run the unpacked app (`desktop/dist/win-unpacked`) against a fresh `SENTIENT_HOME` and send one chat: the checks
 above can't see what only a model call or the Claude Code backend exercises.
 
@@ -277,9 +278,14 @@ above can't see what only a model call or the Claude Code backend exercises.
 |---|---|
 | `packaging/sentient-engine.spec` | PyInstaller spec: hidden imports, data files, exclusions |
 | `packaging/engine_entry.py` | Entry point; defaults to `serve` when run with no command |
+| `packaging/script_entry.py` | Entry point of `sentient-script`, the second program in the bundle: it runs `execute_code`, watch and check scripts |
 | `packaging/build_engine.py` | Freezes, smoke-tests and stages the engine |
 | `packaging/runtime_hooks/excluded_extras.py` | Friendly message when a left-out extra is imported |
 | `desktop/electron-builder.yml` | NSIS / DMG / AppImage targets and `extraResources` |
+
+In a frozen build `sys.executable` is `sentient-engine`, not Python: never start it with Python options or `-m`. To
+start Sentient again, use one of its own commands (`_bridge_command` in `sentient/llm/claude_code.py`). Scripts run in
+`sentient-script`, which has the whole standard library but none of Sentient's code or packages.
 
 A frozen build cannot see packages the user installs later, so the heavy optional
 extras (faster-whisper, CTranslate2, onnxruntime, Kokoro, openWakeWord, OpenCV,
