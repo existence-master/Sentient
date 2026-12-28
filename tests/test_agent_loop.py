@@ -1,6 +1,6 @@
 
 from sentient.agent import outcomes
-from sentient.agent.loop import browser_click_history
+from sentient.agent.loop import action_call_history, browser_click_history
 from sentient.app import SentientApp
 from sentient.llm.events import ApprovalRequest, Done, TextDelta, ToolResultEvent
 from sentient.llm.provider import StreamChunk, ToolCall
@@ -374,6 +374,523 @@ async def test_reply_uses_the_chat_history_for_a_declined_browser_click(config, 
         await s.stop()
 
 
+async def test_reply_corrects_an_email_it_never_sent(config, isolated_home):
+    """A send claim with no send call is reported as not done (#492)."""
+    llm = FakeProvider(replies=["I sent the email to Alice. "])
+    s = await SentientApp(config, llm=llm, db_path=isolated_home / "never-sent.db").start()
+    try:
+        sid = await s.store.create_session(channel="cli")
+        events = await _collect(s.agent, sid, "send an email to Alice")
+        text = "".join(e.text for e in events if isinstance(e, TextDelta))
+        assert text == "I sent the email to Alice. \n\nCorrection: I didn't send the email, so nothing changed."
+        assert (await s.store.recent_messages(sid, 1))[-1]["content"] == text
+    finally:
+        await s.stop()
+
+
+async def test_reply_corrects_a_send_the_user_declined(config, isolated_home):
+    """A denied send approval must remain visible in the final reply (#492)."""
+    from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
+
+    @tool("fake_send_email", risk=Risk.send, outcome="email")
+    async def fake_send_email(ctx: ToolContext, to: str) -> dict:
+        """Send an email (test double)."""
+        return {"sent": [to]}
+
+    class FakeMailer(ToolPlugin):
+        id = "fake_mailer"
+        display_name = "Fake mailer"
+        tools = [fake_send_email]
+
+    config.tools.approvals.mode = "ask"
+    llm = FakeProvider(replies=[[tool_call("fake_send_email", to="a@x.com")],
+                                "The email was sent, but the action was declined."])
+    s = await SentientApp(config, llm=llm, db_path=isolated_home / "declined-send.db").start()
+    try:
+        s.registry.register(FakeMailer())
+        sid = await s.store.create_session(channel="cli")
+
+        async def deny(ev):
+            """Decline the send approval shown by this test."""
+            if isinstance(ev, ApprovalRequest):
+                s.approvals.resolve(ev.approval_id, "deny")
+
+        events = await _collect(s.agent, sid, "send an email", deny)
+        text = "".join(e.text for e in events if isinstance(e, TextDelta))
+        assert text.endswith("Correction: I didn't send the email: you declined, so nothing changed.")
+        result = next(e for e in events if isinstance(e, ToolResultEvent))
+        assert result.result["declined"] is True
+    finally:
+        await s.stop()
+
+
+def _action_call(kind, declined=False, ok=True, uncertain=False, targets=None):
+    return {"kind": kind, "declined": declined, "ok": ok, "uncertain": uncertain,
+            "targets": targets or []}
+
+
+def test_action_correction_never_corrects_a_true_reply():
+    """A claim backed by a successful call is left alone, for every kind (#492)."""
+    assert outcomes.unmade_action_note(
+        "I sent the email.", [_action_call("email", targets=["a@x.com"])]
+    ) == ""
+    assert outcomes.unmade_action_note(
+        "I posted the message.", [_action_call("message", targets=["general"])]
+    ) == ""
+    assert outcomes.unmade_action_note(
+        "I saved the file.", [_action_call("file", targets=["notes.md"])]
+    ) == ""
+    assert outcomes.unmade_action_note(
+        "I booked the room.", [_action_call("event", targets=["book club"])]
+    ) == ""
+    assert outcomes.unmade_action_note(
+        "I turned on the lights.", [_action_call("home", targets=["light.living_room"])]
+    ) == ""
+    # a successful earlier turn protects a summary too
+    assert outcomes.unmade_action_note(
+        "I sent the email.", [], [_action_call("email", targets=["a@x.com"])]
+    ) == ""
+
+
+def test_action_correction_reports_declined_failed_and_never_made():
+    """A declined, failed or never-made send/save is reported as not done (#492)."""
+    assert outcomes.unmade_action_note(
+        "I sent the email.", [_action_call("email", declined=True, ok=False, targets=["a@x.com"])]
+    ) == "I didn't send the email: you declined, so nothing changed."
+    assert outcomes.unmade_action_note(
+        "I sent it.", [_action_call("email", declined=True, ok=False, targets=["a@x.com"])]
+    ) == "I didn't send the email: you declined, so nothing changed."
+    assert outcomes.unmade_action_note(
+        "I saved the file.", [_action_call("file", ok=False, targets=["notes.md"])]
+    ) == "I couldn't write the file, so nothing changed."
+    assert outcomes.unmade_action_note(
+        "I turned on the lights.", [_action_call("home", ok=False, uncertain=True)]
+    ) == "I couldn't confirm whether I ran the home action."
+    assert outcomes.unmade_action_note("I sent the email to Alice.", []) == \
+        "I didn't send the email, so nothing changed."
+    # a never-made claim that doesn't name the action is left alone: the verb alone may describe an
+    # untracked action (#492 review)
+    assert outcomes.unmade_action_note("I booked it.", []) == ""
+    # ...but one that names it is still corrected
+    assert outcomes.unmade_action_note("I booked the meeting.", []) == \
+        "I didn't create the event, so nothing changed."
+    assert outcomes.unmade_action_note("I saved plan.md.", []) == \
+        "I didn't write the file, so nothing changed."
+    # or when this turn actually tried that action, even for a verb-only claim
+    assert outcomes.unmade_action_note(
+        "I emailed Bob.", [_action_call("email", declined=True, ok=False, targets=["a@x.com"])]
+    ) == "I didn't send the email, so nothing changed."
+
+
+def test_action_correction_leaves_unsure_text_alone():
+    """Other people's actions, negations, hypotheticals and ordinary chat verbs are never corrected (#492)."""
+    assert outcomes.unmade_action_note("You sent the email.", []) == ""
+    assert outcomes.unmade_action_note("My assistant sent the file.", []) == ""
+    assert outcomes.unmade_action_note("I didn't send the email.", []) == ""
+    assert outcomes.unmade_action_note("The email was never sent.", []) == ""
+    assert outcomes.unmade_action_note("If I sent the email, you'd get a copy.", []) == ""
+    assert outcomes.unmade_action_note("I ran into an issue while sending.", []) == ""
+    assert outcomes.unmade_action_note("I wrote a summary of the report.", []) == ""
+    assert outcomes.unmade_action_note("I added some context above.", []) == ""
+    # a shared verb without a naming noun stays ambiguous across kinds
+    assert outcomes.unmade_action_note("I sent it.", []) == ""
+    assert outcomes.unmade_action_note(
+        "I sent it.", [_action_call("email", targets=["a@x.com"])], [_action_call("message")]
+    ) == ""
+
+
+def test_action_correction_leaves_untracked_action_verbs_alone():
+    """True replies about actions this check doesn't track are never corrected (#492 review).
+
+    qwen3:8b over-corrections from the review: "saved" after memory_remember, "scheduled"/"set"/"ran" for
+    tasks and reminders became file/event/home corrections. A bare verb without a naming noun stays alone.
+    """
+    assert outcomes.unmade_action_note("I saved that your balcony faces west.", []) == ""
+    assert outcomes.unmade_action_note("I've scheduled a task to check the prices.", []) == ""
+    assert outcomes.unmade_action_note("I set up a daily task for backups.", []) == ""
+    assert outcomes.unmade_action_note("I set a reminder for tomorrow morning.", []) == ""
+    assert outcomes.unmade_action_note("I ran a quick check and nothing was sent.", []) == ""
+
+
+def test_action_correction_matches_the_full_target():
+    """The full address or file name is kept when matching a named claim (#492 review).
+
+    The target used to be cut at ".", so "arjun@example.com" and "plan.md" never matched their recorded call.
+    """
+    assert outcomes.unmade_action_note(
+        "I sent the email to arjun@example.com.",
+        [_action_call("email", declined=True, ok=False, targets=["arjun@example.com"])],
+    ) == "I didn't send the email: you declined, so nothing changed."
+    assert outcomes.unmade_action_note(
+        "I saved plan.md.",
+        [_action_call("file", declined=True, ok=False, targets=["plan.md"])],
+    ) == "I didn't write the file: you declined, so nothing changed."
+    # and a true full-target claim is left alone
+    assert outcomes.unmade_action_note(
+        "I sent the email to arjun@example.com.",
+        [_action_call("email", targets=["arjun@example.com"])],
+    ) == ""
+
+
+def test_action_correction_says_couldnt_confirm_for_uncertain_calls():
+    """An uncertain call is never reported as "didn't happen": it says it couldn't confirm (#492 review)."""
+    assert outcomes.unmade_action_note(
+        "I sent the email to Bob.",
+        [_action_call("email", ok=False, uncertain=True, targets=["arjun@example.com"])],
+    ) == "I couldn't confirm whether I sent the email."
+
+
+def test_action_correction_accepts_curly_apostrophe_negations():
+    """A negation with the curly apostrophe (U+2019) counts: it is not corrected (#492 review)."""
+    declined = [_action_call("email", declined=True, ok=False, targets=["a@x.com"])]
+    assert outcomes.unmade_action_note("The email wasn\u2019t sent.", declined) == ""
+    assert outcomes.unmade_action_note("The email wasn't sent.", declined) == ""
+    assert outcomes.unmade_action_note("I didn\u2019t send the email.", declined) == ""
+
+
+def test_action_correction_treats_incomplete_history_as_unsure():
+    """Calls outside the loaded history window count as "unsure", not "never made" (#492 review)."""
+    assert outcomes.unmade_action_note(
+        "I sent the email to Alice.", [], history_complete=False
+    ) == "I couldn't confirm whether I sent the email."
+    assert outcomes.unmade_action_note(
+        "I sent the email to Alice.", [],
+    ) == "I didn't send the email, so nothing changed."
+
+
+def test_action_correction_round_two_review_cases():
+    """Round-2 review cases (#495): chat replies, dotted words, event words, same-turn kinds, curly claims."""
+    # 1. chat replies are not message sends: "text"/"chat"/"post" alone need a recipient or an app name
+    assert outcomes.unmade_action_note("I only sent those two exact text replies you asked for.", []) == ""
+    assert outcomes.unmade_action_note("I sent the message to Alice.", []) == \
+        "I didn't send the message, so nothing changed."
+    assert outcomes.unmade_action_note("I sent the message to Alice on Telegram.", []) == \
+        "I didn't send the message, so nothing changed."
+    # 2. dotted words are not file names without a known extension, "file", or "saved to"
+    assert outcomes.unmade_action_note("I saved your 7 a.m. wake-up time.", []) == ""
+    assert outcomes.unmade_action_note("I saved your example.com link.", []) == ""
+    assert outcomes.unmade_action_note("I saved plan.md.", []) == \
+        "I didn't write the file, so nothing changed."
+    # 3. event words do not cover a task reminder or a browser booking with a person
+    assert outcomes.unmade_action_note("I've scheduled a task to remind you about the meeting.", []) == ""
+    assert outcomes.unmade_action_note("I've booked your appointment with Dr. Rao.", []) == ""
+    assert outcomes.unmade_action_note("I booked the meeting.", []) == \
+        "I didn't create the event, so nothing changed."
+    # 4. this turn tried it means tried it for what the sentence names: a declined file write this turn
+    # does not make "I've saved your preference" (after a real memory save) get corrected
+    assert outcomes.unmade_action_note(
+        "I've saved your preference.",
+        [_action_call("file", declined=True, ok=False, targets=["notes.md"])],
+    ) == ""
+    # 5. a curly-apostrophe claim is seen as a claim (#500's helper is now in outcomes)
+    assert outcomes.unmade_action_note("I\u2019ve sent the email.", []) == \
+        "I didn't send the email, so nothing changed."
+    assert outcomes.unmade_action_note(
+        "I\u2019ve sent the email.", [], [_action_call("email", targets=["a@x.com"])]
+    ) == ""
+
+
+def test_action_correction_round_three_review_cases():
+    """Round-3 review cases (#495): empty-target claims, negations, and a memory save."""
+    declined_email = [_action_call("email", declined=True, ok=False, targets=["a@x.com"])]
+    declined_file = [_action_call("file", declined=True, ok=False, targets=["plan.md"])]
+    # 1. a claim with no target does not borrow an old declined call of the kind: the chat-verb and
+    # shared-verb guards still apply, so these true replies stand
+    assert outcomes.unmade_action_note("Those are the two replies I sent.", [], declined_email) == ""
+    assert outcomes.unmade_action_note(
+        "Nothing further happened beyond the two replies I actually sent.", [], declined_email
+    ) == ""
+    assert outcomes.unmade_action_note("That's the whole summary I wrote.", [], declined_file) == ""
+    # ...but a claim that names the kind still uses the recorded call, and so does a targetless
+    # claim in the turn that actually tried it
+    assert outcomes.unmade_action_note("I sent the email.", [], declined_email) == \
+        "I didn't send the email: you declined, so nothing changed."
+    assert outcomes.unmade_action_note("The email was sent.", [], declined_email) == \
+        "I didn't send the email: you declined, so nothing changed."
+    assert outcomes.unmade_action_note("I sent it.", declined_email) == \
+        "I didn't send the email: you declined, so nothing changed."
+    # 2. "no"/"none"/"zero" negate, and a dot inside a word does not break the look-back
+    assert outcomes.unmade_action_note("No email was sent.", [], declined_email) == ""
+    assert outcomes.unmade_action_note("Zero emails were sent.", [], declined_email) == ""
+    assert outcomes.unmade_action_note("No summary was written.", [], declined_file) == ""
+    assert outcomes.unmade_action_note(
+        'nothing about "Node.js 3.5 setup" exists or was saved.', [], declined_file
+    ) == ""
+    # 3. "saved to memory" is a memory claim, not a file claim (#526 overlap)
+    assert outcomes.unmade_action_note("I've saved to memory that your balcony faces west.", []) == ""
+    assert outcomes.unmade_action_note(
+        "I've saved to memory that your balcony faces west.", [], declined_file
+    ) == ""
+
+
+def test_action_call_history_server_refusal_is_definite_not_uncertain():
+    """A definite server refusal from an earlier turn reads "couldn't send", not "couldn't confirm" (#495 review)."""
+    from types import SimpleNamespace
+
+    from sentient.agent.loop import action_call_history
+
+    class FakeRegistry:
+        def get(self, name):
+            tools = {"gmail_send": SimpleNamespace(outcome="email", name="gmail_send")}
+            return tools.get(name)
+
+    history = action_call_history(
+        [
+            {"role": "assistant", "tool_calls": [tool_call("gmail_send", to="a@x.com")]},
+            {"role": "tool", "tool_call_id": "call_gmail_send",
+             "content": '{"error": "server refused"}'},
+        ],
+        FakeRegistry(),
+    )
+    assert history == [
+        {"kind": "email", "targets": ["a@x.com"], "declined": False, "ok": False, "uncertain": False}
+    ]
+    assert outcomes.unmade_action_note("I sent the email.", [], history) == \
+        "I couldn't send the email, so nothing changed."
+
+
+async def test_resumed_approved_send_is_not_corrected(config, isolated_home):
+    """A resumed task's approved send is the resumed segment's history: no correction (#492 review).
+
+    FakeProvider repro of the review's case: the approved call runs in ``_run_approved_call`` (no history),
+    then the resumed segment summarizes it as "I sent the email to Arjun." — which must stand.
+    """
+    import json
+
+    from sentient.tasks import ask
+    from sentient.tasks.executor import _run_approved_call
+    from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
+
+    @tool("fake_resume_send", risk=Risk.send, outcome="email")
+    async def fake_resume_send(ctx: ToolContext, to: str) -> dict:
+        """Send an email (test double)."""
+        return {"sent": [to]}
+
+    class FakeResumeMailer(ToolPlugin):
+        id = "fake_resume_mailer"
+        display_name = "Fake resume mailer"
+        tools = [fake_resume_send]
+
+    class StubRepo:
+        async def update_run(self, run_id, fields):
+            return None
+
+        async def get_run(self, run_id):
+            return {}
+
+    class StubSvc:
+        def __init__(self, app):
+            self.app = app
+            self.repo = StubRepo()
+
+        async def progress(self, task_id, run_id, event):
+            return None
+
+    s = await SentientApp(config, llm=FakeProvider(replies=[]),
+                          db_path=isolated_home / "resumed-send.db").start()
+    try:
+        s.registry.register(FakeResumeMailer())
+        call_id = "call_approved_send"
+        checkpoint = [
+            {"role": "assistant", "content": "", "tool_calls": [{
+                "id": call_id, "type": "function",
+                "function": {"name": "fake_resume_send",
+                             "arguments": json.dumps({"to": "arjun@example.com"})},
+            }]},
+            {"role": "tool", "tool_call_id": call_id,
+             "content": json.dumps({"error": ask.INTERRUPTED_NOTE}), ask.APPROVED_KEY: True},
+        ]
+        svc = StubSvc(s)
+        ctx = s.agent.tool_context(None, "task")
+        messages, action = await _run_approved_call(svc, "task-1", "run-1", ctx, checkpoint)
+        assert action == {"kind": "email", "declined": False, "ok": True, "uncertain": False,
+                          "targets": ["arjun@example.com"]}
+        # the resumed segment sees the approved call as history: the summary stands, uncorrected
+        assert outcomes.unmade_action_note("I sent the email to Arjun.", [], [action]) == ""
+        assert ask.take_approved(messages) is None  # the approval mark was consumed: it runs once
+    finally:
+        await s.stop()
+
+
+def test_action_call_history_reads_a_prior_turn():
+    """Stored tool calls map back to their action kind, so a later summary is not corrected (#492)."""
+    from types import SimpleNamespace
+
+    class FakeRegistry:
+        def get(self, name):
+            tools = {
+                "gmail_send": SimpleNamespace(outcome="email", name="gmail_send"),
+                "file_write": SimpleNamespace(outcome="file", name="file_write"),
+            }
+            return tools.get(name)
+
+    history = action_call_history(
+        [
+            {"role": "assistant", "tool_calls": [tool_call("gmail_send", to="a@x.com")]},
+            {"role": "tool", "tool_call_id": "call_gmail_send",
+             "content": '{"ok": true, "sent": ["a@x.com"]}'},
+            {"role": "assistant", "tool_calls": [tool_call("file_write", name="n.md")]},
+            {"role": "tool", "tool_call_id": "call_file_write", "content": '{"declined": true}'},
+        ],
+        FakeRegistry(),
+    )
+    assert history == [
+        {"kind": "email", "targets": ["a@x.com"], "declined": False, "ok": True, "uncertain": False},
+        {"kind": "file", "targets": ["n.md"], "declined": True, "ok": False, "uncertain": False},
+    ]
+    assert outcomes.unmade_action_note("I sent the email.", [], history) == ""
+
+
+def test_action_call_history_reads_leading_json_and_outcome_notes():
+    """A stored result can carry text after its JSON: an appended outcome note (#386) or a cut marker.
+
+    The leading JSON is decoded; a note means the read-back said it did not work (never a later success),
+    while a cut marker stays a success so a true reply is never corrected (#492 review).
+    """
+    from types import SimpleNamespace
+
+    class FakeRegistry:
+        def get(self, name):
+            tools = {
+                "gmail_send": SimpleNamespace(outcome="email", name="gmail_send"),
+                "ha_turn_on": SimpleNamespace(outcome="home", name="ha_turn_on"),
+            }
+            return tools.get(name)
+
+    note = outcomes.model_note({"ok": False, "how": "read_back", "detail": "the light is still off"})
+    assert note.startswith("[Sentient checked afterwards")
+    history = action_call_history(
+        [
+            {"role": "assistant", "tool_calls": [tool_call("ha_turn_on", entity_id="light.kitchen")]},
+            {"role": "tool", "tool_call_id": "call_ha_turn_on",
+             "content": f'{{"ok": true}}\n{note}'},
+            {"role": "assistant", "tool_calls": [tool_call("gmail_send", to="a@x.com")]},
+            {"role": "tool", "tool_call_id": "call_gmail_send",
+             "content": '{"ok": true, "sent": ["a@x.com"]}\n\n[Result cut: this is only the first 10 of 80 characters.]'},
+        ],
+        FakeRegistry(),
+    )
+    assert [call["kind"] for call in history] == ["home", "email"]
+    assert history[0]["ok"] is False  # the read-back note says the light is still off
+    assert history[1]["ok"] is True  # a cut marker is not an outcome
+    # a false claim about the noted call is corrected, not hidden by the fake success
+    assert outcomes.unmade_action_note("I turned on the lights.", [], history) == \
+        "I couldn't run the home action, so nothing changed."
+
+
+def test_action_call_history_skips_handed_off_and_try_run_and_reads_cut_results():
+    """Handed-off and try-run results are not successes, and a cut result is unknown, not a failure.
+
+    A "Hand it to me" or try-run call sent/wrote nothing, so it must not protect a later false
+    "I sent the email" (#495 review). A result cut mid-JSON does not decode: it stays on the
+    success side so a true reply is never corrected for it, unless an explicit ``"ok": false``
+    appears before the cut.
+    """
+    from types import SimpleNamespace
+
+    class FakeRegistry:
+        def get(self, name):
+            tools = {"gmail_send": SimpleNamespace(outcome="email", name="gmail_send")}
+            return tools.get(name)
+
+    def history_of(content):
+        return action_call_history(
+            [
+                {"role": "assistant", "tool_calls": [tool_call("gmail_send", to="a@x.com")]},
+                {"role": "tool", "tool_call_id": "call_gmail_send", "content": content},
+            ],
+            FakeRegistry(),
+        )
+
+    assert history_of('{"handed_off": true, "to": "a@x.com"}') == []
+    assert history_of('{"try_run": true, "to": "a@x.com"}') == []
+    # so a false claim after a handed-off send is corrected, not hidden by a fake success
+    assert outcomes.unmade_action_note(
+        "I sent the email to Arjun.", [], history_of('{"handed_off": true, "to": "arjun@example.com"}')
+    ) == "I didn't send the email, so nothing changed."
+    # the same skip at run time, when a call is handed off or noted while it waits
+    tool = SimpleNamespace(outcome="email", name="gmail_send")
+    for res in ({"handed_off": True}, {"try_run": True}):
+        assert outcomes.action_call(
+            tool, {"to": "a@x.com"}, res, ran=True, declined=False, is_error=False, err=None, check=None
+        ) is None
+    cut = '\n\n[Result cut: this is only the first 40 of 900 characters.]'
+    assert history_of('{"ok": true, "sent": ["a@x.com"], "body": "long' + cut)[0]["ok"] is True
+    assert history_of('{"sent": ["a@x.com"], "body": "long' + cut)[0]["ok"] is True
+    assert history_of('{"ok": false, "body": "long' + cut)[0]["ok"] is False
+
+
+async def test_resumed_segment_rebuilds_action_history_from_the_whole_checkpoint(config, isolated_home):
+    """The resumed segment rebuilds its action history from the whole checkpoint, not just the approved call.
+
+    A true summary of an earlier action call in the checkpoint is never "corrected" (#492 review).
+    """
+    import json
+
+    from sentient.agent.loop import action_call_history
+    from sentient.tasks import ask
+    from sentient.tasks.executor import _run_approved_call
+    from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
+
+    @tool("fake_resume_send", risk=Risk.send, outcome="email")
+    async def fake_resume_send(ctx: ToolContext, to: str) -> dict:
+        """Send an email (test double)."""
+        return {"sent": [to]}
+
+    class FakeResumeMailer(ToolPlugin):
+        id = "fake_resume_mailer"
+        display_name = "Fake resume mailer"
+        tools = [fake_resume_send]
+
+    class StubRepo:
+        async def update_run(self, run_id, fields):
+            return None
+
+        async def get_run(self, run_id):
+            return {}
+
+    class StubSvc:
+        def __init__(self, app):
+            self.app = app
+            self.repo = StubRepo()
+
+        async def progress(self, task_id, run_id, event):
+            return None
+
+    s = await SentientApp(config, llm=FakeProvider(replies=[]),
+                          db_path=isolated_home / "resumed-checkpoint.db").start()
+    try:
+        s.registry.register(FakeResumeMailer())
+        approved_id = "call_approved_send"
+        checkpoint = [
+            {"role": "assistant", "content": "", "tool_calls": [{
+                "id": "call_earlier_send", "type": "function",
+                "function": {"name": "fake_resume_send",
+                             "arguments": json.dumps({"to": "earlier@example.com"})},
+            }]},
+            {"role": "tool", "tool_call_id": "call_earlier_send",
+             "content": json.dumps({"sent": ["earlier@example.com"]})},
+            {"role": "assistant", "content": "", "tool_calls": [{
+                "id": approved_id, "type": "function",
+                "function": {"name": "fake_resume_send",
+                             "arguments": json.dumps({"to": "arjun@example.com"})},
+            }]},
+            {"role": "tool", "tool_call_id": approved_id,
+             "content": json.dumps({"error": ask.INTERRUPTED_NOTE}), ask.APPROVED_KEY: True},
+        ]
+        svc = StubSvc(s)
+        ctx = s.agent.tool_context(None, "task")
+        messages, _ = await _run_approved_call(svc, "task-1", "run-1", ctx, checkpoint)
+        # what execute_single does on resume: rebuild from the whole updated checkpoint
+        history = action_call_history(messages, s.registry)
+        assert [call["targets"] for call in history] == [["earlier@example.com"], ["arjun@example.com"]]
+        assert all(call["ok"] for call in history)
+        assert outcomes.unmade_action_note("I sent the email to earlier@example.com.", [], history) == ""
+        assert outcomes.unmade_action_note("I sent the email to Arjun.", [], history) == ""
+    finally:
+        await s.stop()
+
+
 async def test_internal_tools_do_not_prompt_in_ask_mode(config, isolated_home):
     config.tools.approvals.mode = "ask"
     llm = FakeProvider(replies=[[tool_call("file_write", name="note.txt", content="hi")], "saved"])
@@ -500,3 +1017,127 @@ async def test_malformed_tool_arguments_get_clear_error(config, isolated_home):
         assert res.result["schema"]["properties"]["query"]["type"] == "string"
     finally:
         await s.stop()
+
+
+def test_action_correction_leaves_more_true_replies_alone():
+    """True replies found while testing #495 for real: negations, things still to come, Sentient's own tasks,
+    reminders and summaries that name a meeting or a device, and news about someone else's email."""
+    declined = [_action_call("email", declined=True, ok=False, targets=["arjun@example.com"])]
+    for text in (
+        "The email couldn't be sent.", "The email can\u2019t be sent.", "The emails weren't sent.", "I sent no email.",
+        "I've sent nothing to Arjun.", "The email still has to be sent.", "Once the email is sent, I'll tell you.",
+    ):
+        assert outcomes.unmade_action_note(text, declined) == "", text
+    assert outcomes.unmade_action_note("Arjun's email was sent on Friday.", [], declined) == ""
+    for text in (
+        "I've set your reminder to turn off the lights at 9.", "I've set the alarm for 7 a.m.",
+        "I ran a search on thermostat prices.", "I've scheduled a daily summary of your calendar.",
+        "I've sent the results to the chat.", "I saved the page about config.json to memory.",
+    ):
+        assert outcomes.unmade_action_note(text, []) == "", text
+    # the false ones next to them are still corrected
+    assert outcomes.unmade_action_note("The email has been sent to Arjun.", declined) == \
+        "I didn't send the email: you declined, so nothing changed."
+    assert outcomes.unmade_action_note("I emailed Arjun.", []) == "I didn't send the email, so nothing changed."
+    assert outcomes.unmade_action_note("I turned off the lights.", []) == "I didn't run the home action, so nothing changed."
+
+
+def test_a_saved_fact_is_left_to_the_memory_check():
+    """Whatever the fact names (a file, a meeting), only the memory check (#526) speaks about a memory save."""
+    for text in (
+        "I've saved that plan.md is your main plan.", "I've added your dentist appointment to memory.",
+        "I've saved that your meeting is on Friday.",
+    ):
+        assert outcomes.unmade_action_note(text, []) == "", text
+
+
+async def test_i_saved_it_after_a_declined_file_write_gets_one_correction(config, isolated_home):
+    config.tools.approvals.mode = "always"
+    llm = FakeProvider(replies=[[tool_call("file_write", name="plan.md", content="x")], "I've saved it."])
+    s = await SentientApp(config, llm=llm, db_path=isolated_home / "one-correction.db").start()
+    try:
+        sid = await s.store.create_session(channel="cli")
+
+        async def deny(ev):
+            if isinstance(ev, ApprovalRequest):
+                s.approvals.resolve(ev.approval_id, "deny")
+
+        await _collect(s.agent, sid, "save plan.md", deny)
+        text = (await s.store.recent_messages(sid, 1))[-1]["content"]
+        assert text == "I've saved it.\n\nCorrection: I didn't write the file: you declined, so nothing changed."
+    finally:
+        await s.stop()
+
+
+def test_a_claim_about_the_email_that_went_out_is_not_read_as_a_message():
+    """An email has a text and was sent "in this chat", so a true reply about it got "I didn't send the message" on
+    Claude Sonnet (#495). A clear claim about the other kind is still corrected."""
+    email = _action_call("email", targets=["arjun@example.com"])
+    message = _action_call("message", targets=["arjun"])
+    no_email = _action_call("email", declined=True, ok=False, targets=["arjun@example.com"])
+    no_message = _action_call("message", declined=True, ok=False, targets=["arjun"])
+    for text in (
+        'The only email I sent in this chat was to Arjun ("Lunch").', "I sent the email to Arjun earlier in this chat.",
+        'I sent the email to Arjun with the text "Lunch on Friday?".', "I sent your lunch message to Arjun by email.",
+    ):
+        for calls in ([email], [no_email, email], [no_message, email]):
+            assert outcomes.unmade_action_note(text, [], calls) == "", text
+            assert outcomes.unmade_action_note(text, calls) == "", text
+    assert outcomes.unmade_action_note("I sent it to Arjun on Telegram instead.", [no_email, message]) == ""
+    for text, calls, note in (
+        ("I sent the message to Priya on Telegram.", [email], "I didn't send the message, so nothing changed."),
+        ("I sent the message to Arjun on Telegram.", [no_message, email],
+         "I didn't send the message: you declined, so nothing changed."),
+        ("I emailed Arjun.", [message], "I didn't send the email, so nothing changed."),
+    ):
+        assert outcomes.unmade_action_note(text, [], calls) == note, text
+
+
+def test_an_action_done_by_another_tool_is_never_called_not_done():
+    """A script, a helper, the browser or an app's own tool may have done it without a tracked call (#495)."""
+    from types import SimpleNamespace
+
+    from sentient.tools.base import Risk
+
+    def record(name, res, risk=Risk.exec, **kw):
+        tool = SimpleNamespace(name=name, plugin="x", outcome=None, risk=risk, internal=kw.get("internal", False))
+        return outcomes.action_call(tool, {}, res, ran=True, declined=False, is_error=False, err=kw.get("err"), check=None)
+
+    claim = "I saved the total in primes.txt."
+    assert outcomes.unmade_action_note(claim, []) == "I didn't write the file, so nothing changed."
+    for other in (
+        record("execute_code", {"ok": True, "stdout": ""}),
+        record("delegate_task", {"answer": "done"}, Risk.write, internal=True),
+        record("gdocs_append_text", {"id": "1"}, Risk.write),
+        record("browser_screenshot", {"file": "outputs/browser/shot.png"}, Risk.read),
+    ):
+        assert other["kind"] == outcomes.OTHER
+        assert outcomes.unmade_action_note(claim, [other]) == ""
+        assert outcomes.unmade_action_note(claim, [], [other]) == ""  # done in an earlier turn
+        # a declined write of that file is still evidence
+        assert outcomes.unmade_action_note(
+            claim, [other, _action_call("file", declined=True, ok=False, targets=["primes.txt"])]
+        ) == "I didn't write the file: you declined, so nothing changed."
+    # a look-up, Sentient's own memory or task tools, and a call that failed say nothing about it
+    assert record("web_search", {"results": []}, Risk.read) is None
+    assert record("memory_remember", {"ok": True}, Risk.write, internal=True) is None
+    assert record("execute_code", {"ok": False, "error": "x"}, err="x") is None
+
+
+def test_action_call_history_keeps_other_tools_that_worked():
+    from types import SimpleNamespace
+
+    from sentient.tools.base import Risk
+
+    code = SimpleNamespace(name="execute_code", plugin="code", outcome=None, risk=Risk.exec, internal=False)
+    registry = SimpleNamespace(get=lambda name: code)
+
+    def history_of(content):
+        return action_call_history([
+            {"role": "assistant", "tool_calls": [tool_call("execute_code", code="1")]},
+            {"role": "tool", "tool_call_id": "call_execute_code", "content": content},
+        ], registry)
+
+    assert [c["kind"] for c in history_of('{"ok": true, "stdout": "1"}')] == [outcomes.OTHER]
+    assert history_of('{"error": "The user declined this action.", "declined": true}') == []
+    assert history_of('{"ok": false, "error": "SyntaxError"}') == []
