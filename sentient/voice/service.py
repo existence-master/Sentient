@@ -21,7 +21,13 @@ from urllib.parse import urlparse
 
 from sentient.services import Service, cancel_tasks
 from sentient.voice.audio import MAX_AUDIO_BYTES, audio_suffix
-from sentient.voice.base import LocalSpeechMissing, STTProvider, TTSProvider, VoiceError, missing_extra
+from sentient.voice.base import (
+    LocalSpeechMissing,
+    STTProvider,
+    TTSProvider,
+    VoiceError,
+    missing_extra,
+)
 from sentient.voice.dictation import Cleanup, clean_dictation
 from sentient.voice.session import Abort, SendBytes, SendJSON, VoiceSession
 from sentient.voice.stt import FasterWhisperSTT, build_stt, stt_language
@@ -137,7 +143,6 @@ class VoiceService(Service):
                 self._wake_stt.close()
             language = stt_language(v.stt_language or self.app.config.assistant.language)
             self._wake_stt, self._wake_stt_sig = FasterWhisperSTT(v.wake_whisper_model, "cpu", language), sig
-            self._wake_stt.installed_advice = "The installed app can't listen for the wake word yet."
         return self._wake_stt
 
     def _dictation_language(self) -> str | None:

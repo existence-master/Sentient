@@ -129,11 +129,7 @@ def cuda_unavailable_reason() -> str | None:
 # ----------------------------------------------------------------------------- faster-whisper
 class FasterWhisperSTT(STTProvider):
     name = "faster_whisper"
-    # what someone using the installed app, which has no local recogniser, can do; the wake word sets its own
-    installed_advice = (
-        "The installed app can't turn speech into text on this computer yet. Choose OpenAI, Deepgram or ElevenLabs "
-        "for speech to text in Settings > Voice."
-    )
+    missing = False  # True once loading found that the recogniser isn't in this copy of Sentient
 
     def __init__(
         self,
@@ -170,8 +166,10 @@ class FasterWhisperSTT(STTProvider):
             try:
                 from faster_whisper import WhisperModel
             except ImportError as exc:  # installed builds ship without the optional voice extras
+                self.missing = True
                 raise LocalSpeechMissing(missing_extra(
-                    self.installed_advice,
+                    "The installed app can't turn speech into text on this computer yet. Choose OpenAI, Deepgram or "
+                    "ElevenLabs for speech to text in Settings > Voice.",
                     "Speech to text needs the voice extras. Install them with: "
                     "uv pip install -e .[voice] and restart Sentient.",
                 )) from exc
