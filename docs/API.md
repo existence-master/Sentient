@@ -1818,7 +1818,9 @@ An event that moved to, from or within today, or was cancelled today, becomes a 
 code, and suggestions about how it was before expire (also when it is cancelled on another day, which says nothing).
 When a dismissed item really changed (the same event, email conversation, or sender and subject, with another
 fingerprint), code lets it back in: the reasoner's prompt leaves the dismissed suggestion out of what was already suggested
-and says in one line that it changed, and the dismissal doesn't count as a repeat. A newsletter's next issue is not a
+and says in one line that it changed, the dismissal counts neither as a repeat nor against the confidence, and when the
+model has no suggestion code writes one (`dismissed_item_changed`, "... has changed since you dismissed it. Take another
+look?"). Dismissing that one too leaves later versions to the model, so a busy thread doesn't nag. A newsletter's next issue is not a
 new version of the last one.
 
 Held suggestions show in the next brief under **Kept for this brief** (below). Each one's notification is made silently when

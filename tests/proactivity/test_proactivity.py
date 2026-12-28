@@ -110,7 +110,9 @@ async def test_threshold_learning_on_approve_and_dismiss(app, fake_tasks):
     for _ in range(2):
         await pro.record_feedback("draft_meeting_confirmation_email", False)
     script_pipeline(llm, ACTIONABLE)
-    assert await pro.process_event("gmail", "new_email", {**MEETING_EMAIL, "id": "msg-last"}) is None
+    # another conversation: a changed version of a dismissed one may come back whatever the score (#574)
+    other = {**MEETING_EMAIL, "id": "msg-last", "thread_id": "th-2", "sender_email": "omar@acme.com"}
+    assert await pro.process_event("gmail", "new_email", other) is None
     assert llm.json_replies == [] and llm.text_replies == []  # the reasoner did run and was suppressed
     assert pro.threshold_for(-20) == 0.95 and pro.threshold_for(20) == 0.40
     assert await pro.reset_preference("draft_meeting_confirmation_email")

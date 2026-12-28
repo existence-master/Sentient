@@ -86,6 +86,7 @@ HELD_MAX_DAYS = 7                 # a suggestion no brief showed in this long is
 REPEAT_DAYS = 14                  # a suggestion passed on this recently makes the next one like it wait
 BRIEF_LATE = timedelta(minutes=15)  # a brief due this recently is about to run or running
 CHANGE_TYPE = "calendar_change"
+COMEBACK_TYPE = "dismissed_item_changed"
 HEARTBEAT_TTL_HOURS = 12
 DUPLICATE_SIMILARITY = 0.8
 FOLLOWUP_SOURCES = ("gmail", "email_imap")  # email accounts follow-ups can read; followups.sources picks among them
@@ -497,7 +498,7 @@ class ProactiveEngine(Service):
             scratchpad["about_the_user"] = about
         scratchpad["user_preferences"] = await self.preference_scores()
         dismissed = await self._dismissed_versions(source, item, now)
-        scratchpad["suggestions_already_made"] = [d for d in await self._recent_descriptions(now) if d not in dismissed]
+        scratchpad["suggestions_already_made"] = [d for d in await self._recent_descriptions(now) if d not in {r["description"] for r in dismissed}]
         trigger = {"event_type": source, "event": event_type, "event_data": _trim_item(item)}
         if dismissed:
             trigger["changed"] = prompts.CHANGED_NOTE
@@ -507,9 +508,29 @@ class ProactiveEngine(Service):
         scratchpad["current_time_utc"] = _iso(now)
         scratchpad["user"] = self._user_block(now)
         result = await self.run_reasoner(scratchpad)
+        stype = None
+        if dismissed and not (isinstance(result, dict) and result.get("actionable") and result.get("suggestion_description")):
+            # code found the change, so the model can't keep it away; once, or every reply in a busy thread would do it
+            if dismissed[0]["suggestion_type"] == COMEBACK_TYPE:
+                return None
+            result, stype = self._comeback(event_summary(item, kind)), COMEBACK_TYPE
         return await self.handle_reasoner_result(
-            result, source=source, event_type=event_type, item=item, context=scratchpad, now=now
+            result, source=source, event_type=event_type, item=item, context=scratchpad, now=now, stype=stype,
+            came_back=bool(dismissed),
         )
+
+    @staticmethod
+    def _comeback(about: str) -> dict:
+        """The suggestion for a dismissed item that really changed when the model had none."""
+        return {
+            "actionable": True, "confidence_score": 1.0,
+            "suggestion_description": f'"{" ".join(about.split())[:100]}" has changed since you dismissed it. Take another look?',
+            "reasoning": "You dismissed an earlier version of this, and it has really changed since.",
+            "suggestion_action_details": {
+                "action_type": "review_changed_item",
+                "instructions": "Read the new version, say what changed and what it needs from the user. Do not send or change anything.",
+            },
+        }
 
     def _user_block(self, now: datetime) -> dict:
         a = self.app.config.assistant
@@ -738,7 +759,7 @@ class ProactiveEngine(Service):
 
     async def handle_reasoner_result(
         self, result: dict, *, source: str, event_type: str, item: dict, context: dict | None = None,
-        now: datetime | None = None, stype: str | None = None,
+        now: datetime | None = None, stype: str | None = None, came_back: bool = False,
     ) -> dict | None:
         now = now or datetime.now(UTC)
         if not isinstance(result, dict) or not result.get("actionable"):
@@ -756,6 +777,8 @@ class ProactiveEngine(Service):
         stype = stype or await self.standardize_type(str(result.get("suggestion_type_description") or description))
         score = (await self.preference_scores()).get(stype, 0)
         threshold = self.threshold_for(score)
+        if came_back:  # the dismissal that raised the threshold was about another version
+            threshold = min(threshold, confidence)
         details = result.get("suggestion_action_details")
         kind = source_kind(source)
         source_event = {
@@ -849,16 +872,16 @@ class ProactiveEngine(Service):
                 times.append(max(at, now))
         return min(times, default=None)
 
-    async def _dismissed_versions(self, source: str, item: dict, now: datetime) -> list[str]:
-        """What was suggested about earlier versions of this item and dismissed, when it has really changed since. Code
-        decides that, so the model is not asked to hold the dismissal against it. Empty when nothing changed."""
+    async def _dismissed_versions(self, source: str, item: dict, now: datetime) -> list[Any]:
+        """Dismissed suggestions about earlier versions of this item, newest first, when it has really changed since.
+        Code decides that, not the model. Empty when nothing changed."""
         kind = source_kind(source)
         fingerprint = timing.fingerprint(item, kind)
         rows = [r for r in await self._settled(now) if r["status"] == "dismissed" and r["source"] == source
                 and self._same_topic(r, timing.topic(item, kind), item.get("thread_id"))]
         if any(r["fingerprint"] == fingerprint for r in rows):
             return []
-        return [r["description"] for r in rows]
+        return rows
 
     @staticmethod
     def _same_topic(row: Any, topic: str | None, thread_id: Any) -> bool:
@@ -867,7 +890,7 @@ class ProactiveEngine(Service):
     async def _settled(self, now: datetime) -> list[Any]:
         """Suggestions the user dismissed or let run out lately, newest first."""
         return await self.app.store.fetchall(
-            "SELECT description, status, source, fingerprint, topic, thread_id, actioned_at FROM proactive_suggestions"
+            "SELECT suggestion_type, description, status, source, fingerprint, topic, thread_id, actioned_at FROM proactive_suggestions"
             " WHERE (status = 'dismissed' OR (status = 'expired' AND delivered_at IS NOT NULL)) AND actioned_at >= ?"
             " ORDER BY actioned_at DESC LIMIT 200",
             (_iso(now - timedelta(days=max(REPEAT_DAYS, self.cfg.dismissed_quiet_days))),),

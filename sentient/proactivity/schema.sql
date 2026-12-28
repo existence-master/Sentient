@@ -46,6 +46,7 @@ INSERT OR IGNORE INTO proactive_suggestion_types(type_name, description, builtin
     ('summarize_document_or_thread', 'Summarizes a long document, email thread, or message chain for the user.', 1, '2026-09-15T00:00:00+00:00'),
     ('follow_up_reply', 'Drafts a reply to an email that has been waiting on the user for days.', 1, '2026-10-09T00:00:00+00:00'),
     ('calendar_change', 'Points out that something on today''s calendar moved or changed.', 1, '2026-12-27T00:00:00+00:00'),
+    ('dismissed_item_changed', 'Brings back something the user dismissed because it really changed since.', 1, '2026-12-28T00:00:00+00:00'),
     ('follow_up_nudge', 'Drafts a polite nudge when someone has not answered the user''s question for days.', 1, '2026-10-09T00:00:00+00:00');
 
 -- Every suggestion produced: sent, held for quiet hours or for the next brief (#574), answered, or dropped.

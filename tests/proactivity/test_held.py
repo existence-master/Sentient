@@ -209,6 +209,29 @@ async def test_a_dismissed_item_returns_only_when_something_changed(app):
     assert (await suggest(app, {**MEETING_EMAIL, "id": "m4"}, answer="WAIT"))["status"] == "held"
 
 
+async def test_a_changed_item_comes_back_even_when_the_model_says_no(app):
+    rec = await suggest(app, MEETING_EMAIL, answer="NOW")
+    await app.proactivity.act_on_suggestion(rec["notification_id"], "dismiss")
+    texts = iter(["Tuesday no longer works, can we do Thursday?", "Actually make that Friday at nine, please",
+                  "One more thing about the room we booked"])
+
+    async def next_mail(result):
+        app.fake.text_replies.clear()
+        app.fake.json_replies[:] = [{"q": "what is known about this"}, result]
+        app.fake.text_replies.append("WAIT" if not result.get("actionable") else "some_type")
+        mail = {**MEETING_EMAIL, "id": f"n{len(await rows(app))}", "body": next(texts)}
+        return await app.proactivity.process_event("gmail", "new_email", mail)
+
+    back = await next_mail({"actionable": False})
+    assert back["status"] == "held" and back["suggestion"]["suggestion_type"] == "dismissed_item_changed"
+    assert back["suggestion"]["description"].startswith('"Jane Doe: Meeting about Project Phoenix" has changed since')
+    # dismissed again: code brings it back once, after that the model has to have something to say
+    await app.store.execute("UPDATE proactive_suggestions SET status = 'dismissed', actioned_at = ? WHERE id = ?", (at(0), back["id"]))
+    assert await next_mail({"actionable": False}) is None
+    low = {**ACTIONABLE, "confidence_score": 0.5, "suggestion_description": "Tell Jane about the room"}
+    assert (await next_mail(low))["status"] == "held"  # the dismissals were about other versions
+
+
 async def test_an_unsure_suggestion_is_dropped_with_its_reason(app):
     assert await suggest(app, MEETING_EMAIL, {**ACTIONABLE, "confidence_score": 0.5}) is None
     assert "50% sure, it needs 70%" in (await rows(app))[0]["reason"]
