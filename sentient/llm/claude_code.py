@@ -903,6 +903,8 @@ async def stream(
                         if thought := thinking_hider.feed(delta["thinking"]):
                             yield StreamChunk(thinking=thought, model=model)
             elif kind == "assistant":
+                if event.get("error"):  # its own notice that it failed, not a reply: the result says it too (#582)
+                    continue
                 msg = event.get("message") or {}
                 seen = msg.get("id") in streamed or None in streamed  # its text came as deltas (None: no id given)
                 if None in streamed:  # deltas without an id belong to this message only

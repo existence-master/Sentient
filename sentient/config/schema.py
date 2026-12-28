@@ -532,6 +532,14 @@ class MemoryConfig(BaseModel):
         6000, ge=500, description="Max characters injected from each workspace markdown file."
     )
     graph_link_similarity: float = Field(0.80, ge=0.0, le=1.0, description="Memory graph edge threshold.")
+    family_margin: float = Field(
+        0.02, ge=0.0, le=1.0,
+        description="When the English keyword attribute families (residence, job, ...) find nothing in a fact - "
+        "often because it isn't English - a family is assigned instead, whichever embeds closest to a short "
+        "description of it, as long as it's ahead of the next closest by at least this much. A fixed similarity "
+        "floor doesn't travel between embedding models (one scored an unrelated Hindi fact 0.44-0.49 against "
+        "every family alike), so this compares the best match against the runner-up instead of an absolute score.",
+    )
     summarize_after_minutes: int = Field(
         60, ge=5, description="Conversation chunks older than this are summarized into episodic memory."
     )
@@ -679,8 +687,8 @@ class IntegrationsConfig(BaseModel):
     oauth_redirect_port: int = Field(
         0, ge=0, le=65535, description="Loopback port for OAuth callbacks (0 = pick a free port)."
     )
-    search_provider: Literal["duckduckgo", "brave", "google_cse", "searxng"] = Field(
-        "duckduckgo", description="Web search backend. DuckDuckGo needs no key."
+    search_provider: Literal["duckduckgo", "youcom", "brave", "google_cse", "searxng"] = Field(
+        "duckduckgo", description="Web search backend. DuckDuckGo and You.com need no key."
     )
     searxng_url: str = Field("", description="Base URL of a SearXNG instance when search_provider is searxng.")
     weather_provider: Literal["open_meteo", "accuweather"] = Field(
