@@ -135,6 +135,27 @@ async def test_once_in_future_is_pending_until_due(make_app, clock):
     assert task["status"] == "completed" and task["next_execution_at"] is None
 
 
+async def test_a_cancelled_event_only_fires_a_task_that_names_it(make_app):
+    app = await make_app(FakeProvider())
+    for event in ("", "cancelled_event"):  # "" takes any event: one that takes place (#574)
+        await app.tasks.repo.insert_task({
+            "name": f"On {event or 'any'}", "description": "", "priority": 1, "assignee": "ai", "enabled": True,
+            "plan": [{"tool": "files", "description": "x"}], "task_type": "triggered", "status": "active",
+            "schedule": {"type": "triggered", "source": "gcalendar", "event": event},
+            "created_at": app.tasks.now_iso(), "updated_at": app.tasks.now_iso(),
+        })
+    started = []
+
+    async def start(task, **kwargs):
+        started.append(task["name"])
+        return "run"
+
+    app.tasks._start_run = start
+    await app.tasks.handle_event("gcalendar", "cancelled_event", {"id": "e1", "status": "cancelled"})
+    await app.tasks.handle_event("gcalendar", "updated_event", {"id": "e2"})
+    assert started == ["On cancelled_event", "On any"]
+
+
 async def test_triggered_task_matches_and_dedupes(make_app):
     refine = {
         "name": "Invoice alert", "description": "Log invoices", "priority": 1,

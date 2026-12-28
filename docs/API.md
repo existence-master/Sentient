@@ -1806,7 +1806,7 @@ places, and `proactive_suggestions` keeps the `decision` and a plain `reason` be
 
 | Decision | When | What happens |
 |---|---|---|
-| `now` | it changes something planned today; it starts or is due before the next brief (or within an hour after it); someone is waiting for the user's answer; a check-in | a notification right away (after quiet hours) |
+| `now` | it changes something planned today (moved, cancelled, another place); it starts or is due before the next brief (or within an hour after it); someone is waiting for the user's answer; a check-in | a notification right away (after quiet hours) |
 | `brief` | it starts after the next brief, reads like a newsletter, nobody is waiting on the user, a suggestion like it was dismissed or ran out in the last 14 days, or its kind has a learned score of -3 or below | row status `held` until the next Daily or Evening Brief |
 | `quiet` | the same thing was dismissed in the last `proactivity.dismissed_quiet_days` (14) days and nothing real about it changed, or the confidence is below the threshold | row status `dropped`: only Activity shows it |
 
@@ -1814,8 +1814,12 @@ What the facts can't settle is stored as `held` first, then the `fast` model get
 `WAIT`; no usable answer means the brief. When no brief is set up or they are paused, everything that isn't `quiet` is sent
 right away, as before, and suggestions already held are listed in Notifications without an alert.
 "Changed" is a fingerprint: name, start, end and place for a calendar event; sender, subject and text for a message.
-An event that moved to, from or within today becomes a `calendar_change` suggestion written by code, and suggestions about
-how it was before expire.
+An event that moved to, from or within today, or was cancelled today, becomes a `calendar_change` suggestion written by
+code, and suggestions about how it was before expire (also when it is cancelled on another day, which says nothing).
+When a dismissed item really changed (the same event, email conversation, or sender and subject, with another
+fingerprint), code lets it back in: the reasoner's prompt leaves the dismissed suggestion out of what was already suggested
+and says in one line that it changed, and the dismissal doesn't count as a repeat. A newsletter's next issue is not a
+new version of the last one.
 
 Held suggestions show in the next brief under **Kept for this brief** (below). Each one's notification is made silently when
 the brief shows it: already read, no toast, not sent to paired chats on its own, and announced as `notification.updated`
@@ -3379,7 +3383,10 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   - Gmail: the first sync takes the mailbox `historyId` (nothing emitted); later syncs emit messages added to INBOX
     (not SENT/DRAFT/SPAM/TRASH, at most 50 per sync; SENT ones only when they went to the Sentient address, #159). Expired history (HTTP 404) re-baselines from now without emitting.
   - Calendar: the first sync is a full sync for a sync token (nothing emitted); later syncs emit `new_event` (created
-    within 2 minutes of its last update) or `updated_event`, skipping cancelled and already-ended events. HTTP 410
+    within 2 minutes of its last update) or `updated_event`, skipping already-ended events. A cancelled event comes as `cancelled_event` with
+    `status: "cancelled"` (#574; also from polling), unless the user organized or declined it. Google may send no more than
+    its id, so missing details are looked up once. It is meant for proactivity: it isn't offered as a trigger, and a
+    triggered task that takes any event doesn't run for it. HTTP 410
     triggers a full resync without re-emitting.
   - IMAP: each watched folder (`folders`, default `INBOX` alone) has its own cursor; the first check of a folder
     records its highest UID, and a changed UIDVALIDITY re-baselines that folder. IDLE push only works for the
