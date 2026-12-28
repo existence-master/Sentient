@@ -169,7 +169,7 @@ class FasterWhisperSTT(STTProvider):
                 self.missing = True
                 raise LocalSpeechMissing(missing_extra(
                     "The installed app can't turn speech into text on this computer yet. Choose OpenAI, Deepgram or "
-                    "ElevenLabs for speech to text in Settings > Voice.",
+                    "ElevenLabs for speech to text in Settings > Voice. Local only has to be off for that.",
                     "Speech to text needs the voice extras. Install them with: "
                     "uv pip install -e .[voice] and restart Sentient.",
                 )) from exc
