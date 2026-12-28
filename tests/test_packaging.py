@@ -119,6 +119,7 @@ def test_scripts_see_only_the_standard_library_of_the_bundle(tmp_path, monkeypat
     with pytest.raises(ModuleNotFoundError, match="No module named 'leftover_pkg'"):
         finder.find_spec("leftover_pkg")
     assert finder.find_spec("my_helper").origin == str(run / "my_helper.py")
+    assert finder.find_spec("_sysconfigdata__darwin_darwin") is None  # zoneinfo imports it on macOS
     assert finder.find_spec("json") is None and finder.find_spec("email.mime", ["x"]) is None  # Python's own finders
 
 

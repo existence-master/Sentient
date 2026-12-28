@@ -58,7 +58,8 @@ class OnlyStandardLibrary:
         return [p for p in paths if not (os.path.normcase(os.path.realpath(p)) + os.sep).startswith(self.bundle + os.sep)]
 
     def find_spec(self, fullname, path=None, target=None):
-        if path is not None or fullname.partition(".")[0] in self.ALLOWED:
+        # _sysconfigdata_...: Python's own build settings, named after the system, so not in sys.stdlib_module_names
+        if path is not None or fullname in self.ALLOWED or fullname.startswith("_sysconfigdata_"):
             return None
         spec = importlib.machinery.PathFinder.find_spec(fullname, self._theirs())
         if spec is None:
