@@ -115,6 +115,16 @@ async def test_background_subagent_summary_goes_to_its_chat_once(tg):
     assert len(tg.api.sent("sendMessage")) == before + 2  # the subagent notification was not repeated
 
 
+async def test_a_helper_result_reaches_its_chat_with_a_card_number_masked(tg):
+    chat = await tg.pair(42)
+    tg.app.bus.publish("subagent.updated", {
+        "subagent_id": "sa2", "session_id": chat["session_id"], "status": "completed", "background": True,
+        "goal": "Find the card", "summary": "It is 4242 4242 4242 4242.",
+    })
+    await until(lambda: "Background work finished" in tg.api.screen()[-1])
+    assert "It is [card number ending 4242]." in tg.api.screen()[-1]
+
+
 async def test_daily_brief_is_delivered_when_enabled(tg, monkeypatch):
     await tg.pair(42)
     brief = {"day": "2026-10-12", "title": "Your Daily Brief for Monday",

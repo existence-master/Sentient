@@ -42,6 +42,7 @@ from sentient.llm.events import (
     UndoWindow,
 )
 from sentient.memory import scopes as memory_scopes
+from sentient.tools.sensitive import mask_in
 
 if TYPE_CHECKING:  # pragma: no cover
     from sentient.channels.service import ChannelService
@@ -974,11 +975,11 @@ class Channel:
             return None
 
     async def send_approval(self, chat_id: str, event: ApprovalRequest) -> str | None:
-        shown = previews.as_text(event.preview)
+        shown = previews.as_text(previews.for_phone(event.name, event.arguments, event.preview))
         if shown:  # what will be sent, the way a person reads it (#142)
             what = f"\n```\n{shown[:1500]}\n```"
         else:
-            args = json.dumps(event.arguments, ensure_ascii=False, indent=1, default=str)
+            args = json.dumps(mask_in(event.arguments), ensure_ascii=False, indent=1, default=str)
             if len(args) > 700:
                 args = args[:700] + "\n…"
             what = f"\n```json\n{args}\n```"

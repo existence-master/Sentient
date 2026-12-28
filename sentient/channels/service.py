@@ -43,6 +43,7 @@ from sentient.proactivity.brief import DailyBrief
 from sentient.services import Service
 from sentient.tasks.delivery import WHATSAPP_SELF
 from sentient.tools.rules import RULE_TITLES
+from sentient.tools.sensitive import mask, mask_in
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +98,23 @@ def request_stamp(item: dict) -> str:
     ``asked_at``, for one asked before request ids). A notification payload, a ``waiting_questions`` entry and a run's
     ``pending_question`` all carry them."""
     return str(item.get("expires_at") or item.get("request_id") or item.get("asked_at") or "")
+
+
+def masked_note(note: dict) -> dict:
+    """A notification as it may leave this computer (#575). What names the note, its run and its request stays as it is:
+    a random id can look like a card number, and its buttons carry a tag made from it."""
+    out = mask_in(note)
+    names = ("id", "task_id", "run_id", "approval_id", "subagent_id", "session_id", "request_id", "expires_at", "asked_at")
+    for original, copy in ((note, out), (note.get("payload"), out.get("payload"))):
+        if isinstance(original, dict) and isinstance(copy, dict):
+            copy.update({k: original[k] for k in names if k in original})
+    return out
+
+
+def shown_answer(question: dict, answer: str) -> str:
+    """An answer as its chat shows it: masked together with the question, which may be what names the number (#575)."""
+    said = {"question": question.get("question"), "options": question.get("options"), "answer": str(answer or "")}
+    return summary_text(mask_in(said)["answer"], 80)
 
 
 def request_tag(stamp: str) -> str:
@@ -437,7 +455,7 @@ class ChannelService(Service):
             if event in TASK_RESULT_EVENTS and cfg.deliver_task_results:
                 md = f"**{title or 'Task update'}**\n{message}"
                 if event == "run_completed":
-                    summary = summary_text(await self._task_result(task_id), 900)
+                    summary = summary_text(mask(await self._task_result(task_id) or ""), 900)  # before the cut (#575)
                     if summary:
                         md += f"\n\n{summary}"
                 return md, None
@@ -620,10 +638,13 @@ class ChannelService(Service):
         if where == "desktop":
             return 0
         chosen = isinstance(where, list)
-        formatted = await self.format_notification(note, chosen=chosen)
+        # nobody is asked before a delivery, so a card, bank or ID number in it stays in the app (#575): masked before it
+        # is formatted (buttons, names of fields) and after (a task's summary is looked up while formatting)
+        formatted = await self.format_notification(masked_note(note), chosen=chosen)
         if formatted is None:
             return 0
         md, buttons = formatted
+        md = mask(md)
         subagent_id = (note.get("payload") or {}).get("subagent_id")
         sent = 0
         targets = await self._chosen_targets(where) if isinstance(where, list) else await self._delivery_targets()
@@ -686,7 +707,7 @@ class ChannelService(Service):
         label = STATUS_LABELS[status]
         payload = note.get("payload") or {}
         if note.get("kind") == "task" and payload.get("event") == "question":
-            answer = summary_text(str(payload.get("answer") or ""), 80)
+            answer = shown_answer(payload, payload.get("answer") or "")
             label = f"Answered: {answer}" if status == "answered" and answer else label
         elif note.get("kind") == "task" and str(payload.get("event") or "").startswith("away_"):
             pass  # the label as it is
@@ -714,6 +735,7 @@ class ChannelService(Service):
         if ch is None or key in self._subagents_sent or not await self.is_connected(channel_id):
             return False
         self._subagents_sent.add(key)
+        data = mask_in(data)  # like any delivery: a card, bank or ID number in it stays in the app (#575)
         goal = summary_text(str(data.get("goal") or ""), 200)
         if data.get("status") == "completed":
             md = f"**Background work finished**\n{goal}\n\n{summary_text(str(data.get('summary') or ''), 1500)}".strip()
@@ -872,7 +894,7 @@ class ChannelService(Service):
             text = str(exc) or "That didn't work."
             await ch.settle_buttons(chat_id, message_id, text[:120])
             return text[:190]
-        outcome = f"Answered: {summary_text(answer, 80)}"
+        outcome = f"Answered: {shown_answer(found, answer)}"
         await ch.settle_buttons(chat_id, message_id, outcome)
         return outcome
 

@@ -37,7 +37,7 @@ All carry `session_id` and `turn_id`.
 | `tool_call` | `call_id`, `name`, `arguments` |
 | `tool_progress` | `call_id`, `name`, `kind: stdout\|stderr\|status\|frame\|subagent`, `text?`, `image?`, `data?` (section 10) |
 | `tool_result` | `call_id`, `name`, `result`, `is_error`, `duration_ms` (a call the user declined has `result: {error, declined: true}`; a call a "Hand it to me" rule handed to the user has `result: HandOff`, section 2, #140), `check?: OutcomeCheck` (what code found the call really did, section 4 "Checking the outcome", #165; absent for calls that aren't checked) |
-| `approval_request` | `approval_id`, `call_id`, `name`, `arguments`, `risk: read\|write\|send\|exec` (effective risk), `reason` (a short plain label for the card: `risk_label` when it says more than the risk itself, such as `"Purchase"` or `"Unlocks a door"`, else `""`; never the tool's description, which is written for the model, #398), `risk_label?`, `target?`, `untrusted?` (section 10), `warning?` (what a second look found off, section 10, #143), `choices?: string[]` (the answers offered, in order, section 2 "Scoped answers"), `grant_minutes?` (how long `allow_timed` lasts), `preview?: ActionPreview` (what will be sent or changed, the way a person reads it, section 10, #142) |
+| `approval_request` | `approval_id`, `call_id`, `name`, `arguments`, `risk: read\|write\|send\|exec` (effective risk), `reason` (a short plain label for the card: `risk_label` when it says more than the risk itself, such as `"Purchase"` or `"Unlocks a door"`, else `""`; never the tool's description, which is written for the model, #398), `risk_label?`, `target?`, `untrusted?` (section 10), `warning?` (what a second look found off, #143, or the card, bank or ID numbers in the call, masked, #575; section 10), `choices?: string[]` (the answers offered, in order, section 2 "Scoped answers"), `grant_minutes?` (how long `allow_timed` lasts), `preview?: ActionPreview` (what will be sent or changed, the way a person reads it, section 10, #142) |
 | `undo_window` | `undo_id`, `call_id`, `name`, `seconds`, `until` (ISO time it ends), `preview?: ActionPreview`: an email, message or post waits `seconds` before it runs, so it can still be undone (section 10, #142). Its `tool_result` follows when the window ends; after Undo that result is `{error, undone: true}` and nothing was sent |
 | `user_interjection` | `text` (a steer message the model just received, section 10) |
 | `steer_ack` | `session_id`, `queued`, `client_id` (echo; no `turn_id`) |
@@ -220,7 +220,8 @@ applied in code before every call and take effect at once:
   that can send data out or a data-carrying address to a new site (section 10, ADR 0018); a delete or a move to the
   trash that another app asked for, through `sentient mcp` (#443) or the OpenAI-compatible API (#479); a call that changes, sends,
   deletes or runs something while an undecided rule proposal from that chat covers it (below); a call a second look
-  flagged (section 10, "Second look", #143, ADR 0024). `never` rules and Read only connections (section 5) refuse
+  flagged (section 10, "Second look", #143, ADR 0024); a call that would send a card, bank or ID number (section 10,
+  #575, ADR 0036). `never` rules and Read only connections (section 5) refuse
   instead of asking, and `hand_off` rules hand the call to the user.
 Engine helpers: `app.approvals.rule(tool)`, `app.approvals.is_never(tool)`, `app.approvals.is_hidden(tool)` (never
 rules plus Read only connections, section 5), `app.approvals.read_only_refusal(tool, risk, registry)`,
@@ -1790,8 +1791,11 @@ Allow it?` and adds `source: "api"`.
 ```json
 {"approval_id": "...", "name": "<tool name>", "risk": "send|exec|write|read", "arguments": {},
  "session_id": "...", "channel": "mcp|api", "reason": "...", "untrusted": "an MCP app",
+ "warning": "This includes a card number ending 4242. Sentient always asks before sending that.",
  "status": "<the decision, once answered; expired when nobody answered in time or the turn ended first>"}
 ```
+`warning` is the request's `approval_request.warning`, else `null`; `message` ends with it. Card, bank and ID numbers in
+`arguments` are masked (#575).
 The notification center renders Allow/Deny from it and answers through `POST /api/approvals` with the same
 `approval_id` (the broker is one for the whole engine, so any surface's answer settles the waiting turn);
 messaging channels deliver it with Allow/Deny buttons of their own. Once answered, the loop sets
@@ -2759,6 +2763,30 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   swarm workers get `{error: "Not done: a second look found a problem, so <tool> needs the user's OK first. ..."}`.
   Messaging-app approval messages add `**Check this:** <warning>`, and voice reads it out. A second look only ever
   adds a question; nothing it finds lowers a risk or skips another check.
+
+### Card, bank and ID numbers in outgoing calls (#575, ADR 0036)
+- `sentient.tools.sensitive.check(tool, risk, arguments, ctx) -> Check{refusal, warning}` reads every text and whole
+  number in the arguments of a call where `rules.sends_out` is true, nested ones and attachment names included, in
+  code only. It finds card numbers (issuer prefix, length and Luhn), IBANs (country length and mod 97), Aadhaar
+  (Verhoeff), PAN, US Social Security and passport numbers. The words
+  around a number, a prefix or the argument's name can add a finding but never remove one.
+- A match works like a second look's warning (above), whatever the mode, rules, "Allow for this chat" or grants say:
+  the call is raised to at least `send` and asks with `choices: ["allow", "deny"]` and `warning: "This includes a card
+  number ending 4242. Sentient always asks before sending that."` (`"This looks like a card number ..."` when only the
+  number's own look says so, as for an order number that passes the card check), followed by the second look's own warning when
+  there is one. A single task run pauses and asks; a one-call task (`fixed_call`) does too, before its call; helpers
+  and swarm workers hold the call; a script's call is refused. A try run notes it with `asks: true`.
+- `approval_request.arguments` holds the original text and `preview` a shortened selection of it, unmasked, except in a
+  voice session, where both (and `tool_call.arguments`) are masked. `undo_window.preview` is masked. So are, as
+  `[card number ending 4242]`: `messages.approval.target`, a task's `pending_question` (question and preview), the
+  approval notification, messaging-app approval and undo messages, and any notification delivered to a paired chat. The
+  transcript's tool call keeps the original arguments, as for every call.
+- A yes belongs to the run it was given in: retrying a run asks again.
+- `refusal` (a value Sentient keeps in the keychain) is the call's `{error}`; it never becomes a question.
+  `sensitive.holds_saved_secret(arguments)` decides it, and is always false until the register of known secrets
+  (#178) is there.
+- Browser tools keep their own rules for typing into a page; a browser action that sends (effective risk `send`) is
+  also checked. A card number the browser refuses by itself isn't asked about first.
 
 ### Previews, undo windows and the trash (#142, ADR 0026)
 - **Preview.** `approval_request.preview`, `undo_window.preview` and a task's approval question

@@ -292,6 +292,8 @@ async def effective_risk(tool: Tool, arguments: dict, ctx: ToolContext) -> Risk:
 async def describe_call(tool: Tool, arguments: dict, ctx: ToolContext, risk: Risk) -> dict:
     """``{risk_label, target}`` for an approval prompt: ``tool.describe_fn`` when it gives them,
     else the label for the effective risk and no target. Never raises."""
+    from sentient.tools.sensitive import mask  # it imports this module
+
     out: dict[str, str | None] = {"risk_label": RISK_LABELS.get(Risk(risk), "Changes something"), "target": None}
     fn = getattr(tool, "describe_fn", None)
     if fn is None:
@@ -308,7 +310,7 @@ async def describe_call(tool: Tool, arguments: dict, ctx: ToolContext, risk: Ris
     if isinstance(value, dict):
         for key in ("risk_label", "target"):
             if value.get(key):
-                out[key] = str(value[key])[:120]
+                out[key] = mask(str(value[key]))[:120]  # before the cut: half a card number isn't recognised (#575)
     return out
 
 
