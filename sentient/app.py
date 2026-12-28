@@ -22,6 +22,7 @@ import contextlib
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -230,6 +231,8 @@ class SentientApp:
             updated = replace_name(text, previous, current.strip() or "the user", keep_words=True)
             if updated != text:
                 # written beside it first: a full disk or a power cut must not leave the user's file half written
+                part.touch(mode=0o600)
+                shutil.copymode(soul, part)  # no wider access than the user gave the file
                 part.write_bytes(updated.encode("utf-8", "surrogateescape"))
                 os.replace(part, soul)
         except OSError:  # the settings are saved already, so a persona that can't be opened doesn't fail that
