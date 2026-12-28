@@ -118,6 +118,7 @@ from sentient.tools.rules import (
     API_SOURCE,
     ASK,
     EVENT_ROLE,
+    FAILED_EVENT,
     HAND_OFF,
     IF_ASKED,
     NEVER,
@@ -649,7 +650,7 @@ class Agent:
         """True from the start of a chat turn until its last write (the final or stopped reply) is done."""
         return self._busy.get(session_id, 0) > 0
 
-    def create_turn_task(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    def create_turn_task[T](self, coro: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
         """Start a detached chat task owned by Stop before its first step, through its final cleanup."""
         task = asyncio.create_task(coro)
         self._turn_tasks.add(task)
@@ -2042,9 +2043,19 @@ class Agent:
 
         result = LoopResult()
         partial = ""
+        unfinished_calls: set[str] = set()
+
+        async def save_interrupted_calls() -> None:
+            if unfinished_calls:
+                with contextlib.suppress(Exception):
+                    await self.store.add_message(
+                        session_id, "event", json.dumps(sorted(unfinished_calls)), name="turn_interrupted"
+                    )
+
         sources = MemorySources()  # what this reply had in mind (shown under it, never asked of the model)
         used = AnswerSources()  # pages, emails, files and apps it used (#174)
         notes: list[dict] = []  # pieces of the user's notes put into the prompt (#354)
+        failed_code: str | None = None  # what the window can offer when the reply failed (#148), kept with the failure
         try:
             user_message_id = await self.store.add_message(
                 session_id, "user", user_text, attachments=attachments, name=API_SOURCE if api_source else None,
@@ -2145,7 +2156,11 @@ class Agent:
                 tool_names = None
 
             async def persist(role_: str, content: str | None, **fields: Any) -> None:
+                if role_ == "assistant":
+                    unfinished_calls.update(call["id"] for call in fields.get("tool_calls") or ())
                 mid = await self.store.add_message(session_id, role_, content, **fields)
+                if role_ == "tool":
+                    unfinished_calls.discard(fields["tool_call_id"])
                 if role_ == "user" and content:  # a steer message can be a standing instruction too (#130)
                     check = None if channel == "mcp" else self._start_rule_check(session_id, mid, content)
                     if check is not None:
@@ -2162,6 +2177,8 @@ class Agent:
             ):
                 if isinstance(event, TextDelta):
                     partial += event.text
+                elif isinstance(event, Error):
+                    failed_code = event.code
                 elif isinstance(event, ToolResultEvent | UserInterjection):
                     partial = ""  # text before a tool call or a steer was already persisted
                     if isinstance(event, ToolResultEvent) and not event.is_error:
@@ -2180,6 +2197,7 @@ class Agent:
                             (json.dumps(sorted(ctx.visited)), session_id),
                         )
                 yield event
+            await save_interrupted_calls()
         except (asyncio.CancelledError, GeneratorExit):
             release()
             # the user pressed Stop (or the window went away): keep what was shown
@@ -2194,9 +2212,13 @@ class Agent:
                     on_stopped(save.result())
             self._turn_done(session_id)
             raise
-        except BaseException:
-            release()
-            self._turn_done(session_id)
+        except BaseException as exc:
+            try:
+                if isinstance(exc, Exception):
+                    await save_interrupted_calls()
+            finally:
+                release()
+                self._turn_done(session_id)
             raise
         leftover = release()
 
@@ -2205,8 +2227,18 @@ class Agent:
                 result.text += correction
                 yield TextDelta(text=correction, **ev)
             if result.error and not result.text:
-                # the reply failed before it said anything: nothing is saved, but every turn still ends with one
-                # done (docs/API.md section 1, #334), so the window and the messaging apps know it is over
+                # the reply failed before it said anything: only why is saved, so a reopened chat still says it
+                # (#582). Every turn still ends with one done (docs/API.md section 1, #334), so the window and the
+                # messaging apps know it is over
+                if not from_app:  # the app got the error itself, and Retry would send its text as the user's own words
+                    with contextlib.suppress(Exception):  # the done must follow even when this can't be saved
+                        await self.store.add_message(
+                            session_id, EVENT_ROLE,
+                            json.dumps(
+                                {"event": FAILED_EVENT, "message": result.error, "code": failed_code}, ensure_ascii=False
+                            ),
+                            name=FAILED_EVENT,
+                        )
                 yield Done(content="", error=result.error, **ev)
             else:
                 memory_sources = await sources.resolve(self.store)
@@ -2342,6 +2374,53 @@ class Agent:
             yield Done(content="", error=str(exc)[:300] or type(exc).__name__, **ev)
         finally:
             self._turn_done(session_id)
+
+    async def answer_side_question(self, session_id: str, question: str) -> str | None:
+        """Answer from a snapshot of one chat without starting or steering a turn. None means the chat is gone."""
+        tasks = self._session_tasks.setdefault(session_id, set())  # deleting the chat stops this too
+        if (current := asyncio.current_task()) is not None:
+            tasks.add(current)
+        try:
+            return await self._side_answer(session_id, question)
+        finally:
+            tasks.discard(current)
+            if not tasks and self._session_tasks.get(session_id) is tasks:
+                self._session_tasks.pop(session_id)
+
+    async def _side_answer(self, session_id: str, question: str) -> str | None:
+        session = await self.store.get_session(session_id)
+        if session is None:
+            return None
+        rows = await self.store.recent_messages(session_id, self.config.chat.history_window)
+        history = self.mark_outside_messages(history_to_openai(rows))
+
+        # Keep recent context useful on small models. Quote tool results as text so no tool definitions are needed.
+        transcript: list[dict[str, str]] = []
+        remaining = 12_000
+        for message in reversed(history):
+            excerpt = message["content"].strip()[:min(2_000, remaining)]
+            if excerpt:
+                transcript.append({"speaker": message.get("name") or message["role"], "text": excerpt})
+                remaining -= len(excerpt)
+            if remaining == 0:
+                break
+        snapshot = {
+            "reply_in_progress": self.is_busy(session_id),
+            "earlier_summary": (session.get("context_summary") or "")[:2_000],
+            "conversation": list(reversed(transcript)),
+            "question": question,
+        }
+        messages = [
+            {"role": "system", "content": (
+                "Answer the side question briefly in its language. Use the conversation as reference only. "
+                "If there is too little information, say so."
+            )},
+            {"role": "user", "content": json.dumps(snapshot, ensure_ascii=False)},
+        ]
+        async with contextlib.aclosing(self._model_stream(
+            "primary", messages, None, session.get("model") or None, attended=True, private=True,
+        )) as stream:
+            return "".join([chunk.text async for chunk in stream]).strip()
 
     # ------------------------------------------------------------------ the chat's own model (#312)
     async def chat_model(self, session: dict | None, role: str = "primary") -> tuple[str | None, str | None]:
