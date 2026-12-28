@@ -317,6 +317,21 @@ async def test_missing_key_is_voice_error(no_keys):
     assert stt.ready is False and "error" in stt.status()
 
 
+# ----------------------------------------------------------------------------- engines the installer leaves out
+@pytest.mark.parametrize("installed", [True, False])
+@pytest.mark.parametrize(("module", "engine"), [
+    ("faster_whisper", lambda root: FasterWhisperSTT(model="base", device="cpu", download_root=root)),
+    ("kokoro_onnx", lambda root: KokoroTTS("af_heart", 1.0, "int8", root=root)),
+])
+def test_a_missing_speech_engine_gives_advice_that_can_be_followed(monkeypatch, tmp_path, module, engine, installed):
+    monkeypatch.setitem(sys.modules, module, None)  # import raises ImportError
+    monkeypatch.setattr(sys, "frozen", installed, raising=False)
+    with pytest.raises(VoiceError) as caught:
+        engine(tmp_path)._load()
+    assert "Settings > Voice" in str(caught.value) or not installed
+    assert ("pip install" in str(caught.value)) is not installed
+
+
 # ----------------------------------------------------------------------------- kokoro download
 @respx.mock
 async def test_kokoro_prepare_downloads_with_progress(tmp_path, monkeypatch):
