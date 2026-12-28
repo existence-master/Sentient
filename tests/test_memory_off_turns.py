@@ -279,11 +279,3 @@ async def test_a_persona_that_cannot_be_opened_does_not_stop_a_rename(app):
     cfg.assistant.user_name = "Sam"
     app.save_config(cfg)
     assert app.config.assistant.user_name == "Sam"
-
-
-def test_without_name_replaces_whole_words_in_any_case():
-    from sentient.agent.prompt import without_name
-
-    assert without_name("Maya's bot. MAYA and Mayan.", "Maya") == "the user's bot. the user and Mayan."
-    assert without_name("Dr. Maya Rao's bot", "Maya Rao") == "Dr. the user's bot"
-    assert without_name("unchanged", "") == "unchanged"

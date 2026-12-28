@@ -56,7 +56,7 @@ from sentient.agent import incognito as incognito_outputs
 from sentient.agent import undo as undo_rules
 from sentient.agent.approvals import ApprovalBroker
 from sentient.agent.chat_rules import WAIT_S, pending_asks, standing_text
-from sentient.agent.prompt import build_system_prompt, frame_api_request, mark_outside, without_name
+from sentient.agent.prompt import build_system_prompt, frame_api_request, mark_outside
 from sentient.agent.sources import AnswerSources
 from sentient.agent.toolselect import ToolSelector, is_local_model
 from sentient.app_names import clean_app_name, framed_app_name
@@ -96,7 +96,7 @@ from sentient.memory import review as memory_review
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.facts import FactMemory, keyword_tokens, new_details
 from sentient.memory.sources import MemorySources
-from sentient.memory.workspace import Workspace
+from sentient.memory.workspace import Workspace, without_user
 from sentient.services import cancel_tasks
 from sentient.skills.loader import SkillLibrary
 from sentient.store.db import Store, after_watermark, new_id, next_watermark, now_iso
@@ -885,11 +885,11 @@ class Agent:
         sources.add_facts(facts)
         sources.add_insights(insights)
         snapshot = self.workspace.snapshot()
-        if not reads_memory:  # only the persona, without the user's name: no profile, memory file or daily notes (#552)
-            snapshot = {
-                k: (without_name(v, self.config.assistant.user_name) if k == "soul" else "")
-                for k, v in snapshot.items()
-            }
+        if not reads_memory:  # only the persona, without the user's name (#552): no profile, memory file or daily notes
+            soul = without_user(
+                snapshot.get("soul") or "", self.config.assistant.user_name, self.config.assistant.name
+            )
+            snapshot = {k: (soul if k == "soul" else "") for k in snapshot}
         elif not personal:  # MEMORY.md, daily notes and USER.md's learned facts come from personal memories (#155)
             snapshot = {
                 **snapshot, "memory": "", "today": "", "yesterday": "",
