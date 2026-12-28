@@ -140,7 +140,7 @@ beside the chat · messages you can add while it is still answering.
 | Windows | `Sentient-Setup-….exe` |
 | Mac with Apple silicon (M1 and newer) | `Sentient-…-arm64.dmg` |
 | Mac with Intel | `Sentient-…-x64.dmg` |
-| Linux | `Sentient-….AppImage` |
+| Linux (Intel or AMD, 64-bit) | `Sentient-….AppImage` |
 
 The installers aren't signed yet, so Windows and macOS warn you the first time.
 
