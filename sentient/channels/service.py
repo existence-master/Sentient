@@ -718,6 +718,7 @@ class ChannelService(Service):
         if ch is None or key in self._subagents_sent or not await self.is_connected(channel_id):
             return False
         self._subagents_sent.add(key)
+        data = mask_in(data)  # like any delivery: a card, bank or ID number in it stays in the app (#575)
         goal = summary_text(str(data.get("goal") or ""), 200)
         if data.get("status") == "completed":
             md = f"**Background work finished**\n{goal}\n\n{summary_text(str(data.get('summary') or ''), 1500)}".strip()
