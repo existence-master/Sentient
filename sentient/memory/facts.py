@@ -345,9 +345,11 @@ def fact_subjects(text: str, user_name: str = "") -> set[str]:
             return relation(SOMEONE, i + 1) or set()
         if low in HINGLISH_MY:
             # what is the user's: "Meri behen", "Mera naya office". My office is not me, so it never corrects my home
-            own = next((x for x in words[i + 1:i + 4] if x.lower() not in _NOT_A_TOPIC), "")
-            rel = HINGLISH_RELATIONS.get(own.lower()) or HINDI_THINGS.get(own.lower()) or own.lower()
-            return {f"{user}'s {rel}" if own and not own[0].isupper() else user}
+            after = [x.lower() for x in words[i + 1:i + 4]]
+            own = next((x for x in after if x not in _NOT_A_TOPIC), "")
+            if not own or {"naam", "name"} & set(after[:2]):
+                return {user}  # "Mera naam Maya hai": my name is me
+            return {f"{user}'s {HINGLISH_RELATIONS.get(own) or HINDI_THINGS.get(own) or own}"}
         # a place or a time right after a preposition is never the subject ("the trip to Goa", "moved to Austin")
         after_prep = i > 0 and words[i - 1].lower() in _PREPOSITIONS
         is_name = (w[0].isupper() and root not in _LEAD_SKIP and not after_prep) or root == user
@@ -636,7 +638,9 @@ def _fact_words(text: str) -> list[str]:
     in_place = False  # the word after a preposition ("in delhi"), and the rest of a longer name ("in New Delhi")
     for i, w in enumerate(words):
         before = words[i - 1].lower() if i else ""
-        in_place = w.lower() not in {"the", "a", "an", "my", "her", "his", "their", "our"} and (
+        # "goes to yoga" is what someone does, not a place
+        does = before == "to" and w[0].islower() and i > 1 and words[i - 2].lower() in {"go", "goes", "going", "went"}
+        in_place = w.lower() not in {"the", "a", "an", "my", "her", "his", "their", "our"} and not does and (
             before in _PREPOSITIONS or (in_place and (w[0].isupper() or before in {"new", "north", "south", "east", "west"}))
         )
         if not in_place and not (i + 1 < len(words) and words[i + 1].lower() in PLACE_AFTER):

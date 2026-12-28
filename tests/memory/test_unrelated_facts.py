@@ -59,6 +59,7 @@ UNRELATED = [
     ("Meri behen Pune mein rehti hai.", "Maya's sister lives in Pune.", "Meri maa Delhi mein rehti hai."),
     ("Rohan ki behen Delhi mein rehti hai.", "Rohan's sister lives in Delhi.", "Rohan Pune mein rehta hai."),
     ("Mera office moved to Pune.", "Maya's office moved to Pune.", "Maya lives in Delhi."),
+    ("Meri Behen moved to Pune.", "Maya's sister moved to Pune.", "Maya lives in Delhi."),
     # the same place or the user's name is not enough
     ("the best biryani is in delhi", "The best biryani is in Delhi.", "the dentist appointment is in delhi"),
     ("the dentist appointment is in new delhi", "The dentist is in New Delhi.", "the best biryani is in new delhi"),
@@ -78,6 +79,8 @@ UPDATES = [
     ("Her favourite tea is now black tea.", "Maya's favourite tea is black tea.", "Maya's favourite tea is green tea."),
     ("माया अब दिल्ली में रहती है।", "Maya lives in Delhi.", "Maya lives in Pune."),
     ("रोहन दिल्ली चला गया।", "Rohan moved to Delhi.", "Rohan lives in Pune."),
+    ("She now goes to yoga at 7.", "She goes to yoga at 7.", "She goes to yoga at 6."),
+    ("Mera naam badal kar Rohan ho gaya hai.", "Mera naam Rohan hai.", "Mera naam Maya hai."),
     ("As of June, apparently Rohan lives in Delhi.", "Rohan lives in Delhi.", "Rohan lives in Pune."),
 ]
 
@@ -152,7 +155,10 @@ def test_common_ground(new, old, shared):
         ("Mera dentist Delhi chala gaya.", {"maya rao's dentist"}),
         ("Mera office Pune mein hai.", {"maya rao's office"}),
         ("Mera naya daftar Pune mein hai.", {"maya rao's office"}),
+        ("Meri Behen moved to Pune.", {"maya rao's sister"}),
+        ("Mera Office moved to Pune.", {"maya rao's office"}),
         ("Mera naam Maya hai.", {"maya rao"}),
+        ("Mera naam badal kar Rohan ho gaya.", {"maya rao"}),
         ("Rohan ki behen Pune mein rehti hai.", {"rohan's sister"}),
         ("Rohan Pune mein rehta hai.", {"rohan"}),
     ],
