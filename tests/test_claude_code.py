@@ -888,6 +888,8 @@ def test_transcript_and_tool_names():
 
     assert claude_code._called("mcp__sentient__send_postcard", names) == claude_code._called("send_postcard", names) == "send_postcard"
     assert claude_code._called(long, names) == shown[1]["name"] and claude_code._called("Bash", names) == ""
+    _, twins = claude_code.mcp_tools([{"type": "function", "function": {"name": n}} for n in ("send.postcard", "send_postcard")])
+    assert twins[claude_code._called("send_postcard", twins)] == "send_postcard"  # not the one shown under that name
 
     system, content = claude_code.build_prompt([
         {"role": "system", "content": "Be kind."},

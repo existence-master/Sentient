@@ -664,9 +664,8 @@ def _called(name: str, names: dict[str, str]) -> str:
     their plain names and the model sometimes calls them so: Claude Code refuses that name, Sentient needn't (#626)."""
     if name.startswith(TOOL_PREFIX):
         return name[len(TOOL_PREFIX):]
-    if name in names:
-        return name
-    return next((shown for shown, real in names.items() if real == name), "")
+    # Sentient's own name first: another tool may be offered under a name that looks the same
+    return next((shown for shown, real in names.items() if real == name), name if name in names else "")
 
 
 def _content(content: Any) -> tuple[str, list[dict]]:
