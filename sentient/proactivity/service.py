@@ -55,7 +55,7 @@ except ImportError:  # pragma: no cover
 
 from sentient.integrations import redact
 from sentient.llm.provider import parse_json_loose
-from sentient.proactivity import followups, prompts, timing
+from sentient.proactivity import errands, followups, prompts, timing
 from sentient.proactivity.brief import BriefPlugin, DailyBrief
 from sentient.proactivity.prefilter import (
     event_pre_filter,
@@ -89,7 +89,7 @@ SOON = timedelta(hours=12)        # a change to something this near is told now,
 DISMISSED_ENOUGH = 3              # versions of one thing dismissed until the next is treated like anything else
 CHANGE_TYPE = "calendar_change"
 COMEBACK_TYPE = "dismissed_item_changed"
-CODE_TYPES = {CHANGE_TYPE, COMEBACK_TYPE}  # only code gives these: they decide when something is told
+CODE_TYPES = {CHANGE_TYPE, COMEBACK_TYPE, *errands.TYPES}  # only code gives these: they decide when something is told
 HEARTBEAT_TTL_HOURS = 12
 DUPLICATE_SIMILARITY = 0.8
 FOLLOWUP_SOURCES = ("gmail", "email_imap")  # email accounts follow-ups can read; followups.sources picks among them
@@ -146,7 +146,11 @@ def source_kind(source: str) -> str:
 
 
 def similar(a: str, b: str) -> bool:
-    """Word-set overlap: 'Draft a reply to Jane' vs 'Draft reply to Jane' counts as the same suggestion."""
+    """Word-set overlap: 'Draft a reply to Jane' vs 'Draft reply to Jane' counts as the same suggestion. Of two that
+    start alike and then name something in quotes, only the names count: a refund for "Lamp" isn't one for "Chair"."""
+    qa, qb = a.split('"'), b.split('"')
+    if len(qa) > 2 and len(qb) > 2 and qa[0] == qb[0]:
+        a, b = qa[1], qb[1]
     ta, tb = set(re.findall(r"[a-z0-9]+", a.lower())), set(re.findall(r"[a-z0-9]+", b.lower()))
     if not ta or not tb:
         return False
@@ -487,19 +491,31 @@ class ProactiveEngine(Service):
         if item.get("id") and not changed and await self._already_suggested(source, str(item["id"])):
             log.info("%s item %s already produced a suggestion", source, item.get("id"))
             return None
+        user_email = await self._user_email(source)
+        found = errands.detect(item, kind, user_email) if self.cfg.errands and not cancelled else []
         # a cancelled event is judged as the event it was
-        if not event_pre_filter({**item, "status": "confirmed"} if cancelled else item, kind, await self._user_email(source)):
+        wanted = event_pre_filter({**item, "status": "confirmed"} if cancelled else item, kind, user_email)
+        if not wanted and not found:
             log.info("proactive pre-filter discarded %s item %s", source, item.get("id"))
             if changed:
                 await self._replace_older(None, source, str(item.get("id")), now)
             return None
-        if changed and (result := self._change_today(item, now)) is not None:
+        if changed and wanted and (result := self._change_today(item, now)) is not None:
             return await self.handle_reasoner_result(
                 result, source=source, event_type="cancelled_event" if cancelled else "updated_event", item=item, now=now,
                 stype=CHANGE_TYPE,
             )
         if cancelled:  # another day: only what was suggested about it is out of date now
             await self._replace_older(None, source, str(item.get("id")), now)
+            return None
+        if found and (result := await self._errand(found, source, kind, item, now)) is not None:
+            return await self.handle_reasoner_result(
+                result, source=source, event_type=event_type, item=item if kind == "gcalendar" else {**item, "due": errands.due_at(result)},
+                now=now, stype=result["suggestion_action_details"]["action_type"],
+            )
+        if not wanted:  # let through only because it could have been an errand
+            if changed:
+                await self._replace_older(None, source, str(item.get("id")), now)
             return None
         queries = await self.formulate_queries(source, event_type, item)
         scratchpad = await self.gather_context(source, event_type, item, queries)
@@ -531,6 +547,22 @@ class ProactiveEngine(Service):
         if record is None and changed and timing.moved(item):  # what was suggested names, or waits for, the old time
             await self._replace_older(None, source, str(item.get("id")), now)
         return record
+
+    async def _errand(self, found: list[errands.Errand], source: str, kind: str, item: dict, now: datetime) -> dict | None:
+        """A ready-made errand (#158) in this item, as a reasoner result. None when it holds none after all."""
+        tz = resolve_tz(self.app.config.assistant.timezone)
+        if kind == "gcalendar":
+            return errands.check_in_for_event(item, now, tz, quoted)
+        try:
+            raw = await self.app.llm.complete_json(
+                "fast", errands.ask_messages(item, found, self.app.config.assistant.user_name, now, tz)
+            )
+        except Exception as exc:
+            log.warning("errand check failed: %s", exc)
+            return None
+        answer = errands.parse_answer(raw, item, found, now, tz)
+        log.info("%s item %s: errand check says %s", source, item.get("id"), answer.errand.type_name if answer else "none")
+        return errands.suggestion_for(answer, item, source, quoted) if answer else None
 
     @staticmethod
     def _comeback(about: str) -> dict:

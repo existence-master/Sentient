@@ -47,6 +47,13 @@ INSERT OR IGNORE INTO proactive_suggestion_types(type_name, description, builtin
     ('follow_up_reply', 'Drafts a reply to an email that has been waiting on the user for days.', 1, '2026-10-09T00:00:00+00:00'),
     ('calendar_change', 'Points out that something on today''s calendar moved or changed.', 1, '2026-12-27T00:00:00+00:00'),
     ('dismissed_item_changed', 'Brings back something the user dismissed because it really changed since.', 1, '2026-12-28T00:00:00+00:00'),
+    ('flight_check_in', 'Checks the user in for a flight when online check-in opens.', 1, '2026-12-29T00:00:00+00:00'),
+    ('subscription_renewal', 'Asks whether to keep or cancel something before it renews.', 1, '2026-12-29T00:00:00+00:00'),
+    ('reservation_to_cancel', 'Asks whether a reservation is still needed while cancelling it is free.', 1, '2026-12-29T00:00:00+00:00'),
+    ('refund_check', 'Checks that a promised refund arrived.', 1, '2026-12-29T00:00:00+00:00'),
+    ('price_drop', 'Looks at something the user watches that got cheaper, and asks before buying.', 1, '2026-12-29T00:00:00+00:00'),
+    ('form_to_fill', 'Prepares a form somebody asked the user to fill in.', 1, '2026-12-29T00:00:00+00:00'),
+    ('invoice_to_send', 'Prepares an invoice somebody is waiting for.', 1, '2026-12-29T00:00:00+00:00'),
     ('follow_up_nudge', 'Drafts a polite nudge when someone has not answered the user''s question for days.', 1, '2026-10-09T00:00:00+00:00');
 
 -- Every suggestion produced: sent, held for quiet hours or for the next brief (#574), answered, or dropped.
