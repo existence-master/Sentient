@@ -835,6 +835,8 @@ class Timeline:
             state, why = "failed", "Something stopped working and needs you"
         elif event == INTERRUPTED_EVENT:
             why, state = "Sentient closed or restarted while it was working", "stopped"
+            if payload.get("session_id"):  # its chat has Carry on; the notifications page only lists the newest
+                ref = {"type": "chat", "id": payload["session_id"]}
         elif payload.get("subagent_id"):
             why = "A helper you started in a chat finished its work"
         elif kind == "info":

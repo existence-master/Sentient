@@ -178,6 +178,7 @@ class SubagentManager(Service):
     def __init__(self, app: Any):
         super().__init__(app)
         self._tasks: dict[str, asyncio.Task] = {}
+        self._picking_up = asyncio.Lock()  # an interrupted helper is marked as working and gets its task in one go
         self._active = 0
         self._slot_free: asyncio.Condition | None = None
         self.closing = False  # Sentient is closing: a helper cut off now stays 'running' and is picked up at the start
@@ -259,10 +260,14 @@ class SubagentManager(Service):
             task.cancel()
             await asyncio.wait({task}, timeout=10)
         elif subagent_id not in self._tasks:  # still listed: it is saving its own result right now
-            sub = await self.get(subagent_id, events=False)
-            if sub and sub["status"] == "running":  # orphaned row: nothing is running it any more
-                await self._update(subagent_id, status="cancelled", finished_at=now_iso(), messages=None, state=None)
-                self._publish(await self.get(subagent_id, events=False))
+            async with self._picking_up:
+                started = subagent_id in self._tasks  # it was just being picked up again: there is a task to stop now
+                sub = None if started else await self.get(subagent_id, events=False)
+                if sub and sub["status"] == "running":  # orphaned row: nothing is running it any more
+                    await self._update(subagent_id, status="cancelled", finished_at=now_iso(), messages=None, state=None)
+                    self._publish(await self.get(subagent_id, events=False))
+            if started:
+                return await self.cancel(subagent_id)
         return await self.get(subagent_id)
 
     async def delegate(
@@ -473,18 +478,20 @@ class SubagentManager(Service):
 
         return check
 
+    def _usable_tools(self, *, memory_allowed: bool) -> list[Tool]:
+        return [
+            t for t in self.app.registry.tools()
+            if t.plugin != PLUGIN_ID and not (t.risk >= Risk.send and t.risk_fn is None)
+            and (memory_allowed or t.name not in MEMORY_TOOLS)
+        ]
+
     async def _tool_names(
         self, goal: str, context: str, tools: list[str] | None, role: str, model: str | None = None,
         *, memory_allowed: bool = True,
     ) -> list[str]:
         """The helper's tools: never wider than its parent turn's, so without memory (#525) no memory tools, even
         when the goal names them."""
-        reg = self.app.registry
-        usable = [
-            t for t in reg.tools()
-            if t.plugin != PLUGIN_ID and not (t.risk >= Risk.send and t.risk_fn is None)
-            and (memory_allowed or t.name not in MEMORY_TOOLS)
-        ]
+        usable = self._usable_tools(memory_allowed=memory_allowed)
         usable_names = {t.name for t in usable}
         if tools:
             wanted: list[str] = []
@@ -553,6 +560,10 @@ class SubagentManager(Service):
         result = LoopResult()
         before = job.tool_calls
         status, error = "completed", None
+        out_of_steps = f"Stopped after {cfg.max_rounds} steps without finishing."
+        if job.messages and job.steps >= cfg.max_rounds:  # cut off in its last step
+            await asyncio.shield(self._finish(sub_id, job, "error", out_of_steps, result))
+            return
 
         def note(message: dict, text: str | None = None) -> None:
             events.append({"timestamp": now_iso(), "message": message})
@@ -579,7 +590,12 @@ class SubagentManager(Service):
                 ctx.extra["subagent_id"] = sub_id
                 # where it would use the primary model, a helper uses the chat's own model (#312)
                 model = await agent.helper_model(job.session_id, cfg.role)
-                names = await self._tool_names(job.goal, job.context, job.tools, cfg.role, model, memory_allowed=allowed)
+                if resumed:  # the tools it had, as far as they are still there: never others in their place
+                    usable = {t.name for t in self._usable_tools(memory_allowed=allowed)}
+                    names = [n for n in job.tools or [] if n in usable]
+                else:
+                    names = await self._tool_names(
+                        job.goal, job.context, job.tools, cfg.role, model, memory_allowed=allowed)
                 if resumed:
                     job.messages = self._carry_on_messages(job)
                     result.action_call_history.extend(action_call_history(job.messages, self.app.registry))
@@ -596,7 +612,7 @@ class SubagentManager(Service):
                 async with asyncio.timeout(cfg.timeout_minutes * 60):
                     async for event in agent.run_loop(
                         job.messages, ctx, result=result, role=cfg.role, model=model, tool_names=names,
-                        max_rounds=max(cfg.max_rounds - job.steps, 1),
+                        max_rounds=cfg.max_rounds - job.steps,
                         use_approvals=False, policy=self.policy(job.session_id), source="subagent",
                         budget=budget,
                     ):
@@ -627,7 +643,7 @@ class SubagentManager(Service):
             if result.error:
                 status, error = "error", result.error
             elif result.hit_step_limit:
-                status, error = "error", f"Stopped after {cfg.max_rounds} steps without finishing."
+                status, error = "error", out_of_steps
         except TimeoutError:
             status, error = "error", f"Stopped after {cfg.timeout_minutes} minutes without finishing."
         except asyncio.CancelledError:
@@ -674,21 +690,22 @@ class SubagentManager(Service):
             log.exception("could not record the end of subagent %s", sub_id)
 
     # ------------------------------------------------------------------ after a restart (#577)
-    async def _claim(self, subagent_id: str, *, background: bool) -> Any:
-        """Mark an interrupted helper as working again and return its row, or None when there is nothing to carry on
-        (or someone else just did)."""
-        row = await self.app.store.fetchone("SELECT * FROM subagents WHERE id = ?", (subagent_id,))
-        cur = await self.app.store.execute(
-            "UPDATE subagents SET status = 'running', error = NULL, finished_at = NULL, background = ?"
-            " WHERE id = ? AND status = 'error' AND state IS NOT NULL", (int(background), subagent_id),
-        )
-        return row if cur.rowcount else None
-
-    async def _continue(self, row: Any, *, background: bool, on_update: UpdateFn | None = None) -> asyncio.Task:
-        job = _Job.load(row)
-        job.background = background
-        self._publish(await self.get(row["id"], events=False))
-        return self._start_task(row["id"], job, on_update)
+    async def _pick_up(self, subagent_id: str, *, background: bool, on_update: UpdateFn | None = None) -> asyncio.Task | None:
+        """Start an interrupted helper again, or None when there is nothing to carry on (or someone else just did).
+        Marking it and starting its task are one step to ``cancel``, so stopping it in between really stops it."""
+        async with self._picking_up:
+            row = await self.app.store.fetchone("SELECT * FROM subagents WHERE id = ?", (subagent_id,))
+            cur = await self.app.store.execute(
+                "UPDATE subagents SET status = 'running', error = NULL, finished_at = NULL, background = ?"
+                " WHERE id = ? AND status = 'error' AND state IS NOT NULL", (int(background), subagent_id),
+            )
+            if not cur.rowcount:
+                return None
+            job = _Job.load(row)
+            job.background = background
+            task = self._start_task(subagent_id, job, on_update)
+        self._publish(await self.get(subagent_id, events=False))
+        return task
 
     async def carry_on(self, subagent_id: str) -> dict | None:
         """The user lets a helper cut off by a restart finish. The reply that waited for it is gone, so it works in the
@@ -700,37 +717,43 @@ class SubagentManager(Service):
             raise CannotCarryOn("Helpers are turned off in Settings.")
         if self.app.agent is None:
             raise CannotCarryOn("The assistant is not ready yet.")
-        row = await self._claim(subagent_id, background=True) if sub["can_resume"] else None
-        if row is None:
+        if not sub["can_resume"] or await self._pick_up(subagent_id, background=True) is None:
             raise CannotCarryOn("This helper has nothing to carry on.")
-        await self._continue(row, background=True)
         return await self.get(subagent_id)
 
-    async def finish_for_run(self, run_id: str, on_update: UpdateFn | None = None) -> list[dict]:
-        """A task run is resuming: finish the helpers it was waiting on, and return the call and result to add to its
-        transcript, so the run reads their work instead of starting them again. Its background helpers just carry on."""
+    async def finish_for_run(
+        self, run_id: str, on_update: UpdateFn | None = None, *, checkpoint: list[dict] | None = None
+    ) -> list[dict]:
+        """A task run is resuming: finish the helpers it was waiting on, and return the calls and results its
+        transcript (``checkpoint``) doesn't have yet, so the run reads their work instead of starting them again: also of
+        helpers that were done when Sentient closed, just before the run could save it. Background helpers just carry on."""
         if not self.app.config.subagents.enabled:
             return []
         rows = await self.app.store.fetchall(
             "SELECT * FROM subagents WHERE run_id = ? AND kind = 'worker' ORDER BY rowid", (run_id,))
-        cut_off = [r for r in rows if r["status"] == "error" and r["state"]]
-        for r in cut_off:
-            if r["background"] and await self._claim(r["id"], background=True) is not None:
-                await self._continue(r, background=True)
+        cut_off = {r["id"] for r in rows if r["status"] == "error" and r["state"]}
+        for r in rows:
+            if r["background"] and r["id"] in cut_off:
+                await self._pick_up(r["id"], background=True)
         out: list[dict] = []
-        waited_on = dict.fromkeys(r["parent_call_id"] for r in cut_off if not r["background"] and r["parent_call_id"])
+        answered = {m.get("tool_call_id") for m in checkpoint or [] if m.get("role") == "tool"}
+        waited_on = dict.fromkeys(
+            r["parent_call_id"] for r in rows if not r["background"] and r["parent_call_id"]
+            and r["parent_call_id"] not in answered and (r["id"] in cut_off or r["status"] == "completed"))
         for call_id in waited_on:
             group = [r for r in rows if r["parent_call_id"] == call_id]
-            tasks = [
-                await self._continue(r, background=False, on_update=on_update)
-                for r in group if r["status"] == "error" and r["state"] and await self._claim(r["id"], background=False)
-            ]
+            tasks: list[asyncio.Task] = []
             try:
+                for r in group:
+                    if r["id"] in cut_off and (t := await self._pick_up(r["id"], background=False, on_update=on_update)):
+                        tasks.append(t)
                 await asyncio.gather(*tasks)
-            except asyncio.CancelledError:
+            except asyncio.CancelledError:  # the run was stopped: so are its helpers, one just being picked up included
                 for t in tasks:
                     t.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
+                if not self.closing:
+                    await asyncio.gather(*(self.cancel(r["id"]) for r in group if r["id"] in cut_off))
                 raise
             results = [await self._outcome(r["id"]) for r in group]
             asked = [{"goal": r["goal"], **({"context": r["context"]} if r["context"] else {})} for r in group]

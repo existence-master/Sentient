@@ -81,3 +81,15 @@ async def test_a_run_that_is_not_resumed_leaves_nothing_behind(make_app):
     await app.subagents.start()
     [helper] = await app.store.fetchall("SELECT * FROM subagents")
     assert helper["status"] == "error" and helper["state"] is None and helper["messages"] is None
+
+
+async def test_a_report_the_run_had_no_time_to_save_is_not_asked_for_again(make_app):
+    """The helper was done, then Sentient closed before the run saved what it said."""
+    _, run_id, _, _ = await _run_cut_off(make_app, "helper-done.db")
+    app = await make_app(FakeProvider(), db_name="helper-done.db")
+    await app.store.execute("UPDATE subagents SET status = 'completed', error = NULL, state = NULL, messages = NULL,"
+                            " summary = 'Hotels A and B.'")
+    saved = (await app.tasks.repo.get_run(run_id))["messages"]
+    asked, answer = await app.subagents.finish_for_run(run_id, checkpoint=saved)
+    assert "Hotels A and B." in answer["content"] and asked["tool_calls"][0]["id"] == answer["tool_call_id"]
+    assert await app.subagents.finish_for_run(run_id, checkpoint=[*saved, asked, answer]) == []  # once it is saved

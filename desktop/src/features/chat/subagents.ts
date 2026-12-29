@@ -79,8 +79,8 @@ export function useResumeSubagent() {
       upsertSubagent(qc, sub)
       toast.success('The helper is carrying on', { description: 'Its result will show up in the chat.' })
     },
-    onError: (e, id) => {
-      void qc.invalidateQueries({ queryKey: subagentKeys.detail(id) })
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: ['subagents'] }) // the chat's list too: someone else may have done it
       toast.error("Couldn't carry on", { description: errorMessage(e) })
     }
   })

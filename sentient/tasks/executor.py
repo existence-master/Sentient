@@ -466,7 +466,7 @@ async def execute_single(
                         stall.reschedule(clock.time() + watch.stall_s)
 
                 # helpers a restart cut off finish first, so the run reads their work instead of redoing it (#577)
-                if helped := await app.subagents.finish_for_run(run_id, helper_moved):
+                if helped := await app.subagents.finish_for_run(run_id, helper_moved, checkpoint=checkpoint):
                     checkpoint = [*checkpoint, *helped]
                     await svc.repo.update_run(run_id, {"messages": checkpoint})
                     await svc.progress(task_id, run_id, {

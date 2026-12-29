@@ -77,6 +77,8 @@ async def test_a_helper_carries_on_and_repeats_no_finished_step(config, isolated
         assert sub["status"] == "error" and "restarted" in sub["error"] and sub["can_resume"] and sub["tool_calls"] == 2
         [note] = [n for n in await s.notifications.list() if (n["payload"] or {}).get("event") == INTERRUPTED_EVENT]
         assert note["payload"]["subagent_id"] == sub_id and "Plan the trip" in note["message"]
+        feed = await s.timeline.past(kinds=["notifications"])
+        assert [i["ref"] for i in feed["items"] if i["title"] == "Told you: A helper was interrupted"] == [{"type": "chat", "id": sid}]
 
         now = await s.subagents.carry_on(sub_id)
         assert now["status"] == "running" and now["background"] and not now["can_resume"]
@@ -153,6 +155,86 @@ async def test_steps_and_spending_count_from_the_start(config, isolated_home):
         await s.subagents.carry_on(sub_id)
         sub = await finished(s, sub_id)
         assert sub["status"] == "error" and "3 steps" in sub["error"] and sub["tool_calls"] == 3 and not sub["can_resume"]
+    finally:
+        await s.stop()
+
+
+async def test_a_helper_cut_off_in_its_last_step_gets_no_extra_one(config, isolated_home):
+    config.subagents.max_rounds = 2
+    _, sub_id, _, plugin = await cut_off(config, isolated_home, "last")  # both used
+    llm = FakeProvider(replies=["One more thing."])
+    s = await start(config, isolated_home, llm, "last")
+    try:
+        s.registry.register(plugin)
+        await s.subagents.carry_on(sub_id)
+        sub = await finished(s, sub_id)
+        assert sub["status"] == "error" and "2 steps" in sub["error"] and llm.calls == []
+    finally:
+        await s.stop()
+
+
+async def test_tools_that_are_gone_are_not_replaced_by_others(config, isolated_home):
+    _, sub_id, _, _ = await cut_off(config, isolated_home, "gone")
+    llm = FakeProvider(replies=["Done."])
+    s = await start(config, isolated_home, llm, "gone")  # its app isn't connected any more
+    try:
+        await s.subagents.carry_on(sub_id)
+        assert (await finished(s, sub_id))["status"] == "completed"
+        assert not llm.calls[0].get("tools")
+    finally:
+        await s.stop()
+
+
+async def test_stopping_a_helper_that_is_just_being_picked_up_really_stops_it(config, isolated_home, monkeypatch):
+    _, sub_id, _, plugin = await cut_off(config, isolated_home, "race")
+    llm = FakeProvider(replies=["Done."])
+    s = await start(config, isolated_home, llm, "race")
+    try:
+        s.registry.register(plugin)
+        execute, stopping = s.store.execute, []
+
+        async def slow(sql, *args):
+            cur = await execute(sql, *args)
+            if "SET status = 'running'" in sql:  # marked as working, its task not there yet
+                stopping.append(asyncio.create_task(s.subagents.cancel(sub_id)))
+                await asyncio.sleep(0.05)
+            return cur
+
+        monkeypatch.setattr(s.store, "execute", slow)
+        await s.subagents.carry_on(sub_id)
+        assert (await stopping[0])["status"] == "cancelled"
+        assert not s.subagents.is_running(sub_id) and (await s.subagents.get(sub_id))["status"] == "cancelled"
+        assert llm.calls == []
+    finally:
+        await s.stop()
+
+
+async def test_stopping_a_run_stops_the_helper_it_was_just_picking_up(config, isolated_home, monkeypatch):
+    _, one, _, plugin = await cut_off(config, isolated_home, "pair")
+    s = await start(config, isolated_home, FakeProvider(replies=[[tool_call("slow_look")]] * 2), "pair")
+    try:
+        s.registry.register(plugin)
+        await s.store.execute("UPDATE subagents SET background = 0, run_id = 'run', parent_call_id = 'call'")
+        await s.store.execute(
+            "INSERT INTO subagents(id, goal, kind, status, background, run_id, parent_call_id, started_at, state, messages)"
+            " SELECT 'two', goal, kind, status, 0, run_id, parent_call_id, started_at, state, messages FROM subagents")
+        execute, reached = s.store.execute, asyncio.Event()
+
+        async def slow(sql, *args):
+            cur = await execute(sql, *args)
+            if "SET status = 'running'" in sql and "two" in args[0]:
+                reached.set()
+                await asyncio.sleep(5)
+            return cur
+
+        monkeypatch.setattr(s.store, "execute", slow)
+        waiting = asyncio.create_task(s.subagents.finish_for_run("run"))
+        await asyncio.wait_for(reached.wait(), 5)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        for sub_id in (one, "two"):
+            assert (await s.subagents.get(sub_id))["status"] == "cancelled" and not s.subagents.is_running(sub_id)
     finally:
         await s.stop()
 

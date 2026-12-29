@@ -197,6 +197,12 @@ function SubagentGroup({ tool }: { tool: ToolCallView }) {
       : []
   const fallback = statusFromTool(tool)
   const cutOff = useCutOffHelpers(tool).slice().reverse() // oldest first, as they were asked for
+  // each row gets a helper of its own: two may have been asked for with the same goal
+  const left = [...cutOff]
+  const lostIds = tasks.map((goal) => {
+    const i = left.findIndex((s) => s.goal === goal.trim())
+    return i === -1 ? undefined : left.splice(i, 1)[0].subagent_id
+  })
   const finished = fallback === 'completed'
   const done = list.filter((r) => r?.status === 'completed').length
   return (
@@ -219,7 +225,7 @@ function SubagentGroup({ tool }: { tool: ToolCallView }) {
             nested
             goal={goal}
             background={false}
-            subagentId={list[i]?.subagent_id ?? (cutOff.find((s) => s.goal === goal.trim()) ?? cutOff[i])?.subagent_id}
+            subagentId={list[i]?.subagent_id ?? lostIds[i]}
             lost={cutOff.length > 0}
             status={list[i]?.status ?? fallback}
             summary={list[i]?.summary ?? null}
