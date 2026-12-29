@@ -4,6 +4,9 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # started without PYTHONPATH, like the real one
 
 from sentient.speech.protocol import read_frame, write_frame
 

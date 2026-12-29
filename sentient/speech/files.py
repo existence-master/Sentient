@@ -175,7 +175,7 @@ def unpack(archive: Path, folder: Path, *, limit: int, programs: tuple[str, ...]
                 kind = stat.S_IFMT(info.external_attr >> 16)
                 if kind not in (0, stat.S_IFREG, stat.S_IFDIR) or info.flag_bits & 0x1:
                     raise SpeechError("The speech pack holds a link or a locked file, so it wasn't unpacked.")
-                parts = _safe_parts(info.filename)
+                parts = _safe_parts(info.orig_filename)  # as written: zipfile turns \ into / on Windows
                 key = "/".join(parts).casefold()
                 if key in seen:
                     raise SpeechError("The speech pack holds the same file twice, so it wasn't unpacked.")

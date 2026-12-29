@@ -121,6 +121,7 @@ class _Child:
         return future
 
     def kill(self) -> None:
+        self.alive = False
         with contextlib.suppress(OSError):
             self.proc.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
@@ -199,7 +200,7 @@ class SpeechProgram:
             try:
                 header, answer = await asyncio.wait_for(asyncio.wrap_future(future), timeout)
             except TimeoutError as exc:
-                child.stop()  # it hangs: nothing after this would be answered either
+                await asyncio.to_thread(child.stop)  # it hangs: nothing after this would be answered either
                 self._count_crash()
                 raise SpeechError("Speech took too long and was stopped. Please try again.") from exc
             except SpeechError:
