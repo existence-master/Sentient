@@ -104,6 +104,7 @@ Envelope: `{"type": "task.updated", "data": {...}, "ts": "..."}`
 | `config.updated` | `{sections: string[]}` |
 | `budget.updated` | **BudgetState** (section 2, "Cost meter"): spending crossed 80% or 100% of the monthly budget, or the user chose Keep going |
 | `voice.state` | `{state, session_id}` (mirrors voice socket for other windows) |
+| `voice.speech_pack` | SpeechPackStatus (section 9): the download of the speech pack moved on, or it was installed or removed |
 | `stop.updated` | **StopState** (section 17): Stop everything was turned on or off |
 | `sensors.updated` | **SensorState** (section 24): a microphone or camera turned on or off, here or on a paired device (#170) |
 | `model.busy` | **ModelBusy** (section 3, `GET /api/models/busy`): what the local model is doing changed (#149). Quick changes are published once (after 0.2 s), and only when something other than `since` changed |
@@ -2480,7 +2481,7 @@ Server → client:
 Behaviour:
 - Server VAD: RMS energy with an adaptive noise floor; `voice.vad_silence_ms` of silence ends an utterance, sounds shorter than `voice.vad_min_speech_ms` are ignored, utterances are cut at `voice.vad_max_utterance_s`.
 - Reply text is split into sentences as it streams; each sentence is synthesized as soon as it is complete, so the first audio arrives while the model is still writing. The first chunk of a reply may end at a clause boundary (comma, semicolon, colon, dash) once it is `voice.tts_first_clause_chars` long (default 40, 0 = sentences only).
-- Opening a session warms up STT and TTS in the background; `voice.preload_on_start` loads them when Sentient starts. Loaded models stay in memory.
+- Opening a session warms up STT and TTS in the background; `voice.preload_on_start` loads them when Sentient starts. Loaded models stay in memory; in the installed app until ten minutes without use, unless `voice.preload_on_start` is on.
 - `interrupt` stops synthesis and sending immediately; the model's text keeps streaming and is saved.
 - Talking over a reply (`voice.barge_in`) stops it when the words are the user's. The engine transcribes the first words as they are said and compares them with what the client is playing at that moment, so three things leave the reply alone and make no `transcript`: Sentient's own voice from the speakers, a backchannel ("mhm", "yeah, okay", except as the answer to a question) and a noise without words. Clients should turn the reply down while the microphone is loud, and stop it only on `audio_stop`, an interrupted `audio_end` or a new `transcript`. The engine assumes sentences play one after another from when they are sent.
 - A new utterance (or `text`) while a turn is still running cancels it (`done` with `cancelled: true`, then the new `transcript`), unless it is one of the three above. An utterance that ends while the previous one is still being transcribed is merged with it.
@@ -2504,7 +2505,7 @@ Behaviour:
   the Node in `scope["state"]["node"]` (the LAN listener does), that node is used without a second lookup.
 
 ### REST
-- `GET /api/voice/status` → `{sessions, stt: {provider, model, ready, device, compute_type?, note?, error?}, tts: {provider, voice, ready, voices: [{id, name, language}], backend?, downloaded?, variant?, error?}, wake: {engine, phrase, ready, model?, error?}, privacy: VoicePrivacy}`. Nothing is loaded by this call; `ready` means the model is in memory (local) or a key is set (cloud). `note` explains a CPU fallback.
+- `GET /api/voice/status` → `{sessions, stt: {provider, model, ready, device, compute_type?, note?, error?}, tts: {provider, voice, ready, voices: [{id, name, language}], backend?, downloaded?, variant?, error?}, wake: {engine, phrase, ready, model?, error?}, privacy: VoicePrivacy, speech_pack: SpeechPackStatus|null}`. Nothing is loaded by this call; `ready` means the model is in memory (local) or a key is set (cloud). `note` explains a CPU fallback.
   - **VoicePrivacy** (#170) `{audio_local, items: [{id: "dictation"|"wake"|"voice"|"voice_notes", label, local, where}],
     replies: {local, where}}`: where the sound from each microphone goes, read from the settings, shown in Settings >
     Voice. `dictation` (push to talk and dictation) and `wake` are always on this computer. `voice` (voice chats, also
@@ -2512,7 +2513,7 @@ Behaviour:
     `faster_whisper` or `models.local_only`, or with `openai` whose `api_base` is `localhost`/`127.0.0.1`/`::1`;
     otherwise `where` names the service (`Sent to OpenAI to be turned into text.`, or the `api_base` host). `replies`
     covers spoken replies, where only text goes out (`openai`/`elevenlabs` TTS without Local only). `audio_local` is
-    true when every item is local.
+    true when every item is local. In the installed app, `where` says so while the speech pack isn't there.
 - `POST /api/voice/transcribe` multipart `file` (wav/webm/ogg/m4a/mp3/flac) → `{text}` (dictation button). 415 unsupported type, 413 over 50 MB, 503 provider error.
 - `POST /api/voice/dictate` multipart `file`, optional form field `cleanup` (`raw`|`tidy`|`polish`, default
   `voice.dictation.cleanup`; push to talk sends `tidy`) → `{text, raw, cleanup, polished: bool}` (push to talk
@@ -2526,7 +2527,23 @@ Behaviour:
   Same 400/413/415/503 as `transcribe`; 409 `{detail: "Stopped by Stop everything."}` when Stop everything cancelled it.
   Engine API: `await app.voice.dictate(data, filename, cleanup=None) -> dict` (raises `DictationStopped`, a `VoiceError`).
 - `POST /api/voice/speak` `{text, voice?}` → `audio/wav` (markdown stripped first). 400 when nothing is speakable, 503 provider error.
-- `POST /api/voice/prepare` `{target?: "all"|"stt"|"tts"|"wake"}` (`all` = stt and tts) → NDJSON progress for local models, one object per line: `{stage: "download"|"loading"|"ready"|"error", component: "stt"|"tts"|"wake", progress: 0..1|null, file?, bytes?, total?, device?, note?, message?}`, ending with `{stage: "done", progress: 1, ok}`. Cloud providers report `ready` immediately. First use downloads and loads on demand too; `prepare` just lets the UI show progress.
+- `POST /api/voice/prepare` `{target?: "all"|"stt"|"tts"|"wake"}` (`all` = stt and tts) → NDJSON progress for local models, one object per line: `{stage: "download"|"loading"|"ready"|"error", component: "stt"|"tts"|"wake", progress: 0..1|null, file?, bytes?, total?, device?, note?, message?}`, ending with `{stage: "done", progress: 1, ok}`. Cloud providers report `ready` immediately. First use downloads and loads on demand too; `prepare` just lets the UI show progress. In the installed app only `prepare` downloads a model (a button the user pressed); opening voice or first use reports a missing one instead.
+
+### The speech pack (installed app, #605, [ADR 0037](adr/0037-speech-in-a-separate-program.md))
+The installed app listens, and speaks with Kokoro, through `sentient-speech`, a program in a separate download. Running
+from source doesn't use it. The routes below only ever get the one file this version was built with, from its own GitHub
+release, and refuse it when its SHA-256 differs. It lives in `<SENTIENT_HOME>/speech/`; backups leave it out.
+- **SpeechPackStatus** `{state, version, size, unpacked, downloaded, update, disk?, error?}`, sizes in bytes. `state`:
+  `absent` | `downloading` | `installing` | `installed` | `removing`; or only `{state: "unavailable", reason}` in a build
+  without a pack, and `{state: "not_needed"}` from source. `downloaded` above 0 while `absent`: a stopped download that
+  can continue. `update`: an older version's pack was here; it was deleted and never used. `disk`: all it
+  uses, with models downloaded later; while `absent`, only there when something other than a stopped download is left
+  (models of an older version's pack, or files a removal couldn't delete), which `DELETE` removes. `error`: why the last attempt failed, in plain words.
+- `GET /api/voice/speech-pack` → SpeechPackStatus. Contacts nobody.
+- `POST /api/voice/speech-pack/download` → SpeechPackStatus at once; starts the download or continues a stopped one.
+  `voice.speech_pack` events follow. 409 from source or without a pack.
+- `POST /api/voice/speech-pack/cancel` → stops and keeps what was downloaded.
+- `DELETE /api/voice/speech-pack` → deletes the pack, an unfinished download, and the models downloaded for it.
 
 ---
 
@@ -3273,7 +3290,11 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   `payload.subagent_id`. Text is a short, link-free summary. Buttons are replaced by the outcome when pressed, or when
   `notification.updated` shows the plan/suggestion was handled elsewhere. A background subagent (`subagent.updated`,
   `background: true`, `completed`/`error`) whose session belongs to a paired chat sends its summary to that chat once.
-  The Daily Brief (`kind: "brief"`, `payload.status: "active"`) is sent as its sections and lines, with links.
+  A follow-up shows its whole draft with its links, because **Approve** sends exactly that text (card and ID numbers in it
+  are still masked).
+  The Daily Brief (`kind: "brief"`, `payload.status: "active"`) is sent as its sections and lines, with links. The
+  suggestions it kept (`section: "held"`) follow it, each as its own message with **Approve** / **Dismiss** (#596), and the
+  brief says how many. One that couldn't be sent is listed as a plain line after them. With `channels.deliver_suggestions` off they are lines in the brief, without buttons.
   A "Make this a rule?" proposal (`rule_proposal.updated`, section 2) made in a paired chat goes back to that chat
   (whatever `deliver` says) with **Make it a rule** / **Not now** (`rp:a:<id>` / `rp:d:<id>`).
   Toggles: `channels.deliver_task_results`, `deliver_plans`, `deliver_suggestions`, `deliver_subagents`, `deliver_briefs`,
@@ -3575,7 +3596,7 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
     ("hi sentient"), split words and common mishearings ("hey sentence"). A leading greeting must be heard as a greeting.
   - `openwakeword`: streaming detector for pretrained phrases (`hey_jarvis`, `alexa`, `hey_mycroft`, `hey_rhasspy`) chosen by
     `voice.wake_model` or derived from `voice.wake_word`, or a custom `.onnx` model path in `voice.wake_model`. Model files
-    download once to `~/.sentient/models/openwakeword` on first use.
+    download once to `~/.sentient/models/openwakeword` on first use. Not in the installed app or its speech pack yet.
   - `voice.wake_sensitivity` (0..1, default 0.5): higher wakes more easily.
   If the engine cannot be used (e.g. no pretrained model for the phrase) `ready.wake.error` is set, a recoverable
   `error` follows `state: standby`, and the session stays in standby (client `wake` still works).

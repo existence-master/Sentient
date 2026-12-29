@@ -37,6 +37,11 @@ def test_sentients_own_words_are_not_put_in_the_users_mouth():
     assert without_echo("What about the room?", PLAYING) == "What about the room?"
 
 
+def test_the_users_own_words_stay_when_some_match_the_reply():
+    for said in ("Book the room on the second floor for tomorrow", "Cancel the room on the second floor", "Is the room on the second floor?"):
+        assert without_echo(said, PLAYING) == said
+
+
 def test_a_stop_in_the_middle_of_an_echo_is_heard():
     heard = "is on the second floor stop and it has a big screen"
     playing = words("The room is on the second floor, and it has a big screen.")
@@ -132,6 +137,53 @@ def test_yes_to_a_question_is_heard_while_it_is_still_playing(playing):
         time.sleep(1.1)  # the question is being played now
         _speak(ws, ms=400, tail_ms=900)
         assert collect_until(ws, lambda m: m["type"] == "transcript")[-1]["text"] == "Yeah."
+
+
+def test_talking_on_while_the_first_part_is_transcribed_is_one_request(playing):
+    client = playing(["Book the big room for me."] * 9)
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+        client.stt.delay = 0.6
+        for f in frames(silence(200) + tone(600) + silence(800) + tone(300) + silence(900)):
+            ws.send_bytes(f)
+        collect_until(ws, lambda m: m["type"] == "transcript")
+        rest = collect_until(ws, lambda m: m["type"] == "audio_end")
+        time.sleep(0.8)
+        after = _quiet(ws)
+    assert "transcript" not in types(rest + after)
+    sizes = [size for size, _ in client.stt.calls]
+    assert sizes[-1] == max(sizes)  # the last one had both parts
+
+
+def test_a_typed_request_wins_over_speech_that_came_before_it(playing):
+    client = playing(["Book the big room for me."] * 9, seconds=1.0)
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+        client.stt.delay = 0.8
+        _speak(ws, ms=400, tail_ms=900)
+        ws.send_json({"type": "text", "text": "what time is it"})
+        time.sleep(1.2)
+        items = collect_until(ws, lambda m: m["type"] == "audio_end") + _quiet(ws)
+    items = [m for m in items if isinstance(m, dict)]
+    assert [m["text"] for m in items if m["type"] == "transcript"] == ["what time is it"]
+    assert "audio_stop" not in types(items) and not any(m.get("interrupted") for m in items)
+
+
+def test_a_pause_after_and_over_a_reply_is_not_the_end_either(playing):
+    client = playing(["Remind me to call Ana and"] * 2 + ["Bob."] * 3, voice={"unfinished_wait_ms": 3000})
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+        _speak(ws, ms=400, tail_ms=900)
+        assert "transcript" not in types(_quiet(ws))
+        client.stt.texts = ["Bob."]
+        _speak(ws, ms=400, tail_ms=900)
+        assert collect_until(ws, lambda m: m["type"] == "transcript")[-1]["text"] == "Remind me to call Ana and Bob."
 
 
 def test_a_cough_does_not_cancel_the_request_being_worked_on(voice_client):

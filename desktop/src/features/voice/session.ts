@@ -262,7 +262,14 @@ class VoiceController {
   }
 
   setMode(mode: InputMode): void {
+    this.fullVolume() // no frame may come to do it: push to talk only sends while the button is held
     this.set({ mode, talking: false })
+  }
+
+  private fullVolume(): void {
+    this.loudMs = 0
+    this.duckUntil = 0
+    this.player.duck(false)
   }
 
   /** Switch between talking freely and waiting for "Hey Sentient" (keeps the conversation). */
@@ -283,7 +290,7 @@ class VoiceController {
     this.mic?.setEnabled(!muted)
     if (muted) {
       levels.mic = 0
-      this.player.duck(false)
+      this.fullVolume()
     }
     this.set({ muted })
   }
@@ -316,7 +323,7 @@ class VoiceController {
     if (s.mode === 'ptt' && !s.talking) return
     this.ws.send(pcm)
     if (s.mode !== 'handsfree' || !this.player.playing || !bargeIn()) {
-      this.loudMs = 0
+      this.fullVolume()
       return
     }
     // The engine listens to the words and sends `audio_stop` or `audio_end` when it's the user, not a "mhm" or an echo

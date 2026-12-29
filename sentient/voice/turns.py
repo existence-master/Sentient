@@ -73,12 +73,13 @@ def without_echo(text: str, playing: list[str]) -> str:
     """What the user said after, or in the middle of, Sentient's own voice in the same breath."""
     spoken = list(_WORD_RE.finditer(text))
     heard = [m[0].lower().replace("\u2019", "'") for m in spoken]
-    blocks = [b for b in SequenceMatcher(None, heard, playing, autojunk=False).get_matching_blocks() if b.size >= 3]
-    end = blocks[-1].a + blocks[-1].size if blocks else 0
-    if 0 < end < len(spoken):
-        return text[spoken[end].start():]
-    stop = stop_word(heard, playing) if end else None
-    return text if stop is None else spoken[stop][0].capitalize() + "."
+    stop = stop_word(heard, playing)
+    if stop and is_echo(heard, playing) and (not heard[stop + 1:] or is_echo(heard[stop + 1:], playing)):
+        return spoken[stop][0].capitalize() + "."
+    # only an echo that starts the breath: "Book the room on the second floor" is the user's own, from the first word
+    first = SequenceMatcher(None, heard, playing, autojunk=False).get_matching_blocks()[0]
+    end = first.size if first.a == 0 and first.size >= 3 else 0
+    return text[spoken[end].start():] if 0 < end < len(spoken) else text
 
 
 def is_command(heard: list[str]) -> bool:

@@ -39,6 +39,7 @@ import re
 import secrets
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from sentient.agent import preview
@@ -102,6 +103,15 @@ def _ms(start: float) -> int:
     return int((time.perf_counter() - start) * 1000)
 
 
+@dataclass
+class _Judging:
+    task: asyncio.Future[None]
+    request: int
+    pcm: bytes
+    began: float
+    deliberate: bool
+
+
 class VoiceSession:
     def __init__(
         self,
@@ -157,6 +167,9 @@ class VoiceSession:
         self._checked_ms = 0
         self._checking = self._checked_pause = False
         self._judge_lock = asyncio.Lock()
+        self._judging: _Judging | None = None  # speech over a reply that is being transcribed
+        self._requests = 0  # counts what the user asked, spoken or typed, in the order it was asked
+        self._current = 0  # the one being answered
         self._prefix = ""  # the start of a sentence whose rest is being heard now
         self._unfinished = ""  # a sentence that stopped on "and" or "um", while waiting for more
 
@@ -331,6 +344,15 @@ class VoiceSession:
         elif self.wake is not None and not self.wake.ready:
             self._spawn(self._prepare_wake(self.wake))
 
+    def retry_wake(self) -> None:
+        """Speech recognition arrived on this computer: listen for the wake word if that had failed."""
+        if self.closed or self.wake is None or not self.wake.error or self.wake.streaming:
+            return
+        self.wake.close()
+        self.wake = self.service.make_wake_detector()
+        if not self.wake.error:
+            self._spawn(self._prepare_wake(self.wake))
+
     async def _prepare_wake(self, detector: WakeDetector) -> None:
         try:
             await detector.prepare()
@@ -495,24 +517,34 @@ class VoiceSession:
     async def _on_utterance(self, pcm: bytes, *, wait_ms: int = 0, deliberate: bool = False) -> None:
         """``wait_ms``: the silence that ended it. ``deliberate``: push to talk, so it is meant for Sentient."""
         prefix = ""
+        earlier = self._judging
+        if (
+            earlier is not None and not earlier.task.done()  # still transcribing: treat as one utterance
+            and earlier.request > self._current and earlier.deliberate == deliberate
+        ):  # fmt: skip
+            earlier.task.cancel()
+            self._start_judging(earlier.pcm + pcm, wait_ms, deliberate, earlier.began)
+            return
         if self._turn is not None and not self._turn.done():
             if self._transcribing_pcm is not None:
                 pcm, prefix = self._transcribing_pcm + pcm, self._prefix  # still transcribing: treat as one utterance
             elif self._unfinished:
                 prefix = self._unfinished
             elif self._approvals or not deliberate:
-                self._spawn(self._judge(pcm, wait_ms, deliberate), cancel_on_stop=True)
+                self._start_judging(pcm, wait_ms, deliberate, self._speech_at)
                 return
         elif self._over_reply and not deliberate:
-            self._spawn(self._judge(pcm, wait_ms, deliberate), cancel_on_stop=True)
+            self._start_judging(pcm, wait_ms, deliberate, self._speech_at)
             return
         await self._begin(pcm, prefix=prefix, wait_ms=0 if deliberate else wait_ms)
 
     async def _begin(
         self, pcm: bytes | None, *, text: str | None = None, wake_hit: WakeHit | None = None, prefix: str = "",
-        wait_ms: int = 0, heard: dict[str, Any] | None = None, started: float | None = None,
+        wait_ms: int = 0, heard: dict[str, Any] | None = None, started: float | None = None, request: int | None = None,
     ) -> None:
-        """``heard``: the metrics of a ``text`` that was spoken, ``started``: when its last word ended."""
+        """``heard``: the metrics of a ``text`` that was spoken, ``started``: when its last word ended. ``request``: its
+        place among what the user asked, when that was taken earlier."""
+        self._current = self._next_request() if request is None else request
         await self._cancel_turn()
         self._prefix = prefix
         self._spoken = Spoken()  # the client drops what it was playing when the transcript arrives
@@ -521,6 +553,15 @@ class VoiceSession:
             self._pipeline(pcm, text, wake_hit, metrics, started), name=f"voice-turn:{self.session_id}"
         )
         self.service.track(self._turn)
+
+    def _next_request(self) -> int:
+        self._requests += 1
+        return self._requests
+
+    def _start_judging(self, pcm: bytes, wait_ms: int, deliberate: bool, began: float) -> None:
+        request = self._next_request()
+        task = self._spawn(self._judge(pcm, wait_ms, deliberate, began, request), cancel_on_stop=True)
+        self._judging = _Judging(task, request, pcm, began, deliberate)
 
     def _can_be_heard(self) -> bool:
         """Whether Sentient's voice may be coming out of the speakers right now."""
@@ -551,7 +592,7 @@ class VoiceSession:
     async def _check_barge_in(self, pcm: bytes, before_ms: int, breath: int, *, whole: bool) -> None:
         """Somebody is talking over the reply: stop it as soon as the words show it's the user. ``before_ms``: how much
         of the breath came before ``pcm``. ``whole``: it doesn't end in the middle of a word."""
-        began = time.monotonic() - len(pcm) / 2 / self.sample_rate
+        began, current = time.monotonic() - len(pcm) / 2 / self.sample_rate, self._current
         try:
             text = await self.service.transcribe_pcm(pcm, self.sample_rate)
         except VoiceError as exc:  # the whole utterance is transcribed later, and reports it
@@ -559,6 +600,8 @@ class VoiceSession:
             return
         finally:
             self._checking = False
+        if current != self._current:  # a newer request started meanwhile: these words were not over its reply
+            return
         if self.closed or breath != self._breath or self.vad is None or not self.vad.in_speech or not self._can_be_heard():
             return
         heard = words(text)
@@ -579,9 +622,9 @@ class VoiceSession:
             self._spoken.stop(time.monotonic())
             await self.send({"type": "audio_stop", "session_id": self.session_id, "reason": "barge_in"})
 
-    async def _judge(self, pcm: bytes, wait_ms: int, deliberate: bool) -> None:
+    async def _judge(self, pcm: bytes, wait_ms: int, deliberate: bool, began: float, request: int) -> None:
         """Something was said over a reply, or while one is being worked on: find out what before stopping anything."""
-        began, started = self._speech_at, time.perf_counter()
+        started = time.perf_counter()
         async with self._judge_lock:  # in order
             if self._approvals:
                 await self.set_state("transcribing")
@@ -590,6 +633,10 @@ class VoiceSession:
             except VoiceError as exc:
                 await self._error(str(exc))
                 text = ""
+            if self._judging is not None and self._judging.request == request:
+                self._judging = None
+            if request < self._current:  # the user asked something else meanwhile, such as by typing
+                return
             stt_ms = _ms(started)
             sound = "user" if deliberate and has_words(text) else self._sound(text, began)
             if sound != "user":
@@ -604,7 +651,7 @@ class VoiceSession:
             if not deliberate:
                 text = without_echo(text, self._spoken.words(began, time.monotonic(), whole=True))
             heard = {"wait_ms": wait_ms, "audio_ms": int(len(pcm) / 2 / self.sample_rate * 1000), "stt_ms": stt_ms}
-            await self._begin(None, text=text, heard=heard, started=started)
+            await self._begin(None, text=text, heard=heard, started=started, request=request)
 
     async def _cancel_turn(self) -> None:
         turn = self._turn
@@ -680,13 +727,14 @@ class VoiceSession:
                 if not has_words(text):
                     await self.set_state("listening")
                     return
-                if more and self.metrics.get("wait_ms") and stops_mid_thought(text):
+                if more:
                     await self._wait_for_the_rest(text)
                 await self.send(
                     {"type": "transcript", "text": text, "final": True, "session_id": self.session_id,
                      "stt_ms": self.metrics["stt_ms"]}
                 )
             else:
+                await self._wait_for_the_rest(text)
                 stt = {"stt_ms": metrics["stt_ms"]} if "stt_ms" in metrics else {}
                 await self.send({"type": "transcript", "text": text, "final": True, "session_id": self.session_id, **stt})
             await self._run_turn(text, started)
@@ -699,9 +747,9 @@ class VoiceSession:
 
     async def _wait_for_the_rest(self, text: str) -> None:
         """The sentence stopped on "and" or "um". More speech in time becomes one utterance with it (``_on_utterance``
-        cancels this turn); otherwise it goes ahead as it is."""
+        cancels this turn); otherwise it goes ahead as it is. Only for speech that a silence ended: not push to talk."""
         wait = self.service.config.unfinished_wait_ms / 1000
-        if not wait:
+        if not wait or not self.metrics.get("wait_ms") or not stops_mid_thought(text):
             return
         self._unfinished = text.rstrip(" .,\u2026")
         try:
@@ -846,7 +894,7 @@ class VoiceSession:
             return
         await self._begin(None, text=text)  # not an answer: treat it as a new request
 
-    def _spawn(self, coro: Awaitable[None], *, cancel_on_stop: bool = False) -> None:
+    def _spawn(self, coro: Awaitable[None], *, cancel_on_stop: bool = False) -> asyncio.Future[None]:
         task = asyncio.ensure_future(coro)
         self._side.add(task)
         task.add_done_callback(self._side.discard)
@@ -854,6 +902,7 @@ class VoiceSession:
             self._stop_side.add(task)
             task.add_done_callback(self._stop_side.discard)
         self.service.track(task)
+        return task
 
     # ------------------------------------------------------------------ shutdown
     async def close(self, *, cancel_turn: bool = True) -> None:
