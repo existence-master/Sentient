@@ -203,8 +203,8 @@ _SENSITIVE_PATTERNS: list[tuple[str, re.Pattern]] = [
         r"sms code|security key|totp)\b"
     )),
     ("bank or ID number", re.compile(
-        rf"\b(?:{SSN_WORDS}|iban|routing number|account number|acct number|{AADHAAR_WORDS}|pan number|"
-        r"passport number|sort code|swift|ifsc)\b"
+        rf"\b(?:{SSN_WORDS}|iban|routing number|account number|acct number|{AADHAAR_WORDS}|pan (?:number|no|card)|"
+        r"passport (?:number|no|num)|sort code|swift|ifsc)\b"
     )),
     ("secret key", re.compile(r"\b(?:api ?key|secret ?key|access ?token|private ?key|seed phrase|recovery phrase)\b")),
 ]

@@ -77,7 +77,8 @@ this is counted or allowed."
   the turn itself contains it. When the account can't be read, every email address the turn didn't contain is
   replaced instead. Only whole addresses count, both for what is hidden and for what the turn contains. The
   title, running summary, second look and reader of such a turn are private calls too. Ordinary chats are
-  unchanged.
+  unchanged. Background work (#621: plans, task runs, suggestions, notes) hides the account email the same way
+  (it becomes "the user's email address"), because the login may be somebody else's; only when the account can't be read are addresses there left alone.
 
 ## Consequences
 

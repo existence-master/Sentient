@@ -45,8 +45,12 @@ numbers get one question each time, and no setting turns it off. Some false alar
 check; any number written 3-2-4 with dashes looks like a Social Security number. Each costs one extra
 question. An app whose own chat id happens to pass the card check asks on every message to that chat. Not covered: the contents of attached files and forwarded
 emails, a number split over several arguments or spelled out, a chat reply the model writes, bank account numbers
-that aren't IBANs, and passwords Sentient doesn't keep. Typing into a web page keeps the browser's own rules; only a
-browser action that sends is also checked.
+that aren't IBANs, and passwords Sentient doesn't keep.
+
+**Update, 2026-12-29 (#600):** typing into a web page is checked like sending, whether or not the form is submitted,
+because the page's scripts can read a field as it is filled. The browser still refuses card numbers and password, card
+and ID fields outright, without a question first. Not covered there: a number pressed one key at a time, or split over
+several fields.
 
 ## Alternatives considered
 
