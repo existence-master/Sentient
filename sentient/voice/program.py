@@ -67,10 +67,7 @@ class ProgramSTT(STTProvider):
     @property
     def ready(self) -> bool:
         name = models.whisper_name(self.model)
-        return name is not None and self.program.has_loaded(self._key(name))
-
-    def _key(self, name: str) -> str:
-        return f"whisper:{self.pack.whisper_folder(name)}"
+        return name is not None and self.program.has_loaded(str(self.pack.whisper_folder(name)))
 
     def _name(self) -> str:
         name = models.whisper_name(self.model)
@@ -91,8 +88,7 @@ class ProgramSTT(STTProvider):
     async def _call(self, op: str, params: dict[str, Any], body: bytes = b"", *, timeout: float) -> dict[str, Any]:
         folder = self._folder()
         try:
-            header, _ = await self.program.call(op, {**params, "model": str(folder)}, body, timeout=timeout,
-                                                loads=self._key(self._name()))
+            header, _ = await self.program.call(op, {**params, "model": str(folder)}, body, timeout=timeout)
         except SpeechRequestError as exc:
             if exc.module == "av":  # PyAV could not read the container
                 raise VoiceError("This audio file couldn't be read. It may be damaged.") from exc
@@ -162,12 +158,8 @@ class ProgramKokoro(TTSProvider):
         self.variant = variant
 
     @property
-    def _key(self) -> str:
-        return f"kokoro:{self.variant}"
-
-    @property
     def ready(self) -> bool:
-        return self.program.has_loaded(self._key)
+        return self.program.has_loaded(str(self.pack.kokoro_folder / models.kokoro_files(self.variant)[0].name))
 
     @property
     def downloaded(self) -> bool:
@@ -189,7 +181,7 @@ class ProgramKokoro(TTSProvider):
     async def _call(self, op: str, params: dict[str, Any], voice: str) -> tuple[dict[str, Any], bytes]:
         files = self._files()
         try:
-            answer = await self.program.call(op, {**params, **files, "voice": voice}, timeout=LOAD_TIMEOUT_S, loads=self._key)
+            answer = await self.program.call(op, {**params, **files, "voice": voice}, timeout=LOAD_TIMEOUT_S)
         except SpeechError as exc:
             self.error = f"Kokoro synthesis failed: {exc}" if isinstance(exc, SpeechRequestError) else str(exc)
             raise VoiceError(self.error) from exc

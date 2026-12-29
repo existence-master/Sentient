@@ -2,7 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useRef, useState } from 'react'
 import { api, errorMessage } from '@/lib/api'
-import type { SpeechPackStatus, VoicePrepareTarget } from '@/lib/types'
+import type { VoicePrepareTarget } from '@/lib/types'
 import { qk } from './queryKeys'
 
 export function useVoiceStatus() {
@@ -16,8 +16,9 @@ export function useSpeechPack() {
 
 export function useSpeechPackActions() {
   const qc = useQueryClient()
-  const onSuccess = (status: SpeechPackStatus) => {
-    qc.setQueryData(qk.speechPack, status)
+  // asks again instead of using the answer: an event may already have brought something newer
+  const onSuccess = () => {
+    void qc.invalidateQueries({ queryKey: qk.speechPack })
     void qc.invalidateQueries({ queryKey: qk.voiceStatus })
   }
   return {
@@ -70,9 +71,11 @@ export function useVoicePrepare() {
       }
       setState((s) => ({ ...s, running: false, done: true, progress: 1, stage: 'Ready' }))
       void qc.invalidateQueries({ queryKey: qk.voiceStatus })
+      void qc.invalidateQueries({ queryKey: qk.speechPack }) // it uses more space now
     } catch (err) {
       setState((s) => ({ ...s, running: false, error: errorMessage(err) }))
     }
   }, [qc])
-  return { ...state, run }
+  const reset = useCallback(() => setState({ running: false, stage: '', progress: null, error: null, done: false }), [])
+  return { ...state, run, reset }
 }

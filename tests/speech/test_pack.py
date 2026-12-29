@@ -1,13 +1,14 @@
 """The speech pack: only the exact file is used, a download can stop and go on, and removing it leaves nothing (#605)."""
 
 import asyncio
+import hashlib
 import json
 
 import httpx
 import pytest
 
 from sentient.speech import files, models, pack
-from sentient.speech.errors import SpeechError
+from sentient.speech.errors import SpeechCancelled, SpeechError
 from sentient.speech.pack import SpeechPack
 from tests.speech.conftest import Release, good_entries, info_for, make_zip
 
@@ -235,3 +236,45 @@ def test_every_model_is_pinned():
     for f in every:
         assert len(f.sha256) == 64 and int(f.sha256, 16) and f.size > 0
         assert files._allowed(f.url, pack.MODEL_HOSTS) and "/main/" not in f.url
+
+
+def model_file(name: str, data: bytes, size: int | None = None) -> models.ModelFile:
+    return models.ModelFile(name=name, url=f"https://huggingface.co/m/{name}", size=size or len(data),
+                            sha256=hashlib.sha256(data).hexdigest())
+
+
+async def test_removing_the_pack_stops_a_model_download_first(router, tmp_path):
+    data = make_zip(good_entries())
+    p = SpeechPack(info_for(data), root=tmp_path / "speech")
+    begun = asyncio.Event()
+
+    async def slow():
+        yield b"half"
+        begun.set()
+        await asyncio.sleep(30)
+
+    router.get("https://huggingface.co/m/big.bin").mock(return_value=httpx.Response(200, content=slow()))
+    job = asyncio.create_task(p.get_models([model_file("big.bin", b"x" * 100)], p.kokoro_folder, lambda *_: None))
+    await begun.wait()
+    assert (await p.remove())["state"] == "absent" and not p.root.exists()
+    with pytest.raises(SpeechCancelled):
+        await job
+    assert not p.root.exists()
+
+
+async def test_two_models_with_the_same_file_do_not_share_a_download(router, tmp_path):
+    p = SpeechPack(info_for(make_zip(good_entries())), root=tmp_path / "speech")
+    data = bytes(range(256)) * 20
+    file = model_file("tokenizer.json", data)
+    parts = set()
+
+    async def slowly():
+        for i in range(0, len(data), 512):
+            parts.update(x.name for x in (p.root / "download").glob("*.part"))
+            await asyncio.sleep(0.01)
+            yield data[i : i + 512]
+
+    router.get(file.url).mock(side_effect=lambda _r: httpx.Response(200, content=slowly()))
+    folders = [p.whisper_folder("small"), p.whisper_folder("tiny")]
+    await asyncio.gather(*(p.get_models([file], f, lambda *_: None) for f in folders))
+    assert [(f / file.name).read_bytes() for f in folders] == [data, data] and len(parts) == 2

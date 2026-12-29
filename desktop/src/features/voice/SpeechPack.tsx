@@ -78,7 +78,7 @@ export function SpeechPackCard({ setup = false, className }: { setup?: boolean; 
         title = 'Get the speech pack for this version'
         text = `Sentient was updated, and the old speech pack doesn't fit any more, so it was removed. The new one is ${size} to download.`
       } else {
-        text = `Download the speech pack and Sentient turns your voice into text right here: nothing you say is sent to a cloud service. It is ${size} to download and takes about ${formatBytes(pack.unpacked)} on your disk.`
+        text = `Download the speech pack and Sentient can turn your voice into text right here${cloud ? '' : ': nothing you say is sent to a cloud service'}. It is ${size} to download and takes about ${formatBytes(pack.unpacked)} on your disk.`
       }
       if (started) text = `${formatBytes(pack.downloaded)} of ${size} is already here. Continue whenever you like.`
       actions = (
@@ -102,7 +102,16 @@ export function SpeechPackCard({ setup = false, className }: { setup?: boolean; 
   }
 
   return (
-    <Card className={cn('px-4 py-3.5', setup && 'bg-surface/70', className)} data-testid="speech-pack">
+    <Card
+      className={cn('px-4 py-3.5', setup && 'bg-surface/70', className)}
+      data-testid="speech-pack"
+      onKeyDown={(e) => {
+        if (setup && e.key === 'Enter') e.stopPropagation() // presses this card's button, not "Finish setup"
+      }}
+    >
+      <span role="status" className="sr-only">
+        {title}. {pack.error}
+      </span>
       <div className="flex items-start gap-3">
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent-text">
           {pack.state === 'unavailable' ? <IconEarOff size={18} /> : <IconEar size={18} />}

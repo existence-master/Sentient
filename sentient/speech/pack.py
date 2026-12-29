@@ -108,6 +108,7 @@ class SpeechPack:
         self._told_at = 0.0
         self._disk: int | None = None
         self._model_locks: dict[str, asyncio.Lock] = {}
+        self._model_jobs: set[asyncio.Task] = set()
 
     # ---------------------------------------------------------------- where things are
     @property
@@ -265,6 +266,7 @@ class SpeechPack:
         await self.cancel()
         self._stage, self._error = "removing", None
         try:
+            await self._stop_models()
             if self.before_remove is not None:
                 await self.before_remove()
             if not await asyncio.to_thread(files.delete_tree, self.root):
@@ -276,6 +278,7 @@ class SpeechPack:
 
     async def close(self) -> None:
         await self.cancel()
+        await self._stop_models()
 
     # ---------------------------------------------------------------- models
     def whisper_folder(self, name: str) -> Path:
@@ -297,12 +300,35 @@ class SpeechPack:
     async def get_models(self, wanted: list[models.ModelFile] | tuple[models.ModelFile, ...], folder: Path,
                          progress: Callable[[str, int, int], None]) -> None:
         """Download the model files that aren't in ``folder`` yet, each checked before it gets its name."""
+        job = asyncio.current_task()
+        assert job is not None
+        if self._stage == "removing":
+            raise SpeechCancelled("The speech pack is being removed.")
+        self._model_jobs.add(job)
+        try:
+            await self._get_models(wanted, folder, progress)
+        except asyncio.CancelledError:
+            if self._stage == "removing":  # not the caller's wish
+                raise SpeechCancelled("The speech pack was removed.") from None
+            raise
+        finally:
+            self._model_jobs.discard(job)
+
+    async def _stop_models(self) -> None:
+        jobs = set(self._model_jobs)
+        for job in jobs:
+            job.cancel()
+        if jobs:
+            await asyncio.wait(jobs)
+
+    async def _get_models(self, wanted: list[models.ModelFile] | tuple[models.ModelFile, ...], folder: Path,
+                          progress: Callable[[str, int, int], None]) -> None:
         async with self._model_locks.setdefault(str(folder), asyncio.Lock()):
             missing = [f for f in wanted if not (folder / f.name).is_file()]
             await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
             files.need_space(folder, sum(f.size for f in missing))
             for file in missing:
-                part = self.root / "download" / f"model-{file.sha256[:12]}.part"
+                part = self.root / "download" / f"model-{folder.name}-{file.sha256[:12]}.part"
                 await files.fetch(file.url, part, size=file.size, sha256=file.sha256, hosts=MODEL_HOSTS,
                                   progress=lambda done, total, name=file.name: progress(name, done, total))
                 await asyncio.to_thread(part.replace, folder / file.name)

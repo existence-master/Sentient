@@ -10,6 +10,8 @@ Requests ``{id, op, ...}`` and their answers ``{id, ok: true, ...}`` or ``{id, o
 - ``hear.load`` ``{model}`` and ``hear`` ``{model, kind: "pcm"|"file", language, beam}`` + the sound (PCM16 mono at
   16 kHz, or a whole audio file) -> ``{text}``
 - ``speak.load`` ``{model, voices, voice}`` and ``speak`` ``{model, voices, voice, speed, text}`` -> ``{rate}`` + PCM16
+
+Every answer also has ``loaded``: the models now in memory, by the path in ``model``.
 """
 
 from __future__ import annotations
@@ -117,7 +119,8 @@ class Worker:
     # ---------------------------------------------------------------- the loop
     def _answer(self, header: dict[str, Any], body: bytes = b"") -> None:
         with self._write_lock:
-            write_frame(self._writer, header, body)
+            loaded = [*self._whisper, *([self._kokoro[0][0]] if self._kokoro else [])]
+            write_frame(self._writer, {**header, "loaded": loaded}, body)
 
     def _run(self, fn: Callable[..., tuple[dict[str, Any], bytes]], req: dict[str, Any], body: bytes) -> None:
         try:

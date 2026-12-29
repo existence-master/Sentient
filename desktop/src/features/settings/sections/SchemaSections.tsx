@@ -9,6 +9,7 @@ import {
   IconRefresh,
   IconVolume
 } from '@tabler/icons-react'
+import { useEffect } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { Alert, Badge, Button, Card, FormRow, FormSection, ProgressBar, Skeleton, StatusDot, Switch } from '@/components/ui'
@@ -177,6 +178,10 @@ export function VoiceSection({ query }: SectionProps) {
   const bootstrap = useBootstrap()
   const missing = status.isError && isNotImplemented(status.error)
   const needsPack = needsSpeechPack(useSpeechPack().data)
+  const resetPrepare = prepare.reset
+  useEffect(() => {
+    if (needsPack) resetPrepare() // removing the pack also removed its models
+  }, [needsPack, resetPrepare])
 
   return (
     <div className="space-y-8">

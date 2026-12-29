@@ -35,7 +35,7 @@ async def test_it_starts_when_needed_without_any_secret(program, fake_argv, monk
     for name in ("SENTIENT_GATEWAY_TOKEN", "OPENAI_API_KEY", "HTTPS_PROXY", "PYTHONPATH", "LD_LIBRARY_PATH", "SENTIENT_HOME"):
         monkeypatch.setenv(name, "secret-value")
     assert not program.running
-    header, _ = await program.call("hear", {"model": "m"}, b"\0" * 100, loads="m")
+    header, _ = await program.call("hear", {"model": "m"}, b"\0" * 100)
     assert header["text"] == "heard 100 bytes" and program.has_loaded("m") and not program.has_loaded("other")
     env = fake_argv.lines()[0]["env"]
     assert "secret-value" not in env.values() and env["HF_HUB_OFFLINE"] == "1"
@@ -45,7 +45,7 @@ async def test_it_starts_when_needed_without_any_secret(program, fake_argv, monk
 
 
 async def test_a_crash_is_an_error_and_the_next_request_starts_it_again(program, fake_argv):
-    await program.call("hear", {}, b"\0\0", loads="m")
+    await program.call("hear", {"model": "m"}, b"\0\0")
     with pytest.raises(SpeechError, match="try again"):
         await program.call("hear", {}, b"CR")
     assert not program.running and not program.has_loaded("m")
@@ -56,6 +56,8 @@ async def test_a_crash_is_an_error_and_the_next_request_starts_it_again(program,
 async def test_a_crash_fails_everything_that_was_waiting(program):
     results = await asyncio.gather(*(program.call("hear", {}, b) for b in (b"CR", b"HA", b"HA")), return_exceptions=True)
     assert all(isinstance(r, SpeechError) for r in results)
+    assert program._crashes == 1  # it was one crash, not three
+    assert (await program.call("hear", {}, b"\0\0"))[0]["text"] == "heard 2 bytes"
 
 
 async def test_it_does_not_crash_forever(program, fake_argv):
@@ -77,6 +79,53 @@ async def test_a_program_that_hangs_is_stopped(program):
     with pytest.raises(SpeechError, match="too long"):
         await program.call("hear", {}, b"HA", timeout=0.5)
     assert not program.running
+
+
+async def test_a_program_that_no_longer_reads_is_stopped_too(program):
+    """The pipe is full, so sending never ends: the time limit covers that as well."""
+    hangs = asyncio.create_task(program.call("hear", {}, b"HA", timeout=30))
+    await until(lambda: program.running and program._child.pending)
+    with pytest.raises(SpeechError, match="too long"):
+        await asyncio.wait_for(program.call("hear", {}, bytes(8 << 20), timeout=0.5), 10)
+    assert not program.running
+    with pytest.raises(SpeechError):
+        await hangs
+
+
+async def test_a_program_that_hangs_is_stopped_when_nobody_waits_any_more(program):
+    call = asyncio.create_task(program.call("hear", {}, b"HA", timeout=0.6))
+    await until(lambda: program.running and program._child.pending)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert program.running
+    await until(lambda: not program.running)
+
+
+async def test_it_still_goes_idle_when_the_caller_left_while_it_started(fake_argv):
+    p = SpeechProgram(lambda: [*fake_argv(), "0.5"], idle_s=0.2)
+    call = asyncio.create_task(p.call("hear", {}, b"\0\0"))
+    await until(fake_argv.lines)  # started, and slow to answer
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await until(lambda: p.running)
+    child = p._child.proc
+    await until(lambda: child.poll() is not None)
+    assert not p.running and not p._jobs
+
+
+async def test_a_request_that_is_too_large_leaves_nothing_behind(program):
+    await program.call("hear", {}, b"\0\0")
+    with pytest.raises(SpeechError, match="too long"):
+        await program.call("speak", {"text": "a" * (protocol.MAX_HEADER + 1)})
+    assert program.running and not program._child.pending and program._crashes == 0
+
+
+async def test_it_knows_only_the_models_that_are_still_loaded(program):
+    await program.call("hear", {"model": "a"}, b"\0\0")
+    await program.call("hear", {"model": "b"}, b"\0\0")
+    assert program.has_loaded("b") and not program.has_loaded("a")
 
 
 async def test_an_answer_that_says_no_is_not_a_crash(program):
@@ -194,6 +243,16 @@ def test_the_worker_hears_and_speaks(libraries):
     assert broken[0]["ok"] is False and unknown[0]["ok"] is False
     assert len(libraries["models"]) == 1 and libraries["models"][0][1]["local_files_only"] is True
     assert [o["beam_size"] for _, o in libraries["audio"][1:3]] == [1, 5]
+
+
+def test_the_worker_says_which_models_it_still_has(libraries, tmp_path):
+    folders = []
+    for name in ("one", "two", "three"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "model.bin").write_bytes(b"x")
+        folders.append(str(tmp_path / name))
+    answers = ask(*(({"op": "hear.load", "model": f}, b"") for f in folders))
+    assert [a["loaded"] for a, _ in answers] == [folders[:1], folders[:2], folders[1:]]
 
 
 def test_the_worker_never_looks_a_model_up_by_name(libraries):

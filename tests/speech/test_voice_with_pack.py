@@ -16,6 +16,7 @@ from sentient.speech.process import SpeechProgram
 from sentient.voice.audio import pcm16_to_wav
 from sentient.voice.base import LocalSpeechMissing, VoiceError
 from sentient.voice.program import ProgramKokoro, ProgramSTT
+from sentient.voice.session import VoiceSession
 from sentient.voice.stt import FasterWhisperSTT
 from sentient.voice.tts import SystemTTS
 from tests.conftest import FakeProvider
@@ -183,3 +184,41 @@ async def test_the_routes_download_and_remove(installed):
     await asyncio.sleep(0.05)
     listener.cancel()
     assert seen
+
+
+async def test_an_open_wake_listener_starts_working_when_the_pack_arrives(installed):
+    core = installed(ready=False)
+    await core.start()
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    session = VoiceSession(core.voice, send, send)
+    core.voice.sessions.add(session)
+    await session.handle_json({"type": "start", "mode": "wake", "sample_rate": 16000})
+    for _ in range(100):
+        if session.wake.error:
+            break
+        await asyncio.sleep(0.02)
+    assert "speech pack" in session.wake.error
+    core.voice.pack.start_download()
+    await core.voice.pack._job
+    for _ in range(200):
+        if session.wake.ready:
+            break
+        await asyncio.sleep(0.05)
+    assert session.wake.ready and session.wake.error is None
+    await core.stop()
+
+
+async def test_preloading_keeps_the_program_only_while_it_is_used(installed):
+    core = installed()
+    voice = core.config.voice
+    voice.preload_on_start = True
+    assert core.voice._keep_program()
+    voice.stt_provider, voice.tts_provider = "openai", "system"
+    assert not core.voice._keep_program()
+    core.config.models.local_only = True
+    assert core.voice._keep_program()
+    await core.voice.stop()

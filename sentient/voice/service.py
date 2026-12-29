@@ -80,9 +80,21 @@ class VoiceService(Service):
     def use_pack(self, pack: SpeechPack) -> None:
         """Listen and speak with ``pack`` instead of libraries in this process."""
         self.pack = pack
-        self.program = SpeechProgram(pack.argv, stay=lambda: self.config.preload_on_start)
-        pack.on_change = lambda status: self.app.bus.publish("voice.speech_pack", status)
+        self.program = SpeechProgram(pack.argv, stay=self._keep_program)
+        pack.on_change = self._pack_changed
         pack.before_remove = self.program.stop
+
+    def _keep_program(self) -> bool:
+        """Preloading keeps the models in memory, but only while the settings use one of them."""
+        v = self.config
+        return v.preload_on_start and (
+            v.stt_provider == "faster_whisper" or self.app.config.models.local_only or v.tts_provider == "kokoro")
+
+    def _pack_changed(self, status: dict[str, Any]) -> None:
+        self.app.bus.publish("voice.speech_pack", status)
+        if status["state"] == "installed":
+            for session in list(self.sessions):
+                session.retry_wake()  # it gave up on the wake word when there was no pack
 
     def _local_stt(self, model: str, device: str, language: str | None) -> STTProvider:
         """The recogniser that runs on this computer. Never anything else, whatever is missing."""

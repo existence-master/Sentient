@@ -65,6 +65,21 @@ def dir_size(path: Path) -> int:
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
+def speech_pack() -> dict | None:
+    """What ``build_speech.py`` made for this version; an older one is left out, as in ``sentient-engine.spec``."""
+    try:
+        pack = json.loads((DIST / "speech" / "pack.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    version = json.loads((REPO / "desktop" / "package.json").read_text(encoding="utf-8"))["version"]
+    return pack if pack["version"] == version else None
+
+
+def staged_speech_pack() -> dict | None:
+    found = next(STAGE.rglob("sentient/speech/pack.json"), None)
+    return json.loads(found.read_text(encoding="utf-8")) if found else None
+
+
 def newest_source_mtime() -> float:
     newest = 0.0
     for root in (REPO / "sentient", REPO / "packaging"):
@@ -80,7 +95,7 @@ def newest_source_mtime() -> float:
 def is_fresh() -> bool:
     newest = newest_source_mtime()
     programs = [STAGE / EXE_NAME, STAGE / SCRIPT_NAME]
-    return all(p.exists() and p.stat().st_mtime >= newest for p in programs)
+    return all(p.exists() and p.stat().st_mtime >= newest for p in programs) and staged_speech_pack() == speech_pack()
 
 
 def freeze(clean: bool) -> None:
@@ -149,13 +164,12 @@ def _script_check(port: int, token: str) -> None:
 def _speech_pack_check(port: int, token: str) -> None:
     """The engine must know exactly the speech pack that was built for it, or say plainly that it has none (#605)."""
     status = _call(port, token, "GET", "/api/voice/speech-pack")
-    built = DIST / "speech" / "pack.json"
-    if not built.exists():
+    pack = speech_pack()
+    if pack is None:
         if status.get("state") != "unavailable" or not status.get("reason"):
             raise SystemExit(f"an engine without a speech pack should say so, got {status}")
         log("built without a speech pack")
         return
-    pack = json.loads(built.read_text(encoding="utf-8"))
     if (status.get("state"), status.get("version"), status.get("size")) != ("absent", pack["version"], pack["size"]):
         raise SystemExit(f"the engine does not offer the speech pack {pack}:\n{status}")
     log(f"offers the speech pack {pack['file']} ({pack['size'] / 1e6:.0f} MB)")

@@ -18,7 +18,9 @@ log.write(json.dumps({"start": os.getpid(), "env": dict(os.environ)}) + "\n")
 log.flush()
 while (frame := read_frame(sys.stdin.buffer)) is not None:
     req, body = frame
-    if req["op"] != "hello":
+    if req["op"] == "hello":
+        time.sleep(float(sys.argv[2]) if len(sys.argv) > 2 else 0)
+    else:
         log.write(json.dumps({**req, "bytes": len(body)}) + "\n")
         log.flush()
     answer, sound = {}, b""
@@ -37,5 +39,5 @@ while (frame := read_frame(sys.stdin.buffer)) is not None:
         answer = {"text": f"heard {len(body)} bytes"}
     elif req["op"] == "speak":
         answer, sound = {"rate": 24000}, b"\x01\x00" * 480
-    write_frame(out, {**answer, "id": req["id"], "ok": True}, sound)
+    write_frame(out, {**answer, "id": req["id"], "ok": True, "loaded": [req.get("model")]}, sound)
 log.write(json.dumps({"end": os.getpid()}) + "\n")
