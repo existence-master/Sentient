@@ -107,6 +107,8 @@ for name in (
     "certifi",
     "tzdata",
     "neonize",          # WhatsApp: whatsmeow shared library + generated protobuf modules (optional extra)
+    # On a Mac this logs "Failed to collect submodules for neonize ... libmagic". It is harmless: whatsapp_web.py stands in
+    # for libmagic and names the modules it uses, and build_engine.py checks that they load in the finished engine (#610).
     "magic",            # neonize's file-type detection (libmagic data on Windows)
     "phonenumbers",     # neonize: per-region metadata modules loaded by name
 ):
