@@ -10,6 +10,9 @@ refresh goes to ``<server origin>/token``, which is wrong for most servers. So t
 also keeps that metadata (and the server URL it belongs to), and a provider puts it back when it
 loads the tokens. Records saved before that are upgraded by discovering the metadata once.
 
+From 2.4 the SDK sends a refresh token only to the issuer it came from (``OAuthToken.bound_issuer``), and never to a
+guessed address. Tokens saved by an older version don't name their issuer, so ``_initialize`` settles it for them (#580).
+
 Keychain entries per server (never in config): ``mcp:<name>:headers`` (header values),
 ``mcp:<name>:oauth`` (tokens) and ``mcp:<name>:client`` (the registered OAuth client).
 Values longer than one keychain entry allows are split over ``<entry>:1``, ``<entry>:2``... (``sentient.secrets``).
@@ -66,18 +69,25 @@ class SignInFailed(Exception):
     """A browser sign-in did not finish. The message is shown to the user."""
 
 
+class SignInDetailsUnavailable(Exception):
+    """The saved sign-in can't be renewed right now, because the server's sign-in details can't be looked up."""
+
+
 class _QuietExpected(logging.Filter):
     """The SDK logs every stopped OAuth flow as an error; ours stop on purpose."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         exc = record.exc_info[1] if record.exc_info else None
-        return not isinstance(exc, NeedsSignIn | SignInFailed)
+        return not isinstance(exc, NeedsSignIn | SignInFailed | SignInDetailsUnavailable)
 
 
 logging.getLogger("mcp.client.auth.oauth2").addFilter(_QuietExpected())
 
 
 SERVER_URL_KEY = "server_url"
+
+# What looking up the authorization server's metadata came to.
+FOUND, NOT_PUBLISHED, NOT_USABLE, LOOKUP_FAILED = "found", "not published", "not usable", "failed"
 
 
 def canonical_url(url: str | None) -> str:
@@ -440,9 +450,29 @@ class SentientOAuthProvider(OAuthClientProvider):
         self.context.token_expiry_time = storage.expires_at()
         if self.context.oauth_metadata is not None or not self.context.current_tokens.refresh_token:
             return
-        if (not self._restore_metadata(storage.record() or {}) and await self._discover_metadata()
-                and not storage.save_metadata()):
+        if self._restore_metadata(storage.record() or {}) or self._from_default_address():
+            return
+        found = await self._discover_metadata()
+        if found == FOUND and not storage.save_metadata():
             log.info("mcp sign-in details for %s could not be saved; they are looked up again next time", storage.server)
+        elif found == NOT_PUBLISHED:
+            self._bind_to_default_address()
+        elif found == LOOKUP_FAILED and not self.context.is_token_valid():
+            # the refresh token is not sent to a guess, and a new sign-in would need the same lookup: try again later
+            raise SignInDetailsUnavailable(
+                "This server's sign-in details can't be looked up right now. Sentient keeps trying.")
+
+    def _from_default_address(self) -> bool:
+        """The tokens are known to come from the server's own ``/token``, which needs no lookup."""
+        issuer = self.context.current_tokens.bound_issuer if self.context.current_tokens else None
+        return issuer is not None and issuers_match(issuer, self._get_token_endpoint())
+
+    def _bind_to_default_address(self) -> None:
+        """A server that publishes no details issues its tokens at its own ``/token``, where the sign-in got them."""
+        tokens, client = self.context.current_tokens, self.context.client_info
+        if tokens is not None and tokens.bound_issuer is None and client is not None:
+            self.context.current_tokens = tokens.model_copy(
+                update={"bound_issuer": self._get_token_endpoint(), "bound_client_id": client.client_id})
 
     def _issuer_usable(self, issuer: str) -> bool:
         """SEP-2352: a client registered with one authorization server is never sent to another."""
@@ -451,7 +481,7 @@ class SentientOAuthProvider(OAuthClientProvider):
 
     def _restore_metadata(self, rec: dict) -> bool:
         """Put back the metadata saved with these tokens, when it is for this server URL and this client."""
-        if not rec.get("oauth_metadata") or rec.get("server_url") != self.context.server_url:
+        if not rec.get("oauth_metadata") or canonical_url(rec.get("server_url")) != canonical_url(self.context.server_url):
             return False
         try:
             meta = OAuthMetadata.model_validate(rec["oauth_metadata"])
@@ -467,19 +497,21 @@ class SentientOAuthProvider(OAuthClientProvider):
         self._use_metadata(prm, auth_server_url, meta)
         return True
 
-    async def _discover_metadata(self) -> bool:
-        """Look up the authorization server metadata for a record saved without it, the way the SDK does on a
-        401. Any failure leaves the context as it was, so the SDK behaves as before."""
+    async def _discover_metadata(self) -> str:
+        """Look up the authorization server metadata for a record saved without it, the way the SDK does on a 401.
+        Anything but ``FOUND`` leaves the context as it was."""
         server_url = self.context.server_url
         prm: ProtectedResourceMetadata | None = None
         auth_server_url: str | None = None
         meta: OAuthMetadata | None = None
+        failed = False  # a server error: the details may well be there
         try:
             with anyio.fail_after(DISCOVERY_TIMEOUT_S):
                 async with httpx2.AsyncClient(timeout=DISCOVERY_TIMEOUT_S, transport=self._discovery_transport) as http:
                     for url in build_protected_resource_metadata_discovery_urls(None, server_url):
-                        found = await handle_protected_resource_response(
-                            await http.send(create_oauth_metadata_request(url)))
+                        response = await http.send(create_oauth_metadata_request(url))
+                        failed = failed or response.status_code >= 500
+                        found = await handle_protected_resource_response(response)
                         if found is not None:
                             await self._validate_resource_match(found)
                             prm = found
@@ -488,23 +520,29 @@ class SentientOAuthProvider(OAuthClientProvider):
                             break
                     expected = auth_server_url or _origin_issuer(server_url)
                     if not self._issuer_usable(expected):
-                        return False
+                        return NOT_USABLE
                     for url in build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url):
                         ok, asm = await handle_auth_metadata_response(
                             await http.send(create_oauth_metadata_request(url)))
                         if not ok:
+                            failed = True
                             break
                         if asm is not None:
-                            meta = asm if issuers_match(str(asm.issuer), expected) else None
+                            if not issuers_match(str(asm.issuer), expected):
+                                return NOT_USABLE
+                            meta = asm
                             break
         except Exception as exc:
             log.info("mcp sign-in details for %s could not be looked up (%s)", self.context.storage.server,
                      type(exc).__name__)
-            return False
+            return LOOKUP_FAILED
         if meta is None:
-            return False
+            if failed:
+                return LOOKUP_FAILED
+            elsewhere = auth_server_url is not None and not issuers_match(auth_server_url, _origin_issuer(server_url))
+            return NOT_USABLE if elsewhere else NOT_PUBLISHED
         self._use_metadata(prm, auth_server_url, meta)
-        return True
+        return FOUND
 
     def _use_metadata(self, prm: ProtectedResourceMetadata | None, auth_server_url: str | None,
                       meta: OAuthMetadata) -> None:

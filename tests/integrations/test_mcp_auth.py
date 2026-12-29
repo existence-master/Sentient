@@ -435,28 +435,94 @@ async def test_refresh_looks_up_the_token_endpoint_for_an_older_record(app, keyc
     assert mock.token_posts[-1] == "/oauth2/token" and mock.metadata_calls == looked
 
 
-async def test_failed_lookup_keeps_the_old_behaviour(app, keychain, monkeypatch):
-    """When the details can't be looked up, the SDK's own fallback address is used, as before."""
-    monkeypatch.setattr(mcp_mod, "MIN_BACKOFF_S", 0.05)
-    mock = MockServer(oauth=True)  # the token endpoint is the fallback address
-    await _signed_in(app, mock)
+def _as_saved_before(keychain, *extra: str) -> None:
+    """The token record as a version before 2.4 of the ``mcp`` package saved it: the tokens don't say who issued them."""
     rec = _tokens(keychain, "Notes")
-    mcp_auth.save_json(mcp_auth.tokens_secret("Notes", URL), {k: v for k, v in rec.items() if k not in META_KEYS})
-    mock.metadata_status = 500
+    rec["tokens"] = {k: v for k, v in rec["tokens"].items() if not k.startswith("bound_")}
+    mcp_auth.save_json(mcp_auth.tokens_secret("Notes", URL), {k: v for k, v in rec.items() if k not in extra})
 
+
+async def test_a_sign_in_from_an_older_version_keeps_working(app, keychain, monkeypatch):
+    """#580: the update must not make anyone sign in again."""
+    monkeypatch.setattr(mcp_mod, "MIN_BACKOFF_S", 0.05)
+    mock = MockServer(oauth=True, token_path="/oauth2/token")
+    await _signed_in(app, mock)
+    _as_saved_before(keychain)
+    await _reconnect_expired(app, mock, "Notes")
+    assert mock.token_posts == ["/oauth2/token", "/oauth2/token"] and mock.seen_tokens[-1] == mock.issued[1]
+    assert _tokens(keychain, "Notes")["tokens"]["bound_issuer"].rstrip("/") == BASE  # known from now on
+
+
+async def test_a_server_without_details_is_refreshed_at_its_own_address(app, keychain, monkeypatch):
+    """A server that publishes nothing issued its tokens at its own /token, so an older sign-in is renewed there."""
+    monkeypatch.setattr(mcp_mod, "MIN_BACKOFF_S", 0.05)
+    mock = MockServer(oauth=True)
+    mock.metadata_status = 404
+    await _signed_in(app, mock)
+    _as_saved_before(keychain, *META_KEYS)
     await _reconnect_expired(app, mock, "Notes")
     assert mock.token_posts == ["/token", "/token"] and mock.seen_tokens[-1] == mock.issued[1]
-    assert "oauth_metadata" not in _tokens(keychain, "Notes")
+    # now the record says so: no lookup next time, so a server error there doesn't matter either
+    looked, mock.metadata_status = mock.metadata_calls, 500
+    await _reconnect_expired(app, mock, "Notes")
+    assert mock.token_posts == ["/token"] * 3 and mock.metadata_calls == looked
 
-    # an address that can't be reached at all is ignored too
+
+async def test_a_failed_lookup_is_tried_again_and_never_guessed(app, keychain, monkeypatch):
+    """The refresh token goes to no guessed address, and the user isn't told to sign in: it works again by itself."""
+    monkeypatch.setattr(mcp_mod, "MIN_BACKOFF_S", 0.05)
+    mock = MockServer(oauth=True, token_path="/oauth2/token")
+    await _signed_in(app, mock)
+    _as_saved_before(keychain, *META_KEYS)
+    mock.metadata_status = 500
+    assert mcp_auth.KeychainTokenStorage("Notes", url=URL).mark_expired()
+    app.integrations.mcp.servers["Notes"].broken.set()
+    view = await _wait(app, "Notes", "error")
+    assert "can't be looked up right now" in view["error"] and mock.token_posts == ["/oauth2/token"]
+
+    mock.metadata_status = 200
+    await _wait(app, "Notes", "connected")
+    assert mock.token_posts == ["/oauth2/token", "/oauth2/token"] and mock.seen_tokens[-1] == mock.issued[1]
+
+
+@pytest.mark.parametrize("expires_at, stops", [(1.0, True), (None, False)])
+async def test_an_unreachable_lookup_only_stops_an_expired_token(keychain, expires_at, stops):
     def unreachable(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("offline", request=request)
 
-    store = mcp_auth.KeychainTokenStorage("Notes")
-    provider = mcp_auth.SentientOAuthProvider(URL, mcp_auth.client_metadata("http://127.0.0.1:1/cb"), store,
+    mcp_auth.save_json(mcp_auth.tokens_secret("T", URL), {
+        "tokens": {"access_token": "at", "token_type": "Bearer", "refresh_token": "rt"}, "expires_at": expires_at,
+        "server_url": URL})
+    mcp_auth.save_json(mcp_auth.client_secret("T", URL), {
+        "client_id": "c1", "redirect_uris": ["http://127.0.0.1:1/cb"], "server_url": URL})
+    provider = mcp_auth.SentientOAuthProvider(URL, mcp_auth.client_metadata("http://127.0.0.1:1/cb"),
+                                              mcp_auth.KeychainTokenStorage("T", url=URL),
                                               discovery_transport=httpx2.MockTransport(unreachable))
+    if stops:
+        with pytest.raises(mcp_auth.SignInDetailsUnavailable):
+            await provider._initialize()
+    else:
+        await provider._initialize()
+    assert provider.context.oauth_metadata is None and provider.context.current_tokens.bound_issuer is None
+
+
+async def test_a_vanished_sign_in_server_elsewhere_is_never_replaced_by_a_guess(keychain):
+    """The server names another authorization server that publishes nothing: its tokens aren't taken for its own."""
+    def elsewhere(request: httpx2.Request) -> httpx2.Response:
+        if "oauth-protected-resource" in request.url.path:
+            return httpx2.Response(200, json={"resource": URL, "authorization_servers": ["https://login.example.org"]})
+        return httpx2.Response(404)
+
+    mcp_auth.save_json(mcp_auth.tokens_secret("T", URL), {
+        "tokens": {"access_token": "at", "token_type": "Bearer", "refresh_token": "rt"}, "expires_at": 1.0,
+        "server_url": URL})
+    mcp_auth.save_json(mcp_auth.client_secret("T", URL), {
+        "client_id": "c1", "redirect_uris": ["http://127.0.0.1:1/cb"], "server_url": URL})
+    provider = mcp_auth.SentientOAuthProvider(URL, mcp_auth.client_metadata("http://127.0.0.1:1/cb"),
+                                              mcp_auth.KeychainTokenStorage("T", url=URL),
+                                              discovery_transport=httpx2.MockTransport(elsewhere))
     await provider._initialize()
-    assert provider.context.current_tokens is not None and provider.context.oauth_metadata is None
+    assert provider.context.current_tokens.bound_issuer is None and not provider._may_refresh()
 
 
 async def test_saved_details_are_only_used_for_the_same_server_and_client(keychain):
