@@ -51,10 +51,10 @@ go back.
   it and it runs on schedule.
 - **A watcher:** "Tell me when the price of this headphone drops below 25,000." Sentient writes a small check that
   runs on its own and only wakes the model when something changes.
-- **Voice:** click the microphone, or turn on **Hey Sentient** in Settings → Voice. In the installed app, listening
-  needs a cloud speech service for now: pick one in Settings → Voice and keep **Local only** off. What you say is then
-  sent to that service. Dictation, push to talk and **Hey Sentient** only work when you
-  [run from source](DEVELOPING.md).
+- **Voice:** click the microphone, or turn on **Hey Sentient** in Settings → Voice. In the installed app,
+  download the speech pack first (setup offers it, or Settings → Voice). It turns your voice into text on your own
+  computer and then works without internet. You can also pick a cloud speech service there; what you say in voice
+  chats is then sent to it.
 
 ## 4. Connect your apps
 

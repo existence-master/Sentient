@@ -17,6 +17,8 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from sentient.gateway.deps import AUTH, get_core
+from sentient.speech.errors import SpeechError
+from sentient.speech.pack import SpeechPack
 from sentient.voice.audio import MAX_AUDIO_BYTES, audio_suffix
 from sentient.voice.base import VoiceError
 from sentient.voice.service import DictationStopped
@@ -103,6 +105,38 @@ async def voice_prepare(request: Request, body: PrepareBody | None = None):
             yield json.dumps(step, default=str) + "\n"
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+# ---------------------------------------------------------------- the speech pack of the installed app (#605)
+def _pack(request: Request) -> SpeechPack:
+    pack = get_core(request).voice.pack
+    if pack is None:
+        raise HTTPException(409, "Sentient runs from source here and doesn't use the speech pack.")
+    return pack
+
+
+@router.get("/api/voice/speech-pack", dependencies=AUTH)
+async def speech_pack_status(request: Request):
+    return get_core(request).voice.pack_status() or {"state": "not_needed"}
+
+
+@router.post("/api/voice/speech-pack/download", dependencies=AUTH)
+async def speech_pack_download(request: Request):
+    """Start the download, or continue one that was stopped. Answers at once; ``voice.speech_pack`` events follow."""
+    try:
+        return _pack(request).start_download()
+    except SpeechError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/api/voice/speech-pack/cancel", dependencies=AUTH)
+async def speech_pack_cancel(request: Request):
+    return await _pack(request).cancel()
+
+
+@router.delete("/api/voice/speech-pack", dependencies=AUTH)
+async def speech_pack_remove(request: Request):
+    return await _pack(request).remove()
 
 
 @router.websocket("/ws/voice")

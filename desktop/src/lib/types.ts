@@ -1277,6 +1277,8 @@ export interface DomainEventMap {
   /** #148: the monthly budget crossed 80% or 100%, or the user chose Keep going. */
   'budget.updated': BudgetState
   'voice.state': { state: VoiceState }
+  /** The installed app's speech pack: a step of its download, or it was installed or removed (#605). */
+  'voice.speech_pack': SpeechPackStatus
   // §10-14
   'subagent.updated': Subagent
   'browser.updated': BrowserStatus
@@ -2825,6 +2827,27 @@ export interface VoiceStatus {
   wake?: WakeStatus
   /** Where the sound from each microphone goes (#170). */
   privacy?: VoicePrivacy
+  /** The installed app's speech pack; null when running from source (#605). */
+  speech_pack?: SpeechPackStatus | null
+}
+
+/** `GET /api/voice/speech-pack` (#605). Sizes are bytes. */
+export interface SpeechPackStatus {
+  /** `not_needed`: runs from source. `unavailable`: this build has none, `reason` says why. */
+  state: 'not_needed' | 'unavailable' | 'absent' | 'downloading' | 'installing' | 'installed' | 'removing'
+  reason?: string
+  version?: string
+  /** Of the download. */
+  size?: number
+  /** On disk once installed. */
+  unpacked?: number
+  downloaded?: number
+  /** An older version's pack was here and was removed. */
+  update?: boolean
+  /** What it uses now, with the models downloaded for it. While `absent`: what is left of it, if anything. */
+  disk?: number
+  /** Why the last download or removal failed, in plain words. */
+  error?: string
 }
 
 /** One way Sentient hears you, and where that sound goes (`GET /api/voice/status` → `privacy`, #170). */

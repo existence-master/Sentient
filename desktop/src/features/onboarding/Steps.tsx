@@ -26,6 +26,7 @@ import { useNavigate } from 'react-router'
 import { Logo } from '@/components/brand/Logo'
 import { Button, Combobox, Field, Input, Skeleton, Switch, Textarea } from '@/components/ui'
 import { SUGGESTIONS } from '@/features/chat/EmptyChat'
+import { SpeechPackCard } from '@/features/voice/SpeechPack'
 import { usePersonas } from '@/hooks/memory'
 import { cn, listTimezones } from '@/lib/utils'
 import { useOnboardingDraft } from './draft'
@@ -262,6 +263,7 @@ export function AppsStep() {
         </span>
         <Switch checked={d.daily_brief} onCheckedChange={(v) => d.set({ daily_brief: v })} aria-label="Send me a Daily Brief" />
       </label>
+      <SpeechPackCard setup className="mt-3" />
     </div>
   )
 }
