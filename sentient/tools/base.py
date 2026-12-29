@@ -185,6 +185,7 @@ RiskFn = Callable[[dict, ToolContext], "Risk | Awaitable[Risk | None] | None"]
 DescribeFn = Callable[[dict, ToolContext], "dict | Awaitable[dict | None] | None"]
 ExfilFn = Callable[[dict, ToolContext], bool]
 UrlFn = Callable[[dict, ToolContext], "str | None"]
+RefusesFn = Callable[[dict, ToolContext], bool]
 # Reads a call's effect back after it ran (#165): ``verify(arguments, result, ctx) -> {ok, detail?}`` (sync or async);
 # None or an exception means it couldn't tell, and the tool's own result stands. Code only, never a model.
 VerifyFn = Callable[[dict, Any, ToolContext], "dict | Awaitable[dict | None] | None"]
@@ -236,6 +237,9 @@ class Tool:
     verify: VerifyFn | None = None
     # Who a call goes to when its arguments don't name them (a reply: the thread's headers), see ``DestinationsFn``.
     destinations_fn: DestinationsFn | None = None
+    # True for a call the tool will refuse whatever the user says, so a card or ID number in it needs no question first
+    # (``sensitive.check``). A tool that says True must keep to it.
+    refuses_fn: RefusesFn | None = None
 
     def openai_schema(self) -> dict:
         schema = self.params_model.model_json_schema()
