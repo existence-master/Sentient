@@ -12,11 +12,11 @@ import {
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { Alert, Badge, Button, Card, FormRow, FormSection, ProgressBar, Skeleton, StatusDot, Switch } from '@/components/ui'
-import { SpeechPackCard } from '@/features/voice/SpeechPack'
+import { needsSpeechPack, SpeechPackCard } from '@/features/voice/SpeechPack'
 import { useConfigEditor } from '@/hooks/config'
 import { useBootstrap, useTools } from '@/hooks/core'
 import { useProactivityActions, useProactivityStatus } from '@/hooks/notifications'
-import { useSpeak, useVoicePrepare, useVoiceStatus } from '@/hooks/voice'
+import { useSpeak, useSpeechPack, useVoicePrepare, useVoiceStatus } from '@/hooks/voice'
 import { errorMessage, isNotImplemented } from '@/lib/api'
 import type { VoicePrivacy } from '@/lib/types'
 import { relativeTime } from '@/lib/utils'
@@ -176,6 +176,7 @@ export function VoiceSection({ query }: SectionProps) {
   const prepare = useVoicePrepare()
   const bootstrap = useBootstrap()
   const missing = status.isError && isNotImplemented(status.error)
+  const needsPack = needsSpeechPack(useSpeechPack().data)
 
   return (
     <div className="space-y-8">
@@ -199,7 +200,9 @@ export function VoiceSection({ query }: SectionProps) {
                     {status.data?.stt.ready === false && !status.data.stt.error && ' · loads on first use'}
                   </span>
                   {status.data?.stt.note && <div className="text-xs text-fg-subtle">{status.data.stt.note}</div>}
-                  {status.data?.stt.error && <div className="text-xs text-danger">{status.data.stt.error}</div>}
+                  {status.data?.stt.error &&
+                    // the card above explains a missing speech pack
+                    (needsPack && status.data.stt.provider === 'faster_whisper' ? <div className="text-xs text-fg-subtle">Not available yet</div> : <div className="text-xs text-danger">{status.data.stt.error}</div>)}
                 </>
               )}
             </div>
@@ -228,19 +231,21 @@ export function VoiceSection({ query }: SectionProps) {
               Test voice
             </Button>
           </div>
-          <div className="px-4 py-3">
-            <div className="flex items-center gap-3">
-              <IconDownload size={17} className="text-fg-subtle" />
-              <div className="min-w-0 flex-1 text-sm">
-                <span className="font-medium text-fg">Local voice models</span>
-                <div className="text-xs text-fg-subtle">{prepare.error ?? (prepare.running || prepare.done ? prepare.stage : 'Download speech models so voice works offline.')}</div>
+          {!needsPack && (
+            <div className="px-4 py-3">
+              <div className="flex items-center gap-3">
+                <IconDownload size={17} className="text-fg-subtle" />
+                <div className="min-w-0 flex-1 text-sm">
+                  <span className="font-medium text-fg">Local voice models</span>
+                  <div className="text-xs text-fg-subtle">{prepare.error ?? (prepare.running || prepare.done ? prepare.stage : 'Download speech models so voice works offline.')}</div>
+                </div>
+                <Button size="sm" loading={prepare.running} disabled={prepare.done} onClick={() => void prepare.run()}>
+                  {prepare.done ? 'Ready' : 'Prepare'}
+                </Button>
               </div>
-              <Button size="sm" loading={prepare.running} disabled={prepare.done} onClick={() => void prepare.run()}>
-                {prepare.done ? 'Ready' : 'Prepare'}
-              </Button>
+              {(prepare.running || prepare.done) && <ProgressBar className="mt-3" value={prepare.progress} tone={prepare.done ? 'success' : 'accent'} />}
             </div>
-            {(prepare.running || prepare.done) && <ProgressBar className="mt-3" value={prepare.progress} tone={prepare.done ? 'success' : 'accent'} />}
-          </div>
+          )}
         </Card>
       )}
       {status.data?.privacy && <VoicePrivacyCard privacy={status.data.privacy} />}
