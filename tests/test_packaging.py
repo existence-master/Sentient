@@ -41,6 +41,22 @@ def test_selfcheck_imports_what_the_engine_needs():
     assert "database version" in result.output
 
 
+def test_selfcheck_covers_whatsapp(monkeypatch):
+    """The installed Mac app's build missed most of neonize, and nothing noticed (#610)."""
+    from sentient.channels import whatsapp_web
+
+    def broken() -> None:
+        raise ModuleNotFoundError("No module named 'neonize.aioze'")
+
+    monkeypatch.setattr(whatsapp_web, "available", lambda: True)
+    monkeypatch.setattr(whatsapp_web, "check", broken)
+    result = CliRunner().invoke(cli.app, ["selfcheck"])
+    assert result.exit_code == 1 and "WhatsApp: ModuleNotFoundError" in result.output
+    monkeypatch.setattr(whatsapp_web, "available", lambda: False)  # from source without the extra
+    result = CliRunner().invoke(cli.app, ["selfcheck"])
+    assert result.exit_code == 0 and "without WhatsApp" in " ".join(result.output.split())
+
+
 def test_selfcheck_fails_loudly_on_a_missing_module(monkeypatch):
     monkeypatch.setattr(cli, "_SELFCHECK_MODULES", ("sentient.app", "no_such_module_for_sentient"))
     result = CliRunner().invoke(cli.app, ["selfcheck"])

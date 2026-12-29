@@ -15,6 +15,7 @@ next to the app as ``resources/engine/sentient-engine.exe``).
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -270,6 +271,8 @@ def verify() -> None:
     if out.returncode != 0:
         raise SystemExit(f"frozen engine failed `selfcheck`:\n{out.stdout}\n{out.stderr}")
     log(out.stdout.strip())
+    if importlib.util.find_spec("neonize") and "with WhatsApp" not in " ".join(out.stdout.split()):
+        raise SystemExit("neonize is installed here, but the frozen engine can't find it: WhatsApp would be missing")
     _command_checks(exe)
     _serve_check(exe)
 
