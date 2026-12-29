@@ -35,6 +35,7 @@ from sentient.voice.base import (
     VoiceError,
     download_file,
     has_key,
+    missing_extra,
     models_dir,
     raise_for_status,
     require_key,
@@ -360,10 +361,12 @@ class KokoroTTS(TTSProvider):
                 try:
                     from kokoro_onnx import Kokoro
                 except ImportError as exc:  # installed builds ship without the optional voice extras
-                    raise VoiceError(
+                    raise VoiceError(missing_extra(
+                        "The Kokoro voice isn't part of the installed app. Pick the system voice or a cloud voice in "
+                        "Settings > Voice.",
                         "The Kokoro voice needs the voice extras. Install them with: "
-                        "uv pip install -e .[voice], or pick the system voice in Settings > Voice."
-                    ) from exc
+                        "uv pip install -e .[voice], or pick the system voice in Settings > Voice.",
+                    )) from exc
 
                 started = time.perf_counter()
                 kokoro = Kokoro(str(self.model_path), str(self.voices_path))
@@ -453,17 +456,7 @@ class KokoroTTS(TTSProvider):
 
 # ----------------------------------------------------------------------------- cloud
 OPENAI_VOICES = ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"]
-ELEVENLABS_DEFAULT_VOICE = "21m00Tcm4TlvDq8ikWAM"  # Rachel
-ELEVENLABS_PREMADE = {
-    "21m00Tcm4TlvDq8ikWAM": "Rachel",
-    "EXAVITQu4vr4xnSDxMaL": "Sarah",
-    "ErXwobaYiN019PkySvjV": "Antoni",
-    "TxGEqnHWrfWFTfGW9XjX": "Josh",
-    "pNInz6obpgDQGcFmaJgB": "Adam",
-    "XB0fDUnXU5powFXDhCwa": "Charlotte",
-    "onwK4e9ZLuTAKqWW03F9": "Daniel",
-    "pFZP5JQG7iQjIQuC4Bku": "Lily",
-}
+ELEVENLABS_DEFAULT_VOICE = "OZ0L6eISlOejga3XjDFt"  # Talia, when available on this account
 
 
 class OpenAITTS(TTSProvider):
@@ -522,7 +515,14 @@ class ElevenLabsTTS(TTSProvider):
 
     async def synthesize(self, text: str, voice: str | None = None) -> bytes:
         key = require_key("elevenlabs", "ELEVENLABS_API_KEY", "ElevenLabs")
-        vid = (voice if voice is not None else self.voice) or ELEVENLABS_DEFAULT_VOICE
+        vid = voice if voice is not None else self.voice
+        if not vid:
+            vid = ELEVENLABS_DEFAULT_VOICE
+            # The user may have added Talia since the last status check.
+            if not any(v["id"] == vid for v in self._voices_cache or ()):
+                self._voices_cache = None
+                if not any(v["id"] == vid for v in await self.voices()):
+                    raise VoiceError("Choose an ElevenLabs voice your API key can access in Settings > Voice.")
         body = {
             "text": text,
             "model_id": self.model,
@@ -545,9 +545,8 @@ class ElevenLabsTTS(TTSProvider):
     async def voices(self) -> list[dict[str, Any]]:
         if self._voices_cache is not None:
             return self._voices_cache
-        premade = [{"id": k, "name": v, "language": ""} for k, v in ELEVENLABS_PREMADE.items()]
         if not self.ready:
-            return premade
+            return []
         try:
             key = require_key("elevenlabs", "ELEVENLABS_API_KEY", "ElevenLabs")
             async with httpx.AsyncClient(timeout=5) as client:
@@ -563,7 +562,7 @@ class ElevenLabsTTS(TTSProvider):
             ]
         except Exception as exc:
             log.debug("elevenlabs voice listing failed: %s", exc)
-            return premade
+            return []
         return self._voices_cache
 
 

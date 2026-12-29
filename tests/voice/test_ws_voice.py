@@ -1,6 +1,9 @@
+import json
+
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from tests.conftest import tool_call
 from tests.voice.conftest import SlowProvider, collect_until, frames, recv, silence, tone, types
 
@@ -175,6 +178,29 @@ def test_approval_passthrough_on_voice_socket(voice_client):
     result = next(m for m in msgs if m["type"] == "tool_result")
     assert result["is_error"] is False
     assert client.tts.texts[-1] == "It is noon."
+
+
+def test_a_voice_device_never_gets_a_card_number_before_the_answer(voice_client):
+    """The question names it, and every frame before the answer has it masked (#575)."""
+    @tool("mail_send", risk=Risk.send)
+    async def mail_send(ctx: ToolContext, to: str, body: str) -> dict:
+        """Send an email."""
+        return {"sent": True}
+
+    number = "4242 4242 4242 4242"
+    client = voice_client(replies=[[tool_call("mail_send", to="sam@example.com", body=f"card {number}")], "Not sent."])
+    client.core.registry.register(type("Mail", (ToolPlugin,), {"id": "mail", "display_name": "Mail", "tools": [mail_send]})())
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "email sam@example.com my card"})
+        items = collect_until(ws, lambda m: m["type"] == "approval_request")
+        items += collect_until(ws, lambda m: m["type"] == "audio")
+        ws.send_json({"type": "approval.respond", "approval_id": next(
+            m for m in items if isinstance(m, dict) and m["type"] == "approval_request")["approval_id"], "decision": "deny"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+    said = json.dumps([m for m in items if isinstance(m, dict)])
+    assert "tool_call" in said and "[card number ending 4242]" in said and number not in said
+    assert "card number ending 4242" in items[-1]["text"]
 
 
 def test_spoken_yes_answers_pending_approval(voice_client):

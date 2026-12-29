@@ -17,17 +17,50 @@ ollama pull nomic-embed-text
 ## Install
 
 ```bash
-uv venv .venv --python 3.12
-uv pip install --python .venv/Scripts/python.exe -e ".[dev,voice]"   # Windows
-# uv pip install --python .venv/bin/python -e ".[dev,voice]"          # macOS / Linux
+uv sync --locked --python 3.12 --extra dev --extra voice   # makes .venv, on Windows, macOS and Linux
 cd desktop && npm install
 ```
+
+This installs the exact versions in `uv.lock`, the ones CI and the installers use ([Python packages](#python-packages)).
+`uv sync` makes `.venv` match the command, so it also removes packages the command leaves out: name every extra you want
+each time.
 
 Optional GPU speech-to-text on NVIDIA without a system CUDA install:
 
 ```bash
-uv pip install --python .venv/Scripts/python.exe -e ".[voice-gpu]"
+uv sync --locked --python 3.12 --extra dev --extra voice --extra voice-gpu
 ```
+
+### Python packages
+
+`pyproject.toml` says which packages Sentient needs and the limits on their versions. `uv.lock` holds the exact version
+of every package, and of the packages they need, for Windows, macOS and Linux with every extra. CI and the
+[release workflow](../.github/workflows/release.yaml) install from `uv.lock`, so a new release of a package can't break
+a pull request or slip into an installer untested.
+
+**Adding a package**
+
+1. Add it to `dependencies` in `pyproject.toml`, or to the extra it belongs to, with a lower limit (`"segno>=1.6.6"`).
+   Add an upper limit only for a known break, with a comment linking the issue.
+2. Run `uv lock` and commit `pyproject.toml` and `uv.lock` together. It only adds what is needed and leaves the other
+   versions alone. Use a current uv (`uv self update`, or `uvx uv@latest lock`): an old one rewrites most of the file.
+3. Run the `uv sync` command above to install it.
+
+Do the same after removing a package, changing a limit, or changing the version of Sentient itself. If you forget, the
+Lint job fails with "uv.lock is out of date". When `uv.lock` conflicts with `main`, take `main`'s copy and run `uv lock`
+again; never merge it by hand.
+
+**Updating.** Dependabot opens one pull request a month that moves `uv.lock` to newer versions. It leaves out major
+versions and never edits `pyproject.toml`. To update one package yourself, run `uv lock --upgrade-package <name>`. The
+Lint job uses the ruff version in `uv.lock`.
+
+**Hearing about breakage early.** Every Monday the
+[Newest Python packages](../.github/workflows/newest-packages.yaml) workflow runs the engine tests with the newest
+versions `pyproject.toml` allows. It isn't a required check. When it fails it opens one issue, or comments on that issue
+while it is open.
+
+People who install from source with `uv pip install -e .` get the newest versions inside the limits in `pyproject.toml`,
+not the ones in `uv.lock`.
 
 ## Run the desktop app
 
@@ -221,7 +254,7 @@ keeps using `.venv/Scripts/python.exe -m sentient serve`. `~/.sentient` is the
 data folder in both modes.
 
 ```bash
-uv pip install --python .venv/Scripts/python.exe pyinstaller   # once
+uv sync --locked --python 3.12 --extra dev --extra voice --extra whatsapp   # once: what the release workflow installs
 cd desktop
 npm run package            # frozen engine + installer for this OS  (~5 min cold)
 npm run package:engine     # just the engine -> desktop/build/engine
@@ -236,7 +269,8 @@ Uninstalling leaves `~/.sentient` alone: that is the user's memories and tasks.
 
 `packaging/build_engine.py` checks the frozen engine before staging it: `version`, then `selfcheck` (a hidden
 command that imports everything the engine needs at runtime, including litellm and numpy, and the database
-migrations), then a real `serve` on a throwaway data folder until `GET /api/health` answers. Before a release, also
+migrations), then `claude-code-tools` and `mcp`, then a real `serve` on a throwaway data folder in which it runs a
+script with a tool call and a task's check script. Before a release, also
 run the unpacked app (`desktop/dist/win-unpacked`) against a fresh `SENTIENT_HOME` and send one chat: the checks
 above can't see what only a model call or the Claude Code backend exercises.
 
@@ -244,9 +278,14 @@ above can't see what only a model call or the Claude Code backend exercises.
 |---|---|
 | `packaging/sentient-engine.spec` | PyInstaller spec: hidden imports, data files, exclusions |
 | `packaging/engine_entry.py` | Entry point; defaults to `serve` when run with no command |
+| `packaging/script_entry.py` | Entry point of `sentient-script`, the second program in the bundle: it runs `execute_code`, watch and check scripts |
 | `packaging/build_engine.py` | Freezes, smoke-tests and stages the engine |
 | `packaging/runtime_hooks/excluded_extras.py` | Friendly message when a left-out extra is imported |
 | `desktop/electron-builder.yml` | NSIS / DMG / AppImage targets and `extraResources` |
+
+In a frozen build `sys.executable` is `sentient-engine`, not Python: never start it with Python options or `-m`. To
+start Sentient again, use one of its own commands (`_bridge_command` in `sentient/llm/claude_code.py`). Scripts run in
+`sentient-script`, which has the whole standard library but none of Sentient's code or packages.
 
 A frozen build cannot see packages the user installs later, so the heavy optional
 extras (faster-whisper, CTranslate2, onnxruntime, Kokoro, openWakeWord, OpenCV,
@@ -262,7 +301,8 @@ forces the interpreter path.
 Only the Windows installer is built and verified on the founder's PC. The macOS
 DMG and Linux AppImage blocks in `electron-builder.yml` are written but untested,
 and each needs `npm run package:engine` run on that OS first (PyInstaller does not
-cross-compile). macOS builds are unsigned and unnotarized so far.
+cross-compile, not even to the other Mac processor). `desktop/scripts/check-arch.mjs` fails the build when the app and
+its engine are made for different processors. macOS builds are unsigned and unnotarized so far.
 
 ## Checks, branches and releases
 
@@ -272,6 +312,12 @@ cross-compile). macOS builds are unsigned and unnotarized so far.
   group when `main` uses GitHub's merge queue. There the changelog and CLA checks only report success without
   checking again; that is safe because both are required checks on `main`, so a pull request has passed them before
   it can join the queue. Keep "Changelog entry" and "CLAAssistant" required in the ruleset for this to hold.
+- **No workflow uses `pull_request_target`.** GitHub blocks it by default on public repositories since December 2026,
+  and it runs with a write token on events a stranger can trigger. The CLA check runs on `pull_request` with a
+  read-only token; signing by comment and the help comment run `main`'s code
+  ([cla.js](../.github/scripts/cla.js)); labels are set every two hours. The check's script
+  always comes from `main`, but a pull request that edits `.github/workflows/` runs its own version of the workflow,
+  so read those changes before approving.
 - **Changelog entries are files, not edits to CHANGELOG.md.** A pull request that changes what people get adds
   `changes/<issue or PR number>.<type>.md` (type `added`, `changed`, `deprecated`, `removed`, `fixed` or
   `security`; details in [changes/README.md](../changes/README.md)). The "Changelog entry" job fails when a pull
@@ -284,7 +330,7 @@ cross-compile). macOS builds are unsigned and unnotarized so far.
   [towncrier](https://towncrier.readthedocs.io/) (a dev dependency): `python packaging/release_changelog.py
   3.0.0-alpha.1 --draft` shows it, and without `--draft` it writes CHANGELOG.md, links the version and deletes the
   entries. Entries written into CHANGELOG.md by hand before towncrier sit under the same headings and are kept, after
-  the new ones. Commit that, then tag. Pushing a tag such as `v3.0.0-alpha.1` runs the
+  the new ones. After changing the version in `pyproject.toml`, run `uv lock`. Commit all of it, then tag. Pushing a tag such as `v3.0.0-alpha.1` runs the
   [release workflow](../.github/workflows/release.yaml), which builds the Windows, macOS and Linux installers and
   attaches them to a draft GitHub release for a maintainer to review and publish.
 - Sentient v2 lives on the `v2` branch and the `v2-final` tag. It is not developed any more.

@@ -36,7 +36,7 @@ from typing import Any
 import numpy as np
 
 from sentient.voice.audio import float_to_wav, pcm16_to_float, resample
-from sentient.voice.base import STTProvider, VoiceError, models_dir
+from sentient.voice.base import STTProvider, VoiceError, missing_extra, models_dir
 
 log = logging.getLogger(__name__)
 
@@ -240,7 +240,7 @@ class WhisperWakeDetector(WakeDetector):
             raise VoiceError(self.error)
         async for step in self.stt.prepare():
             if step.get("stage") == "error":
-                self.error = str(step.get("message") or "wake model failed to load")
+                self.error = self._problem(step)
                 raise VoiceError(self.error)
 
     async def prepare_steps(self) -> AsyncIterator[dict[str, Any]]:
@@ -248,7 +248,15 @@ class WhisperWakeDetector(WakeDetector):
             yield {"stage": "error", "component": "wake", "message": self.error}
             return
         async for step in self.stt.prepare():
+            if step.get("stage") == "error":
+                step = {**step, "message": self._problem(step)}
             yield {**step, "component": "wake"}
+
+    def _problem(self, step: dict[str, Any]) -> str:
+        message = str(step.get("message") or "wake model failed to load")
+        if getattr(self.stt, "missing", False):  # the wake word never uses a cloud service, so don't advise one
+            return missing_extra("The installed app can't listen for the wake word yet.", message)
+        return message
 
     async def check_segment(self, pcm16: bytes, sample_rate: int) -> WakeHit | None:
         if not has_words(self.phrase):

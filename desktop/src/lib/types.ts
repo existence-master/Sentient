@@ -398,7 +398,7 @@ export interface McpServerConfig {
 
 export interface IntegrationsConfig {
   oauth_redirect_port: number
-  search_provider: 'duckduckgo' | 'brave' | 'google_cse' | 'searxng'
+  search_provider: 'duckduckgo' | 'youcom' | 'brave' | 'google_cse' | 'searxng'
   searxng_url: string
   weather_provider: 'open_meteo' | 'accuweather'
   mcp_servers: Record<string, McpServerConfig>
@@ -554,8 +554,8 @@ export interface ToolCallRef {
   function: { name: string; arguments: string }
 }
 
-/** `other`: a message someone else wrote in a paired group chat (`name` = who); `event`: something the user did to
- * the chat, e.g. trusting it again (`name: "trusted"`, content JSON `{event, was, via}`), ADR 0029. */
+/** `other` is a paired group member's message. `event` carries transcript metadata such as trust changes or
+ * interrupted tool calls. */
 export type MessageRole = 'user' | 'assistant' | 'tool' | 'system' | 'other' | 'event'
 
 /** Raw transcript row (`GET /api/sessions/{id}/messages`). */
@@ -1687,6 +1687,8 @@ export interface ProgressUpdate {
   message: {
     type: ProgressMessageType
     content?: string
+    /** Optional technical detail kept out of short summaries and shown when expanded in the run log. */
+    detail?: string
     tool_name?: string
     parameters?: Record<string, unknown>
     result?: unknown
@@ -2131,7 +2133,7 @@ export type NotificationKind = 'info' | 'task' | 'approval' | 'proactive' | 'ski
 /** Daily Brief (docs/API.md section 6). */
 export type BriefKind = 'morning' | 'evening'
 /** Morning sections, then the Evening Brief's wrap-up sections. */
-export type BriefSectionId = 'calendar' | 'email' | 'tasks' | 'weather' | 'news' | 'done' | 'sent' | 'files' | 'waiting' | 'tomorrow'
+export type BriefSectionId = 'calendar' | 'email' | 'tasks' | 'weather' | 'news' | 'done' | 'sent' | 'files' | 'waiting' | 'tomorrow' | 'held'
 export type BriefFeedback = 'up' | 'down'
 
 export interface BriefItem {
@@ -2144,8 +2146,10 @@ export interface BriefItem {
   /** Why am I seeing this. */
   why: string
   feedback: BriefFeedback | null
-  /** Email items that came from a suggestion card. */
+  /** Items that came from a suggestion card. */
   notification_id?: string
+  /** Suggestions kept for this brief (section `held`). */
+  suggestion_id?: string
 }
 
 export interface Brief {
@@ -2236,6 +2240,8 @@ export interface SuggestionPayload {
   suggestion: ProactiveSuggestion
   status: 'pending' | 'approved' | 'dismissed'
   task_id: string | null
+  /** Why it was told now or kept for the brief. */
+  timing?: { decision: 'now' | 'brief'; reason: string }
 }
 
 export interface Notification {

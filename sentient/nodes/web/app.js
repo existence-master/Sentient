@@ -99,7 +99,7 @@
 
   // ------------------------------------------------------------------ audio output
   const player = {
-    ctx: null, queue: [], source: null, busy: false,
+    ctx: null, queue: [], source: null, busy: false, gen: 0,
     unlock() {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
@@ -110,14 +110,17 @@
     enqueue(buffer) {
       this.queue.push(buffer);
       if (!this.busy) this.next();
+      wake.refresh();
     },
     async next() {
       const buf = this.queue.shift();
-      if (!buf) { this.busy = false; return; }
+      if (!buf) { this.busy = false; wake.refresh(); return; }
       this.busy = true;
       this.unlock();
+      const gen = this.gen;
       try {
         const audio = await this.ctx.decodeAudioData(buf.slice(0));
+        if (gen !== this.gen) return; // stop() ran while decoding: drop the stale buffer
         const src = this.ctx.createBufferSource();
         src.buffer = audio;
         src.connect(this.ctx.destination);
@@ -125,18 +128,22 @@
         this.source = src;
         src.start();
       } catch {
-        this.next();
+        if (gen === this.gen) this.next();
       }
     },
     stop() {
       this.queue = [];
+      this.gen++;
       const s = this.source;
       this.source = null;
       this.busy = false;
       if (s) { try { s.stop(); } catch { /* already stopped */ } }
+      wake.refresh();
     },
   };
-  document.addEventListener("pointerdown", () => player.unlock(), { once: true });
+  // Re-resume on every tap: iOS suspends the context again after calls, Siri and screen lock,
+  // and resume() only takes effect inside a gesture.
+  document.addEventListener("pointerdown", () => player.unlock());
 
   function b64ToBuffer(b64) {
     const bin = atob(b64);
@@ -283,6 +290,7 @@
         const hello = {
           type: "hello", protocol: 1, kind: "phone", platform: platform(), app_version: APP_VERSION,
           name: (this.pairing && this.pairing.name) || saved.name || "Phone", capabilities: capabilities(),
+          subscribe: ["tasks"], // #182 running tasks for the card on the home screen
         };
         if (this.pairing) hello.pair_code = this.pairing.code;
         else hello.token = saved.token;
@@ -293,6 +301,7 @@
         if (this.ws !== ws) return;
         this.ws = null;
         clearInterval(this.pingTimer);
+        renderTasks([]); // the list is unknown until the engine connects again
         $("pair-btn").disabled = false;
         if (this.halted) return;
         const secs = Math.round(this.retryMs / 1000);
@@ -333,6 +342,8 @@
         this.onInvoke(msg);
       } else if (msg.type === "stop_state") {
         setStopped(!!msg.stopped);
+      } else if (msg.type === "tasks") {
+        renderTasks(msg.running);
       }
     },
 
@@ -431,11 +442,13 @@
     let label = TALK_LABELS[state] || TALK_LABELS.idle;
     if (state === "listening") label = voice.micOn ? (voice.handsFree ? "Listening… tap to stop" : "Listening… release to send") : TALK_LABELS.idle;
     $("talk-label").textContent = label;
+    wake.refresh();
   }
 
   const voice = {
     ws: null, ready: null, sessionId: null, state: "idle", micOn: false, handsFree: false,
     stream: null, ctx: null, nodes: [], chunks: [], chunkLen: 0, pendingAudio: false, idleTimer: null, approvalId: null,
+    starting: null, pressHeld: false,
 
     open() {
       if (this.ws && this.ws.readyState <= 1 && this.ready) return this.ready;
@@ -500,11 +513,26 @@
       }
     },
 
-    async startMic() {
+    startMic() {
+      // A second press can land while the first is still waiting on getUserMedia: share the
+      // pending start instead of opening a second stream that would never be stopped.
+      if (!this.starting) {
+        this.starting = this._startMic().finally(() => { this.starting = null; });
+      }
+      return this.starting;
+    },
+
+    async _startMic() {
       await this.open();
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
+      // The prompt can take seconds on a phone; the socket may be gone by the time it resolves.
+      if (!this.ws || this.ws.readyState !== 1) {
+        this.stream.getTracks().forEach((t) => t.stop());
+        this.stream = null;
+        return;
+      }
       const AC = window.AudioContext || window.webkitAudioContext;
       try { this.ctx = new AC({ sampleRate: TARGET_RATE }); } catch { this.ctx = new AC(); }
       const ctx = this.ctx;
@@ -534,6 +562,9 @@
       tap.connect(mute);
       this.nodes = [src, tap, mute];
       this.micOn = true;
+      // The press ended before the mic came up (the permission prompt takes real seconds on a
+      // phone): treat it as a tap, otherwise the mic would sit live with no one holding.
+      this.handsFree = !this.pressHeld;
       $("conversation").hidden = false;
       setTalk("listening");
     },
@@ -577,6 +608,42 @@
     },
   };
 
+  // Phones dim and lock while a voice turn runs, which suspends the page and drops the mic and
+  // the sockets. Hold a screen wake lock for the length of a turn; it releases on lock anyway
+  // and is re-requested when the page is visible again.
+  const wake = {
+    lock: null,
+    pending: null,
+    wanted() {
+      // "listening" alone is not enough: the server sits in it after a turn ends and after
+      // push-to-talk is released, so only the mic or a turn in progress keeps the screen up.
+      // player.busy covers the tail the server never sees: it drops to "listening" once the
+      // last chunk is sent, which can be seconds before the phone finishes playing it.
+      return voice.micOn || ["transcribing", "thinking", "speaking"].includes(voice.state) || player.busy;
+    },
+    refresh() {
+      if (!("wakeLock" in navigator)) return;
+      if (this.wanted()) {
+        if (!this.lock && !this.pending && document.visibilityState === "visible") {
+          // Rapid state updates would otherwise each open a request and leak the extra sentinels.
+          this.pending = navigator.wakeLock.request("screen").then((s) => {
+            this.pending = null;
+            // The turn ended or the page hid while the request was in flight: drop it.
+            if (!this.wanted() || document.visibilityState !== "visible") {
+              s.release().catch(() => {});
+              return;
+            }
+            s.addEventListener("release", () => { if (this.lock === s) this.lock = null; });
+            this.lock = s;
+          }).catch(() => { this.pending = null; /* needs a visible page and a real browser */ });
+        }
+      } else if (this.lock) {
+        this.lock.release().catch(() => {});
+        this.lock = null;
+      }
+    },
+  };
+
   function showBubble(which, text) {
     const el = $(which);
     el.textContent = text || "";
@@ -592,7 +659,7 @@
 
   function showApproval(m) {
     voice.approvalId = m.approval_id;
-    $("approval-text").textContent = `${store.load().assistant || "Sentient"} wants to use ${m.name}. Allow it?`;
+    $("approval-text").textContent = `${store.load().assistant || "Sentient"} wants to use ${m.name}.${m.warning ? ` ${m.warning}` : ""} Allow it?`;
     $("approval").hidden = false;
   }
 
@@ -612,6 +679,7 @@
       try { btn.setPointerCapture(e.pointerId); } catch { /* ignore */ }
       pressedAt = performance.now();
       startedThisPress = false;
+      voice.pressHeld = true;
       player.unlock();
       node.send({ type: "event", event: "button", data: { action: "press" } });
       if (voice.state === "speaking" || player.busy) voice.interrupt();
@@ -627,6 +695,7 @@
     });
 
     const release = () => {
+      voice.pressHeld = false;
       node.send({ type: "event", event: "button", data: { action: "release" } });
       if (!voice.micOn || !startedThisPress) return;
       if (performance.now() - pressedAt < 350) {
@@ -702,6 +771,23 @@
     return true;
   }
 
+  // #182 tasks that are running or waiting for an answer, each with its latest step
+  function renderTasks(running) {
+    const tasks = Array.isArray(running) ? running : [];
+    $("tasks-list").replaceChildren(...tasks.map((t) => {
+      const item = document.createElement("li");
+      const name = document.createElement("span");
+      name.className = "task-name";
+      name.textContent = t.name || "Task";
+      const status = document.createElement("span");
+      status.className = "muted small";
+      status.textContent = t.status === "waiting_for_user" ? "Waiting for your answer" : t.activity || "Running";
+      item.append(name, status);
+      return item;
+    }));
+    $("tasks").hidden = tasks.length === 0;
+  }
+
   // Stop everything (docs/NODES.md §4.5): one button that stops all of Sentient's work, then offers Resume.
   let stopped = false;
   function setStopped(value) {
@@ -756,6 +842,7 @@
     document.querySelectorAll("[data-perm]").forEach((b) => b.addEventListener("click", () => requestPermission(b.dataset.perm)));
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && !node.ws && !node.halted && store.load().token) { node.retryMs = 1000; node.connect(); }
+      wake.refresh(); // the lock drops while hidden; re-request once the page is back
     });
     window.addEventListener("online", () => { if (!node.ws && !node.halted && store.load().token) node.connect(); });
     window.addEventListener("hashchange", applyPairingCode);

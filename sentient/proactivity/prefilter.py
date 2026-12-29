@@ -76,6 +76,8 @@ def event_pre_filter(item: dict[str, Any], source: str, user_email: str | None =
         summary = str(item.get("summary") or "")
         if str(item.get("status") or "").lower() == "cancelled":
             return False
+        if item.get("declined"):  # said by the calendar feed: the user isn't going, wherever it moves
+            return False
         organizer = str(item.get("organizer_email") or "").lower()
         if user_email and organizer == user_email:
             log.debug("gcal pre-filter: created by the user: %s", summary)

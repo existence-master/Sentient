@@ -105,6 +105,8 @@ def _local_host(host: str) -> bool:
     try:  # an IP address first: a public IPv6 address has no dots but is not at home
         ip = ipaddress.ip_address(h)
     except ValueError:
+        if re.fullmatch(r"0x[0-9a-f]*|[0-9]+", h):  # 134744072 is 8.8.8.8 written as one number
+            return False
         return h == "localhost" or "." not in h or h.endswith((
             ".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa", ".localhost", ".test"))
     return ip.is_private or ip.is_loopback or ip.is_link_local

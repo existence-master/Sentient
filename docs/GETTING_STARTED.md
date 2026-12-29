@@ -5,10 +5,18 @@ background needed.
 
 ## 1. Install
 
-- **Windows:** run the Sentient installer. It installs for your user only, needs no administrator rights and
+Download the newest version from [Releases](https://github.com/existence-master/Sentient/releases).
+
+- **Windows:** run `Sentient-Setup-….exe`. It installs for your user only, needs no administrator rights and
   brings everything it needs. Windows may warn that the app is unrecognised because builds are not signed yet:
   choose **More info → Run anyway**.
-- **macOS and Linux:** installers are on the way. Until then, [run from source](DEVELOPING.md).
+- **macOS:** open the `.dmg` that ends in `arm64` for Apple silicon (M1 and newer) or `x64` for Intel, and drag
+  Sentient to Applications. It isn't signed yet either: if macOS blocks it, allow it in **System Settings → Privacy &
+  Security**.
+- **Linux** (Intel or AMD, 64-bit; on ARM, [run from source](DEVELOPING.md)): allow the `.AppImage` to run as a program, then open it.
+
+The macOS and Linux apps are built and checked automatically, but not tested by hand yet. If one doesn't start for
+you, please [tell us](https://github.com/existence-master/Sentient/issues), or [run from source](DEVELOPING.md).
 
 Your data lives in one folder, `~/.sentient` (on Windows `C:\Users\<you>\.sentient`). Uninstalling the app keeps
 it, so you can reinstall without losing anything.
@@ -43,7 +51,10 @@ go back.
   it and it runs on schedule.
 - **A watcher:** "Tell me when the price of this headphone drops below 25,000." Sentient writes a small check that
   runs on its own and only wakes the model when something changes.
-- **Voice:** click the microphone, or turn on **Hey Sentient** in Settings → Voice.
+- **Voice:** click the microphone, or turn on **Hey Sentient** in Settings → Voice. In the installed app, listening
+  needs a cloud speech service for now: pick one in Settings → Voice and keep **Local only** off. What you say is then
+  sent to that service. Dictation, push to talk and **Hey Sentient** only work when you
+  [run from source](DEVELOPING.md).
 
 ## 4. Connect your apps
 

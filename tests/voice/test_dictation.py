@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 
 from sentient.app import SentientApp
 from sentient.voice.audio import pcm16_to_wav
-from sentient.voice.base import STTProvider
+from sentient.voice.base import STTProvider, VoiceError
 from sentient.voice.dictation import clean_dictation, is_faithful, tidy
 from sentient.voice.service import DictationStopped
 from sentient.voice.stt import FasterWhisperSTT
@@ -199,6 +200,19 @@ def test_dictate_endpoint_transcribes_locally_and_tidies(voice_client):
     }
     assert stt.files == [".webm"]
     assert client.core.llm.text_calls == []  # tidy is local: the text went nowhere
+
+
+@pytest.mark.parametrize("provider", ["faster_whisper", "openai"])
+async def test_dictation_in_the_installed_app_never_advises_a_cloud_service(config, isolated_home, monkeypatch, provider):
+    """Dictated speech stays on this computer, so choosing a cloud service would change nothing."""
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)  # the installer leaves it out
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    config.voice.stt_provider = provider
+    voice = SentientApp(config, llm=FakeProvider(), db_path=isolated_home / "d.db", enable_background=False).voice
+    with pytest.raises(VoiceError, match="which the installed app can't do yet"):
+        await voice.dictate(WAV, "clip.wav")
+    with pytest.raises(VoiceError, match="can't listen for the wake word yet"):
+        await voice.make_wake_detector().prepare()
 
 
 def test_dictate_endpoint_polishes_with_the_fast_model(voice_client):
