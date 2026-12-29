@@ -95,6 +95,7 @@ jobs:
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then echo "::error::CHANGELOG.md has no section for $v"; exit 1; fi
           printf '\n---\nInstallers are not code-signed yet, so Windows SmartScreen and macOS Gatekeeper will warn the first time you open them.\n' >> notes.md
+          printf '\nThe Sentient-Speech files are for the app: it downloads the right one when you ask for it in Settings > Voice.\n' >> notes.md
       - uses: softprops/action-gh-release@v3
         with:
           draft: true

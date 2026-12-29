@@ -19,6 +19,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import platform
 import re
 import shutil
@@ -170,6 +171,8 @@ def main() -> int:
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     logging.basicConfig(level=logging.INFO, format="[speech] %(name)s: %(message)s")  # what the program prints
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_REF_NAME") != f"v{app_version()}":
+        raise SystemExit(f"the tag must be v{app_version()}: the app looks for its speech pack in that release")
     started = time.perf_counter()
     freeze()
     asyncio.run(add_model())
