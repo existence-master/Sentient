@@ -591,6 +591,8 @@ when `openai_api.allow_memory` is on too (below).
 - Errors carry `x-should-retry: false`, so OpenAI's SDKs don't retry a failed turn and run its tools again.
 - The chat list marks these chats "From another app (API)", and Activity says
   `From another app (API), in the chat "<name>"` for what they did.
+- The window's Retry never sends a message with this `name` again, nor any saved message of a chat started over MCP:
+  sent from the window, it would count as the user's own words (#594).
 
 ---
 
