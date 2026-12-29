@@ -169,6 +169,7 @@ async def check(archive: Path, info: PackInfo) -> None:
 def main() -> int:
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     logging.basicConfig(level=logging.INFO, format="[speech] %(name)s: %(message)s")  # what the program prints
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     started = time.perf_counter()
     freeze()
     asyncio.run(add_model())

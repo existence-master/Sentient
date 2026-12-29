@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import platform
 import re
 import secrets
 import sys
@@ -43,9 +42,6 @@ MARKER = "pack.json"
 REPLACED = "replaced"  # an empty file: a pack of an older version was here
 EVENT_EVERY_S = 0.4
 
-NOT_FOR_INTEL_MACS = (
-    "The speech pack isn't available for Macs with an Intel processor, because a part it needs is no longer made for them."
-)
 NOT_IN_THIS_BUILD = "This build of Sentient came without a speech pack."
 
 
@@ -146,23 +142,17 @@ class SpeechPack:
     def why_not(self) -> str:
         """Why there is no listening on this computer right now, and what helps."""
         if self.info is None:
-            return f"{self.reason()} Sentient can't turn speech into text on this computer."
+            return f"{NOT_IN_THIS_BUILD} Sentient can't turn speech into text on this computer."
         if self._stage in ("downloading", "installing"):
             return "The speech pack is still being downloaded. Sentient can listen on this computer when it is ready."
         return "Listening on this computer needs the speech pack. Download it in Settings > Voice."
-
-    @staticmethod
-    def reason() -> str:
-        if sys.platform == "darwin" and platform.machine() == "x86_64":
-            return NOT_FOR_INTEL_MACS
-        return NOT_IN_THIS_BUILD
 
     # ---------------------------------------------------------------- status
     def status(self) -> dict[str, Any]:
         """**SpeechPackStatus** (docs/API.md section 9)."""
         info = self.info
         if info is None:
-            return {"state": "unavailable", "reason": self.reason()}
+            return {"state": "unavailable", "reason": NOT_IN_THIS_BUILD}
         state = self._stage or ("installed" if self.installed else "absent")
         done = self._done if self._stage else files.size_of(self._part) if state == "absent" else info.size
         out: dict[str, Any] = {
@@ -205,7 +195,7 @@ class SpeechPack:
     def start_download(self) -> dict[str, Any]:
         """Begin, or continue where it stopped. Runs on its own; the status and events say how far it is."""
         if self.info is None:
-            raise SpeechError(self.reason())
+            raise SpeechError(NOT_IN_THIS_BUILD)
         if self._stage is None and not self.installed:
             self._error, self._stage, self._done = None, "downloading", files.size_of(self._part)
             self._stop.clear()

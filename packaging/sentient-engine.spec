@@ -81,7 +81,7 @@ for asset in sorted((PKG / "nodes" / "web").rglob("*")):
         datas.append((str(asset), str(asset.parent.relative_to(REPO))))
 
 # The speech pack this engine may download (#605): its name, size and SHA-256, written by packaging/build_speech.py.
-# Without it (Intel Macs if it can't be built there, or a local build) the app says that it has no speech pack.
+# Without it (an engine built without build_speech.py) the app says that it has no speech pack.
 speech_pack = REPO / "packaging" / "dist" / "speech" / "pack.json"
 if speech_pack.is_file():
     version = json.loads((REPO / "desktop" / "package.json").read_text(encoding="utf-8"))["version"]

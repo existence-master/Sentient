@@ -222,13 +222,9 @@ def test_the_manifest_only_names_this_versions_release(tmp_path, monkeypatch):
         assert pack.shipped_pack() is None
 
 
-def test_a_build_without_a_pack_says_why(monkeypatch):
-    monkeypatch.setattr(pack.sys, "platform", "darwin")
-    monkeypatch.setattr(pack.platform, "machine", lambda: "x86_64")
-    assert SpeechPack(None).status() == {"state": "unavailable", "reason": pack.NOT_FOR_INTEL_MACS}
-    monkeypatch.setattr(pack.platform, "machine", lambda: "arm64")
+def test_a_build_without_a_pack_says_why():
     p = SpeechPack(None)
-    assert p.status()["reason"] == pack.NOT_IN_THIS_BUILD
+    assert p.status() == {"state": "unavailable", "reason": pack.NOT_IN_THIS_BUILD}
     with pytest.raises(SpeechError):
         p.start_download()
 
