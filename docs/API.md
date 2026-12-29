@@ -1851,6 +1851,30 @@ The heartbeat (`heartbeat_minutes > 0`) looks at upcoming calendar events, tasks
 memories, the time of day and `app.user_model.context_for`; the model answers `NO_REPLY` unless one nudge is worth it.
 It does not run during quiet hours and makes at most `proactivity.heartbeat_daily_cap` suggestions per day.
 
+**Ready-made errands** (`proactivity.errands`, on unless proactivity is off; English emails for now) are small chores
+that hide in mail and calendar. Every new email is first checked by code (`proactivity/errands.py`), before the filter that
+drops automatic mail, because that is where most of them arrive. An email that may hold one gets one short question to the
+`fast` model, `{errand, what, day, confidence}`; the suggestion and the task's rules are written by code.
+The only words of the email in them are a short name, copied from it and in quotes, its sender and its subject. A day counts
+only when the email names it, and a check-in, renewal or reservation without a
+day is dropped. An email without an errand goes on to the usual pipeline if the filter lets it through.
+
+| `suggestion_type` | Found in | What approving starts |
+|---|---|---|
+| `flight_check_in` | "Check-in is open" emails, and flights in the calendar (no model needed; a day before departure) | Checks in on the airline's own site, asks before paying |
+| `subscription_renewal` | A plan that renews or a trial that ends | Asks: keep or cancel |
+| `reservation_to_cancel` | A booking that can still be cancelled for free | Checks the calendar, asks: keep or cancel |
+| `refund_check` | A promised refund | Looks on the day it should be there, drafts a message if it isn't |
+| `price_drop` | Something the user watches or saved got cheaper | Compares prices, never buys without a yes |
+| `form_to_fill` | A person asks for an attached form | Prepares it and shows it first |
+| `invoice_to_send` | A person asks for an invoice | Prepares it and shows it first |
+
+They are ordinary suggestions: learned thresholds, quiet hours, "now or in the brief" and dismissing all work the same, and
+nothing happens until one is approved. `action_details` carries `action_type` and `instructions`; one from an email
+also `email_id` and `mail_app`, and `date` (`YYYY-MM-DD`) when the day is known. Renewals and refunds that ask the user to phone
+a number to cancel are how fake ones work: code leaves out the ones it recognizes and the model is told to, but neither
+catches them all.
+
 **Follow-ups** (`proactivity.followups`, on unless proactivity is off) notice dropped email threads in the email accounts
 listed in `followups.sources` (default `["gmail", "email_imap"]`; only accounts that are both listed and connected are read,
 independent of `proactivity.sources`) through `app.integrations.recent_threads` (section 5). The check runs once a day from 08:00 in the user's timezone,
