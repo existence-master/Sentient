@@ -12,6 +12,7 @@ import {
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { Alert, Badge, Button, Card, FormRow, FormSection, ProgressBar, Skeleton, StatusDot, Switch } from '@/components/ui'
+import { SpeechPackCard } from '@/features/voice/SpeechPack'
 import { useConfigEditor } from '@/hooks/config'
 import { useBootstrap, useTools } from '@/hooks/core'
 import { useProactivityActions, useProactivityStatus } from '@/hooks/notifications'
@@ -178,6 +179,7 @@ export function VoiceSection({ query }: SectionProps) {
 
   return (
     <div className="space-y-8">
+      <SpeechPackCard />
       {missing ? (
         <Alert tone="info" icon={<IconMicrophone />} title="The voice engine isn't installed in this build yet">
           Your choices below are saved and take effect when voice arrives.
@@ -194,7 +196,7 @@ export function VoiceSection({ query }: SectionProps) {
                   <span className="font-medium text-fg">Speech recognition</span>
                   <span className="ml-2 text-xs text-fg-subtle">
                     {[status.data?.stt.provider, status.data?.stt.model, status.data?.stt.device].filter(Boolean).join(' · ')}
-                    {status.data?.stt.ready === false && ' · loads on first use'}
+                    {status.data?.stt.ready === false && !status.data.stt.error && ' · loads on first use'}
                   </span>
                   {status.data?.stt.note && <div className="text-xs text-fg-subtle">{status.data.stt.note}</div>}
                   {status.data?.stt.error && <div className="text-xs text-danger">{status.data.stt.error}</div>}
@@ -256,7 +258,7 @@ function VoicePrivacyCard({ privacy }: { privacy: VoicePrivacy }) {
       title="Where your voice goes"
       description={
         privacy.audio_local
-          ? 'All audio stays on this computer. Your recordings are turned into text here and never sent anywhere.'
+          ? 'With your current settings, no recording of your voice is sent anywhere.'
           : 'Some audio leaves this computer with your current settings. Each line says where it goes.'
       }
     >

@@ -275,6 +275,9 @@ class WhisperWakeDetector(WakeDetector):
     def status(self) -> dict[str, Any]:
         out = super().status()
         out["model"] = self.stt.model
+        if "error" not in out and getattr(self.stt, "missing", False):
+            out["error"] = missing_extra("The wake word needs speech recognition on this computer, which isn't here yet.",
+                                         "The wake word needs the voice extras.")
         return out
 
 
@@ -357,7 +360,7 @@ class OpenWakeWordDetector(WakeDetector):
         if not isinstance(exc, ImportError):
             return otherwise
         return missing_extra("The lighter wake word detector isn't in the installed app or its speech pack yet. "
-                             "Choose whisper as the wake engine in Settings > Voice.", otherwise)
+                             "Pick 'Any phrase' for the wake word in Settings > Voice.", otherwise)
 
     def _load(self) -> Any:
         with self._lock:
