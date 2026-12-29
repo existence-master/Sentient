@@ -57,7 +57,7 @@ def test_log_filter_hides_values_in_message_args_and_traceback():
     assert "<secret>" in lines[0] and "<secret>" in lines[1]
 
 
-async def test_tool_error_hides_secret(config, isolated_home):
+async def test_tool_error_hides_secret(config, isolated_home, monkeypatch):
     from sentient.app import SentientApp
     from sentient.llm.events import ToolResultEvent
     from tests.conftest import FakeProvider, tool_call
@@ -70,7 +70,7 @@ async def test_tool_error_hides_secret(config, isolated_home):
         async def broken(ctx, **kwargs):
             raise RuntimeError(f"401 for key {KEY}")
 
-        s.registry.get("current_datetime").fn = broken
+        monkeypatch.setattr(s.registry.get("current_datetime"), "fn", broken)  # the tool is shared with other tests
         sid = await s.store.create_session(channel="cli")
         events = [e async for e in s.agent.run_turn(sid, "what time is it", channel="cli")]
         res = next(e for e in events if isinstance(e, ToolResultEvent))
