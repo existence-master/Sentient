@@ -338,6 +338,34 @@ def test_a_run_that_picks_no_profile_gets_default():
     assert svc._wanted(task) == "x-posting"
     assert svc._wanted(None) == "x-posting"  # the user's own Open window stays on what is open
 
+async def test_a_chat_goes_on_in_the_browser_it_left_open(monkeypatch):
+    app = make_app()
+    app.config.browser.profiles["shop"] = BrowserProfileConfig()
+    svc = BrowserService(app)
+    svc._context, svc._profile = object(), "shop"
+
+    def message(session_id, **extra):
+        return ToolContext(store=None, config=app.config, llm=None, session_id=session_id, extra=extra)
+
+    await svc._ensure(message("chat-1", browser_profile="shop"))
+    assert svc._wanted(message("chat-2")) == "default"  # another chat, or a task's run, never does
+    assert svc._wanted(message("chat-1", task_id="t1")) == "default"
+    yes = message("chat-1")  # "yes, go ahead"
+    assert await svc._ensure(yes) is svc._context and yes.extra["browser_profile"] == "shop"
+
+    asked = []
+
+    async def page(ctx):
+        asked.append(svc._wanted(ctx))
+        raise BrowserError("far enough")
+
+    monkeypatch.setattr(svc, "_page", page)
+    with pytest.raises(BrowserError, match="far enough"):
+        await svc.open(message("chat-1"), "https://example.com")
+    assert asked == ["default"]  # another address is a new start
+    svc._context = None
+    assert svc._wanted(message("chat-1")) == "default"  # nothing left open
+
 
 # ----------------------------------------------------------------------------- site storage reaches disk
 _REAL_SLEEP = asyncio.sleep

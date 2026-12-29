@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 from typing import Any
 
+from sentient.browser import replay
 from sentient.browser.service import BrowserError, _friendly_playwright_error, service_from
 from sentient.tools.base import Risk, Tool, ToolContext, ToolPlugin, tool
 
@@ -67,7 +68,8 @@ def btool(name: str, *, risk: Risk, risk_kind: str | None = None):
 
         # every browser result shows a page someone else wrote; typing puts text into that page (ADR 0018)
         t: Tool = tool(
-            name, risk=risk, untrusted_output=True, exfiltrates=name == "browser_type", url_fn=_ADDRESS.get(name)
+            name, risk=risk, untrusted_output=True, exfiltrates=name in {"browser_type", "browser_replay"},
+            url_fn=_ADDRESS.get(name),
         )(safe)
         if risk_kind:
             t.risk_fn = functools.partial(_risk, risk_kind)  # type: ignore[attr-defined]
@@ -159,6 +161,26 @@ async def browser_screenshot(ctx: ToolContext) -> dict:
     return await service_from(ctx).screenshot(ctx)
 
 
+@btool("browser_replay", risk=Risk.write)
+async def browser_replay(ctx: ToolContext, skill: str, inputs: dict | None = None, from_step: int = 1) -> dict:
+    """Repeat a task the user showed once, step by step and without guessing. Only for a skill whose procedure says to use
+    browser_replay. `inputs` holds the values for this time by input name; one you leave out keeps the value the user
+    typed when showing it. It returns the final page, or stops at a step and says what to call next. `from_step` goes on
+    after such a stop."""
+    lib = ctx.extra.get("skills")
+    found = lib.get(str(skill or "").strip().lower()) if lib is not None else None
+    if found is None:
+        return {"error": f"There is no active skill called {skill}."}
+    try:
+        script = replay.load(found.dir)
+        run = replay.Replay(service_from(ctx), ctx, found.name, script, inputs)
+        if found.browser_profile:
+            service_from(ctx).use_profile(ctx, found.browser_profile)
+        return await run.run(int(from_step or 1))
+    except replay.ReplayError as exc:
+        return {"error": str(exc)}
+
+
 @btool("browser_close", risk=Risk.read)
 async def browser_close(ctx: ToolContext) -> dict:
     """Close the browser when you are done with websites. It reopens automatically when needed."""
@@ -166,7 +188,7 @@ async def browser_close(ctx: ToolContext) -> dict:
 
 
 # the safety rules ride on the tools the model uses to act
-for _t in (browser_open, browser_click, browser_type):
+for _t in (browser_open, browser_click, browser_type, browser_replay):
     _t.description += SAFETY
 
 
@@ -187,5 +209,5 @@ class BrowserPlugin(ToolPlugin):
     tools = [
         browser_open, browser_snapshot, browser_click, browser_type, browser_select, browser_press,
         browser_scroll, browser_back, browser_tabs, browser_switch_tab, browser_extract, browser_screenshot,
-        browser_close,
+        browser_replay, browser_close,
     ]

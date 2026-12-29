@@ -17,6 +17,10 @@ class OpenBody(BaseModel):
     profile: str | None = None
 
 
+class RecordingDone(BaseModel):
+    about: str = ""
+
+
 class ProfileBody(BaseModel):
     name: str
     kind: str = "launch"
@@ -46,6 +50,38 @@ async def browser_open(request: Request, body: OpenBody | None = None):
         )
     except BrowserError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/api/browser/recording")
+async def recording_start(request: Request, body: OpenBody | None = None):
+    """Show a window where the user does a task once while Sentient writes down the steps (#166)."""
+    try:
+        return await get_core(request).browser.start_recording(
+            (body.url if body else None) or None, (body.profile if body else None) or None
+        )
+    except BrowserError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/api/browser/recording/save")
+async def recording_save(request: Request, body: RecordingDone | None = None):
+    """Turn what the user showed into a skill that waits for their review."""
+    from sentient.skills.learn import LearnError
+
+    core = get_core(request)
+    try:
+        recording = await core.browser.finish_recording()
+        made = await core.evolution.skill_from_recording(recording, about=body.about if body else "")
+    except (BrowserError, LearnError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await core.browser.discard_recording()
+    return made
+
+
+@router.delete("/api/browser/recording")
+async def recording_discard(request: Request):
+    """Forget what was shown. Nothing of it was written to disk."""
+    return await get_core(request).browser.discard_recording()
 
 
 @router.get("/api/browser/profiles")

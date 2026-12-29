@@ -57,12 +57,9 @@ function mainRoot() {
 }
 """
 
-SNAPSHOT_JS = (
-    "(args) => {\n"
-    + _READABLE_JS
-    + r"""
-const REF = 'data-sentient-ref';
-document.querySelectorAll('[' + REF + ']').forEach(el => el.removeAttribute(REF));
+# How one element is described. Shared by the snapshot and by the recorder (record.py), so what was recorded can be found
+# again by the same role and name (replay.py).
+DESCRIBE_JS = r"""
 const SELECTOR = [
   'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary', '[contenteditable=""]',
   '[contenteditable=true]', '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]', '[role=tab]',
@@ -169,18 +166,11 @@ function nearText(el, d) {
   }
   return { near: clip(near, 700), cut };
 }
-const els = [];
-let n = 0;
-const max = args.maxElements || 300;
-for (const el of document.querySelectorAll(SELECTOR)) {
-  if (els.length >= max) break;
-  if (!visible(el)) continue;
+function describe(el, ref) {
   const tag = el.tagName.toLowerCase();
   const type = (el.getAttribute('type') || '').toLowerCase();
   const role = roleOf(el);
   const label = labelFor(el);
-  const ref = 'e' + (++n);
-  el.setAttribute(REF, ref);
   const isField = tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
   const d = {
     ref, role, tag, type, name: nameOf(el, label), label,
@@ -208,7 +198,26 @@ for (const el of document.querySelectorAll(SELECTOR)) {
   d.near = around.near;
   d.near_cut = around.cut;
   d.focused = document.activeElement === el;
-  els.push(d);
+  return d;
+}
+"""
+
+SNAPSHOT_JS = (
+    "(args) => {\n"
+    + _READABLE_JS
+    + DESCRIBE_JS
+    + r"""
+const REF = 'data-sentient-ref';
+document.querySelectorAll('[' + REF + ']').forEach(el => el.removeAttribute(REF));
+const els = [];
+let n = 0;
+const max = args.maxElements || 300;
+for (const el of document.querySelectorAll(SELECTOR)) {
+  if (els.length >= max) break;
+  if (!visible(el)) continue;
+  const ref = 'e' + (++n);
+  el.setAttribute(REF, ref);
+  els.push(describe(el, ref));
 }
 const root = mainRoot();
 return {

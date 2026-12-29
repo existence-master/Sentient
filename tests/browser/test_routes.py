@@ -60,11 +60,11 @@ def test_enabled_browser_visible_with_risk_fns(make_client, monkeypatch):
     assert not core.registry.is_hidden("browser")
     st = c.get("/api/browser/status").json()
     assert st == {"available": True, "running": False, "engine": "msedge", "headless": True, "tabs": [], "error": None,
-                  "profile": "default", "attached": False}
+                  "profile": "default", "attached": False, "recording": None}
     names = {t.name for t in core.registry.tools() if t.plugin == "browser"}
     assert {"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_select", "browser_press",
             "browser_scroll", "browser_back", "browser_tabs", "browser_switch_tab", "browser_extract",
-            "browser_screenshot", "browser_close"} <= names
+            "browser_screenshot", "browser_close", "browser_replay"} <= names
     click = core.registry.get("browser_click")
     assert callable(getattr(click, "risk_fn", None))
     assert "never complete a purchase" in click.description
