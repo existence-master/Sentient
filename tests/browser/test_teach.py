@@ -11,6 +11,7 @@ from sentient.browser import replay
 from sentient.browser import tools as bt
 from sentient.browser.record import MAX_STEPS, Recording, clean_url, step_text
 from sentient.browser.service import BrowserError
+from sentient.tools.base import Risk, describe_call
 from tests.browser.conftest import make_ctx
 
 TRAINS = """<!doctype html><meta charset="utf-8"><title>Trains</title><main><h1>Find a train</h1>
@@ -101,7 +102,10 @@ async def test_a_shown_task_runs_again_on_new_inputs(browser, shop, tmp_path):
     await browser.discard_recording()
 
     ctx = replay_ctx(browser, tmp_path, script)
-    res = await bt.browser_replay.call(ctx, {"skill": "find-trains", "inputs": {"from": "Mysore", "to": "Goa"}})
+    asked = {"skill": "find-trains", "inputs": {"from": "Mysore", "to": "Goa"}}
+    card = await describe_call(bt.browser_replay, asked, ctx, Risk.write)
+    assert card["risk_label"] == "Repeats a task you showed" and card["target"].startswith("find-trains (From: Mysore, To: Goa, Class: ")
+    res = await bt.browser_replay.call(ctx, asked)
     assert res["done"] and res["url"].endswith("/seat.html?to=Goa") and "Window chosen" in res["page"]
     assert res["recorded_values_used"] == {"class": "First class"}
 

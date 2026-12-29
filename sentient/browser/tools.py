@@ -181,6 +181,25 @@ async def browser_replay(ctx: ToolContext, skill: str, inputs: dict | None = Non
         return {"error": str(exc)}
 
 
+def _describe_replay(arguments: dict | None, ctx: Any) -> dict:
+    """The approval card names the task and every value it will use, also those left as they were shown."""
+    args = arguments or {}
+    lib = (getattr(ctx, "extra", None) or {}).get("skills")
+    found = lib.get(str(args.get("skill") or "").strip().lower()) if lib is not None else None
+    if found is None:
+        return {}
+    try:
+        script = replay.load(found.dir)
+        values, _ = replay.values_for(script, args.get("inputs"))
+    except replay.ReplayError:
+        return {}
+    used = ", ".join(f"{i.get('label') or i['name']}: {values[i['name']]}" for i in script["inputs"])
+    return {"risk_label": "Repeats a task you showed", "target": f"{found.name} ({used})" if used else found.name}
+
+
+browser_replay.describe_fn = _describe_replay  # type: ignore[attr-defined]
+
+
 @btool("browser_close", risk=Risk.read)
 async def browser_close(ctx: ToolContext) -> dict:
     """Close the browser when you are done with websites. It reopens automatically when needed."""
