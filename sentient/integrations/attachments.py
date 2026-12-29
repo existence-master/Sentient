@@ -21,6 +21,7 @@ from sentient.integrations.plugins.web import html_to_text
 
 MAX_BYTES = 25 * 1024 * 1024  # the most Gmail lets anyone send
 MAX_CHARS = 200_000
+CHECKED_CHARS = 5_000_000  # the privacy filters look at all of a file, up to this much
 HTML = {".html", ".htm"}
 READABLE = {*TEXT_SUFFIXES, ".pdf", ".docx"}
 
@@ -37,14 +38,15 @@ def pick(files: list[dict], wanted: str) -> dict:
     names = [str(f.get("filename") or "").strip().casefold() for f in files]
     if not want and len(files) == 1:
         return files[0]
+    number = re.fullmatch(r"#?(\d{1,3})", want)
     for same in (lambda n: n == want, lambda n: want in n):
         found = [f for f, n in zip(files, names, strict=True) if want and same(n)]
         if len(found) == 1:
             return found[0]
         if found:
             raise IntegrationError(f"Several attachments match '{wanted}'. Say which by number: {listed(files)}.")
-    if (number := re.fullmatch(r"#?(\d{1,3})", want)) and 1 <= int(number[1]) <= len(files):
-        return files[int(number[1]) - 1]
+        if number and 1 <= int(number[1]) <= len(files):  # before "2" is found in "invoice-2026.pdf"
+            return files[int(number[1]) - 1]
     raise IntegrationError(f"That email has no attachment called '{wanted}'. It has: {listed(files)}.")
 
 
@@ -71,21 +73,27 @@ async def read(file: dict, data: bytes, *, email: dict[str, Any], filters: dict,
     if suffix not in READABLE:
         what = "is a picture" if is_image(Path(f"x{suffix}")) else f"is a kind of file Sentient can't read ({suffix or file.get('mime') or 'unknown'})"
         raise IntegrationError(f"'{name}' {what}. It reads PDF, Word, CSV and text files.")
+    keywords = bool(filters.get("keywords"))
+    most = MAX_BYTES if suffix in HTML else CHECKED_CHARS if keywords else MAX_CHARS  # a web page is mostly not text
     limit = max(1000, min(int(max_chars or 20_000), MAX_CHARS))
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / f"attachment{suffix}"
         await asyncio.to_thread(path.write_bytes, data)
         try:
-            text = await asyncio.to_thread(extract_text, path, MAX_CHARS)
+            text = await asyncio.to_thread(extract_text, path, most)
         except Exception as exc:  # a broken or locked file fails in as many ways as there are parsers
             raise IntegrationError(f"'{name}' couldn't be read. It may be damaged or locked with a password.") from exc
+    partly = len(text) > most
     if suffix in HTML:
-        text = html_to_text(text)[1]
+        text = (await asyncio.to_thread(html_to_text, text))[1]
     if not re.sub(r"\[page \d+\]", "", text).strip():
         raise IntegrationError(f"'{name}' holds no text Sentient can read. It may be a scan.")
     if email_blocked({**email, "body": text}, filters):
         raise IntegrationError("This attachment is hidden by your privacy filters.")
+    if partly and keywords:
+        raise IntegrationError(f"'{name}' is too long to check against your privacy filters, so it stays hidden.")
+    text, longer = text[: limit + 5000], partly or len(text) > limit  # a bit more, so a code on the edge is still seen whole
     if hide_codes:
         text = redact.hide_secrets(text, subject=str(email.get("subject") or ""), sender=str(email.get("sender_email") or ""))
     text, cut = truncate(text, limit)
-    return {"filename": file.get("filename"), "mime": file.get("mime"), "size": len(data), "content": text, "truncated": cut}
+    return {"filename": file.get("filename"), "mime": file.get("mime"), "size": len(data), "content": text, "truncated": cut or longer}

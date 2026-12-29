@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import zipfile
 from pathlib import Path
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,20 @@ def is_text_like(path: Path) -> bool:
 
 def is_image(path: Path) -> bool:
     return path.suffix.lower() in IMAGE_SUFFIXES
+
+
+def _cells(row: Any) -> list[Any]:
+    """A table row's cells, each once: python-docx gives a merged one for every column it covers."""
+    cells = list(row.cells)
+    return [c for i, c in enumerate(cells) if not i or c._tc is not cells[i - 1]._tc]
+
+
+def _cell_text(cell: Any) -> str:
+    """A cell on one line, with the tables inside it in reading order."""
+    parts: list[str] = []
+    for block in cell.iter_inner_content():
+        parts += [_cell_text(c) for row in block.rows for c in _cells(row)] if hasattr(block, "rows") else [block.text]
+    return " ".join(" ".join(parts).split())
 
 
 def extract_text(path: Path, max_chars: int = 200_000) -> str:
@@ -59,12 +74,7 @@ def extract_text(path: Path, max_chars: int = 200_000) -> str:
         for block in d.iter_inner_content():  # in reading order: forms and invoices keep their words in tables
             if hasattr(block, "rows"):
                 for row in block.rows:
-                    cells: list[str] = []
-                    for cell in row.cells:
-                        said = " ".join(cell.text.split())
-                        if not cells or cells[-1] != said:  # a merged cell comes once per column it covers
-                            cells.append(said)
-                    lines.append(" | ".join(cells))
+                    lines.append(" | ".join(_cell_text(c) for c in _cells(row)))
             else:
                 lines.append(block.text)
         text = "\n".join(lines)

@@ -482,6 +482,22 @@ def test_an_app_the_user_names_keeps_its_place_among_many_tools():
     assert len(found) == 24 and {"gmail", "mail", "slack"} == {t.plugin for t in found}
 
 
+def test_every_app_the_user_names_keeps_one_tool_before_any_keeps_two():
+    async def run(ctx: ToolContext) -> str:
+        """Do things."""
+        return ""
+
+    apps = [f"app{chr(97 + i)}" for i in range(13)]
+    tools = []
+    for app in apps:
+        for n in ("delete", "remove"):
+            t = tool(f"{app}_{n}", risk=Risk.read if app == "appm" else Risk.send)(run)
+            t.plugin = app
+            tools.append(t)
+    found = candidate_tools("never use " + ", ".join(apps), tools, {a: a for a in apps})
+    assert len(found) == 24 and {t.plugin for t in found} == set(apps)
+
+
 async def test_a_whole_app_never_also_covers_its_allowed_tools(config, isolated_home):
     """A tool's own rule beats its app's, so accepting "Never: Mail" tightens a tool set to Allow as well."""
     log: list[str] = []

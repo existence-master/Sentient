@@ -616,7 +616,7 @@ async def email_imap_read_attachment(ctx: ToolContext, message_id: str, attachme
     mgr = manager_from(ctx)
     filters, hide = await mgr.get_privacy_filters(PID), redact.enabled(mgr)
     row = await _fetch_one(c, message_id, mailbox)
-    email = normalize_raw(row["uid"], row["raw"], row["flags"], mailbox=mailbox, body_chars=READ_BODY_CHARS, hide_codes=False)
+    email = normalize_raw(row["uid"], row["raw"], row["flags"], mailbox=mailbox, body_chars=None, hide_codes=False)
     if email_blocked(email, filters):
         return {"error": "This email is hidden by your privacy filters."}
     msg = parse_message(row["raw"])

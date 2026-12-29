@@ -382,8 +382,9 @@ def candidate_tools(text: str, tools: Iterable[Tool], app_names: dict[str, str])
             scored.append((score, int(Risk(t.risk)), t.name, t))
     scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
     ranked = [t for *_, t in scored]
-    first = [t for app in named for t in [t for t in ranked if t.plugin == app][:MIN_PER_NAMED_APP]]
-    kept = {t.name for t in [*sorted(first, key=ranked.index), *(t for t in ranked if t not in first)][:MAX_CANDIDATES]}
+    own = {app: [t for t in ranked if t.plugin == app] for app in dict.fromkeys(t.plugin for t in ranked) if app in named}
+    first = [ts[i] for i in range(MIN_PER_NAMED_APP) for ts in own.values() if i < len(ts)]  # the best of each app first
+    kept = {t.name for t in [*first, *(t for t in ranked if t not in first)][:MAX_CANDIDATES]}
     return [t for t in ranked if t.name in kept]
 
 

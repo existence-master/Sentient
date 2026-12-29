@@ -237,14 +237,14 @@ async def gmail_read_attachment(ctx: ToolContext, message_id: str, attachment: s
     mgr = manager_from(ctx)
     msg = await gapi(ctx, PID, "GET", f"{API}/messages/{message_id}", params={"format": "full"})
     filters, hide = await mgr.get_privacy_filters(PID), redact.enabled(mgr)
-    if email_blocked(normalize_message(msg, READ_BODY_CHARS, hide_codes=hide), filters):
+    email = normalize_message(msg, None, hide_codes=False)  # all of it: the filters look for a word anywhere
+    if email_blocked(email, filters):
         return {"error": "This email is hidden by your privacy filters."}
     file = files.pick(_attached(msg.get("payload") or {}), attachment)
     files.check_size(file)
     data = file["data"]
     if not data and file["id"]:
         data = (await gapi(ctx, PID, "GET", f"{API}/messages/{message_id}/attachments/{file['id']}")).get("data")
-    email = normalize_message(msg, READ_BODY_CHARS, hide_codes=False)
     return await files.read(file, _b64decode(data or ""), email=email, filters=filters, hide_codes=hide, max_chars=max_chars)
 
 

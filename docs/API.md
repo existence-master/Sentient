@@ -1650,7 +1650,8 @@ can't act.
   `{filename, mime, size, content, truncated}`. `attachment` is a file name (a part is enough when only one matches) or a
   number, and may be left out when there is one. PDF, Word, HTML, CSV and other text files up to 25 MB; a picture, a scan,
   a locked or damaged file and any other kind give a plain error. The file is only turned into text in a temporary folder,
-  never opened or kept. Privacy filters look at the email and at the attachment's text, one-time codes are hidden as in
+  never opened or kept. Privacy filters look at all of the email and of the attachment's text, and a file too long to
+  check (5 million characters) stays hidden while a keyword filter is set; one-time codes are hidden as in
   the email, and the result is outside content like the email itself.
 - **Replies and forwards (#144, ADR 0031).** `gmail_reply`, `email_imap_reply` and `gmail_forward
   {message_id, to, note=""}` work alike. A reply never takes a recipient argument: `integrations.mail.reply_targets`

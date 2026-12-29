@@ -51,6 +51,7 @@ def pdf(text: str) -> bytes:
     return out + b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % xref
 
 
+BODY = "Forms attached."
 FILES = [
     ("Permission form.docx", WORD, word_form()),
     ("invoice-2219.pdf", "application/pdf", pdf("Total due 480 EUR")),
@@ -65,9 +66,9 @@ def b64(data: bytes) -> str:
 
 
 def mock_gmail(router) -> None:
-    msg = gmail_message("m1", "Priya Shah <priya@school.example>", "Museum trip", body="Forms attached.")
+    msg = gmail_message("m1", "Priya Shah <priya@school.example>", "Museum trip", body=BODY)
     head = msg["payload"]["headers"]
-    parts = [{"mimeType": "text/plain", "body": {"data": b64(b"Forms attached.")}}]
+    parts = [{"mimeType": "text/plain", "body": {"data": b64(BODY.encode())}}]
     for i, (name, mime, data) in enumerate(FILES):
         inline = name == "codes.txt"  # Gmail puts small ones straight into the message
         body = {"size": len(data), **({"data": b64(data)} if inline else {"attachmentId": f"att{i}"})}
@@ -82,7 +83,7 @@ def imap_box() -> FakeMailbox:
     m = EmailMessage()
     m["From"], m["To"], m["Subject"] = "Priya Shah <priya@school.example>", "me@gmail.com", "Museum trip"
     m["Message-ID"], m["Date"] = "<m1@x>", "Tue, 15 Sep 2026 09:00:00 +0000"
-    m.set_content("Forms attached.")
+    m.set_content(BODY)
     for name, mime, data in FILES:
         kind, sub = mime.split("/")
         m.add_attachment(data, maintype=kind, subtype=sub, filename=name)
@@ -144,9 +145,34 @@ async def test_privacy_filters_cover_the_email_and_the_file(read):
     assert (await read("invoice"))["error"] == "This email is hidden by your privacy filters."
 
 
+async def test_the_filters_see_all_of_a_long_email_and_file(read, monkeypatch):
+    mgr = read.app.integrations
+    long = "word " * 50_000
+    here = globals()
+    monkeypatch.setitem(here, "FILES", [("long.txt", "text/plain", f"{long} divorce papers".encode()), FILES[1]])
+    monkeypatch.setitem(here, "BODY", "\n".join(["word " * 10] * 3000 + ["surprise party"]))
+    if read.source == "email_imap":
+        install_fake_imap(monkeypatch, imap_box())
+    assert (await read("long.txt"))["truncated"] is True
+    await mgr.set_privacy_filters(read.source, {"keywords": ["divorce"]})
+    assert (await read("long.txt"))["error"] == "This attachment is hidden by your privacy filters."
+    await mgr.set_privacy_filters(read.source, {"keywords": ["surprise party"]})
+    assert (await read("invoice"))["error"] == "This email is hidden by your privacy filters."
+
+
+async def test_what_is_too_long_to_check_stays_hidden(monkeypatch):
+    monkeypatch.setattr(attachments, "CHECKED_CHARS", 3000)
+    monkeypatch.setattr(attachments, "MAX_CHARS", 2000)
+    with pytest.raises(IntegrationError, match="too long to check"):
+        await _read("a.txt", b"x" * 5000, filters={"keywords": ["divorce"]})
+    assert (await _read("a.txt", b"x" * 5000))["truncated"] is True  # nothing to check for
+    page = b"<html><head><style>" + b"p{}" * 3000 + b"</style></head><body>The words</body></html>"
+    assert (await _read("a.html", page, filters={"keywords": ["divorce"]}))["content"].strip() == "The words"
+
+
 async def _read(name: str, data: bytes, mime: str = "", **more) -> dict:
-    return await attachments.read({"filename": name, "mime": mime}, data, email={}, filters={}, hide_codes=True,
-                                  **{"max_chars": 20_000, **more})
+    return await attachments.read({"filename": name, "mime": mime}, data, email={}, hide_codes=True,
+                                  **{"max_chars": 20_000, "filters": {}, **more})
 
 
 async def test_odd_files():
@@ -178,6 +204,26 @@ def test_a_word_file_that_unpacks_to_too_much(tmp_path: Path, monkeypatch):
         zf.writestr("word/document.xml", "a" * 2000)
     with pytest.raises(ValueError, match="unpacks to far more"):
         extract.extract_text(path)
+
+
+def test_word_tables_keep_every_cell(tmp_path: Path):
+    d = docx.Document()
+    table = d.add_table(rows=2, cols=3)
+    for cell, text in zip(table.rows[0].cells, ("Qty", "0", "0"), strict=True):  # two cells that say the same
+        cell.text = text
+    a, b, c = table.rows[1].cells
+    a.merge(b).text = "Both"
+    c.text = "Before"
+    c.add_table(rows=1, cols=2).rows[0].cells[1].text = "inside"
+    d.save(str(tmp_path / "t.docx"))
+    assert extract.extract_text(tmp_path / "t.docx").splitlines() == ["Qty | 0 | 0", "Both | Before inside"]
+
+
+def test_a_number_is_not_looked_for_in_the_names():
+    files = [{"filename": "invoice-2026.pdf"}, {"filename": "notes.txt"}, {"filename": "1"}]
+    assert attachments.pick(files, "2") is files[1] and attachments.pick(files, "#2") is files[1]
+    assert attachments.pick(files, "1") is files[2]  # called exactly that
+    assert attachments.pick(files, "26") is files[0]  # no such number
 
 
 def test_picking_by_name():
