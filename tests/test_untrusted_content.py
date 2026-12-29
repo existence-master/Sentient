@@ -193,7 +193,7 @@ async def test_default_tags_per_app(config, isolated_home):
     s = await SentientApp(config, llm=FakeProvider(), db_path=isolated_home / "tags.db", enable_background=False).start()
     try:
         reg = s.registry
-        untrusted = {"gmail_read_message", "gmail_search", "web_fetch", "web_search", "slack_channel_history",
+        untrusted = {"gmail_read_message", "gmail_read_attachment", "email_imap_read_attachment", "gmail_search", "web_fetch", "web_search", "slack_channel_history",
                      "browser_open", "browser_click", "execute_code", "delegate_task"}
         trusted = {"memory_recall", "file_read", "file_write", "current_datetime", "weather_current", "gmail_send",
                    "slack_post_message", "search_tasks"}

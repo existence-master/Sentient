@@ -59,6 +59,7 @@ STRICTNESS: dict[str | None, int] = {ALLOW: 0, None: 1, IF_ASKED: 2, ASK: 3, HAN
 # inside that wait: it never works on after the reply moved on (ADR 0022)
 WAIT_S = 20.0
 MAX_CANDIDATES = 24
+MIN_PER_NAMED_APP = 2  # tools an app the user names keeps among them, however well other apps match
 MAX_KEYS = 8
 MAX_SAID = 300
 DESCRIPTION_CHARS = 90
@@ -369,15 +370,22 @@ def candidate_tools(text: str, tools: Iterable[Tool], app_names: dict[str, str])
     if not terms:
         return []
     scored: list[tuple[int, int, str, Tool]] = []
+    named: set[str] = set()
     for t in tools:
         tokens = _tokens(t, app_names.get(t.plugin, ""))
         app = {_stem(w) for w in _WORD.findall(_plain(f"{t.plugin.replace('_', ' ')} {app_names.get(t.plugin, '')}"))}
         score = sum(1 for term in terms if any(_match(term, tok) for tok in tokens))
-        score += sum(1 for term in terms if any(_match(term, tok) for tok in app))
+        if by_app := sum(1 for term in terms if any(_match(term, tok) for tok in app)):
+            score += by_app
+            named.add(t.plugin)
         if score:
             scored.append((score, int(Risk(t.risk)), t.name, t))
     scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
-    return [t for *_, t in scored[:MAX_CANDIDATES]]
+    ranked = [t for *_, t in scored]
+    own = {app: [t for t in ranked if t.plugin == app] for app in dict.fromkeys(t.plugin for t in ranked) if app in named}
+    first = [ts[i] for i in range(MIN_PER_NAMED_APP) for ts in own.values() if i < len(ts)]  # the best of each app first
+    kept = {t.name for t in [*first, *(t for t in ranked if t not in first)][:MAX_CANDIDATES]}
+    return [t for t in ranked if t.name in kept]
 
 
 def detection_messages(said: str, candidates: list[Tool], app_names: dict[str, str]) -> list[dict]:

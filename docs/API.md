@@ -1640,12 +1640,20 @@ can't act.
 - `email_imap` ("Email (IMAP)", `auth_type: "manual"`): setup fields `host`, `security` (`ssl` default, port 993, or
   `starttls`, port 143), `port`, `username`, `password` (app password, secret), `folders` (comma-separated mailbox names
   to watch for new mail, default `INBOX`), optional `smtp_host`, `smtp_port`; connect signs in to IMAP (selecting every
-  watched folder) and SMTP when given, before saving. Tools `email_imap_search` (read), `email_imap_read` (read),
+  watched folder) and SMTP when given, before saving. Tools `email_imap_search` (read), `email_imap_read` (read), `email_imap_read_attachment` (read),
   `email_imap_send` (send), `email_imap_reply {message_id, body, reply_all=false, mailbox="INBOX"}` (send; who it goes
   to comes from the email's headers, below) and `email_imap_forward {message_id, to, note="", mailbox="INBOX"}` (send;
   the original's headers and text quoted under the note, attachments kept). Privacy filters like Gmail. Trigger
   `new_email`. The watcher's cursor per folder is `{uidvalidity, last_uid, searched: true}`; one at `last_uid` 0
   without `searched` (taken while searches came back empty, before #144) starts again from now, once.
+- **Attachments (#623).** `gmail_read_attachment {message_id, attachment="", max_chars=20000}` and
+  `email_imap_read_attachment` (the same plus `mailbox="INBOX"`) return one attachment as text:
+  `{filename, mime, size, content, truncated}`. `attachment` is a file name (a part is enough when only one matches) or a
+  number, and may be left out when there is one. PDF, Word, HTML, CSV and other text files up to 25 MB; a picture, a scan,
+  a locked or damaged file and any other kind give a plain error. The file is only turned into text in a temporary folder,
+  never opened or kept. Privacy filters look at all of the email and of the attachment's text, and a file too long to
+  check (5 million characters) stays hidden while a keyword filter is set; one-time codes are hidden as in
+  the email, and the result is outside content like the email itself.
 - **Replies and forwards (#144, ADR 0031).** `gmail_reply`, `email_imap_reply` and `gmail_forward
   {message_id, to, note=""}` work alike. A reply never takes a recipient argument: `integrations.mail.reply_targets`
   reads the original's headers (Reply-To, else From; the To of the user's own message, a nudge; the other To and Cc
