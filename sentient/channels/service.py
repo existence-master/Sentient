@@ -649,6 +649,7 @@ class ChannelService(Service):
         return {**note, "payload": {**note["payload"], "brief": {**brief, "items": items}}}
 
     async def _send_kept(self, ch: Channel, chat: dict, kept: list[dict], *, reason: str) -> None:
+        missed: list[str] = []  # the brief only says how many there are, so one that didn't arrive is listed after them
         for note in kept:
             formatted = await self.format_notification(masked_note(note))
             if formatted is None:
@@ -660,11 +661,21 @@ class ChannelService(Service):
             except Exception as exc:
                 log.warning("delivering to %s failed: %s", ch.id, ch.redact(str(exc)))
                 error = self._delivery_error(ch, exc)
+                suggestion = (note.get("payload") or {}).get("suggestion") or {}
+                missed.append(summary_text(mask(str(suggestion.get("description") or note.get("title") or "")), 200))
             else:
                 ch.publish_message(chat["chat_id"], None, "out", md)
                 if ids:
                     self._delivered.setdefault(str(note["id"]), []).append((ch.id, chat["chat_id"], ids[-1]))
             await self.record_delivery(ch, chat, md, what=what, reason=reason, ref=ref, error=error)
+        if missed:
+            md = "Answer these in Sentient, they couldn't be sent with buttons:\n" + "\n".join(f"- {m}" for m in missed)
+            try:
+                await ch.send_markdown(chat["chat_id"], md)
+            except Exception as exc:  # the chat can't be reached at all; the suggestions wait in the app
+                log.warning("delivering to %s failed: %s", ch.id, ch.redact(str(exc)))
+            else:
+                ch.publish_message(chat["chat_id"], None, "out", md)
 
     async def deliver_notification(self, note: dict) -> int:
         if self.is_approval(note) and getattr(self.app, "presence", None) is not None and self.app.presence.in_app():

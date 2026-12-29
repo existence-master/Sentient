@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from sentient.channels.base import ChannelError
 from sentient.proactivity import followups
 from tests.channels.conftest import callback, until
 
@@ -198,6 +199,23 @@ async def test_kept_suggestions_follow_the_brief_and_each_is_answered_once(tg, m
     await until(lambda: any(p["message_id"] == three["_id"] for p in tg.api.sent("editMessageText")))
     edits = {p["message_id"]: p["text"] for p in tg.api.sent("editMessageText")}
     assert "Approved" in edits[one["_id"]] and "Dismissed" in edits[two["_id"]] and "Dismissed" in edits[three["_id"]]
+
+
+async def test_a_kept_suggestion_that_cannot_be_sent_is_still_told(tg, monkeypatch):
+    await tg.pair(42)
+    real = tg.ch.send_markdown
+
+    async def flaky(chat_id, md, buttons=None, **kw):
+        if buttons and "File the receipt" in md:
+            raise ChannelError("Telegram is busy")
+        return await real(chat_id, md, buttons, **kw)
+
+    monkeypatch.setattr(tg.ch, "send_markdown", flaky)
+    await _brief_with_kept(tg.app, _kept("Save the plant ideas"), _kept("File the receipt"))
+    await until(lambda: any("Answer these in Sentient" in p["text"] for p in tg.api.sent("sendMessage")))
+    [button] = tg.api.button_messages()
+    last = tg.api.sent("sendMessage")[-1]["text"]
+    assert "Save the plant ideas" in button["text"] and "File the receipt" in last and "plant ideas" not in last
 
 
 async def test_kept_suggestions_stay_lines_in_the_brief_when_suggestions_are_off(tg, monkeypatch):
