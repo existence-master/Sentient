@@ -34,7 +34,7 @@ dependencies = [
     # file uploads in the gateway
     "python-multipart>=0.0.32",
     # integrations: external MCP servers, keyless web search, news feeds
-    "mcp>=2.3.0,<2.4",  # 2.4 replaces the sign-in class mcp_auth.py extends (#580)
+    "mcp>=2.4.1",
     "ddgs>=9.16.1",
     "feedparser>=6.0.14",
     # text extraction for attachments and memory import
