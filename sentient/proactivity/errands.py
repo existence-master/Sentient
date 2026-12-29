@@ -165,7 +165,7 @@ _DAY_MONTH_RE = re.compile(rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? {_MONTH
 _MONTH_DAY_RE = re.compile(rf"\b{_MONTH} (\d{{1,2}})(?:st|nd|rd|th)?(?:,? (\d{{4}}))?(?!\d|:\d| (?:hours?|days?|weeks?)\b)", re.IGNORECASE)
 _ISO_DAY_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
 _NUMERIC_DAY_RE = re.compile(r"(?<![\d./])(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?!\d)")
-_BEFORE_RE = re.compile(r"\b(?:\d+|a|one|two|three) (?:hours?|days?|weeks?) (?:before|prior|in advance|ahead)\b", re.IGNORECASE)
+_BEFORE_RE = re.compile(r"\b(\d+|a|one|two|three) (hour|day|week)s? (?:before|prior|in advance|ahead)\b", re.IGNORECASE)
 _LINKISH_RE = re.compile(r"https?://\S+|www\.\S+|\S+@\S+|[<>\[\]{}]|\+?\d[\d\s().-]{8,}\d", re.IGNORECASE)
 
 
@@ -301,8 +301,9 @@ def parse_answer(raw: Any, item: dict[str, Any], found: list[Errand], now: datet
         if errand.type_name != REFUND:
             return None
         day = today
-    if errand.type_name == RESERVATION and _BEFORE_RE.search(email_text(item)):
-        if day is None and not _still_ahead(email_text(item), today):
+    if errand.type_name == RESERVATION and (before := _BEFORE_RE.search(email_text(item))):
+        ahead = _days_ahead(email_text(item), today)
+        if not _still_free(ahead, before, today) if ahead else day is None:
             return None
         day = None  # "free up to 24 hours before": models give the day of the stay as often as the last free one
     elif errand.type_name in NEED_A_DAY and day is None:
@@ -310,8 +311,18 @@ def parse_answer(raw: Any, item: dict[str, Any], found: list[Errand], now: datet
     return Answer(errand, what or "this", day, confidence)
 
 
-def _still_ahead(text: str, today: date) -> bool:
-    """Whether the email writes a day that hasn't passed. Without a year, one up to two months ago has passed."""
+def _still_free(ahead: list[date], before: re.Match[str], today: date) -> bool:
+    """Whether "free until 48 hours before" still holds, by days: the time it starts is often not known. The first day
+    ahead is the start (today is more often when it was booked), unless the email also writes out the last free day."""
+    count = int(before[1]) if before[1].isdigit() else _NUMBERS[before[1].lower()]
+    days = timedelta(days=min(-(-count // 24) if before[2].lower() == "hour" else count * (7 if before[2].lower() == "week" else 1), 400))
+    first = min((d for d in ahead if d > today), default=today)
+    return first + days in ahead or first - days >= today
+
+
+def _days_ahead(text: str, today: date) -> list[date]:
+    """The days the email writes that haven't passed. Without a year, one up to two months ago has passed."""
+    out: list[date] = []
     for d, month, year in _written_dates(text):
         for y in (year,) if year else (today.year - 1, today.year, today.year + 1):
             try:
@@ -320,9 +331,9 @@ def _still_ahead(text: str, today: date) -> bool:
                 continue
             if year or day >= today - timedelta(days=60):
                 if today <= day <= today + MAX_AHEAD:
-                    return True
+                    out.append(day)
                 break
-    return False
+    return out
 
 
 def _name(text: Any) -> str:
@@ -393,6 +404,15 @@ def check_in_for_event(item: dict[str, Any], now: datetime, tz: tzinfo, quote: C
         errand, f"Check in online for {what}{when}", "This flight is in your calendar, and most airlines open online check-in a day before.",
         1.0, start + errand.rules, date=local.date().isoformat(),
     )
+
+
+def still_due(details: dict, now: datetime, tz: tzinfo) -> str | None:
+    """A new ``due_at`` for a card whose old one has passed: a flight or renewal that is today, or None."""
+    try:
+        today = date.fromisoformat(str(details.get("date"))) == now.astimezone(tz).date()
+    except ValueError:
+        return None
+    return due_at({"suggestion_action_details": details}, now, tz) if today and details.get("action_type") in {CHECK_IN, RENEWAL} else None
 
 
 def due_at(result: dict, now: datetime, tz: tzinfo) -> str | None:

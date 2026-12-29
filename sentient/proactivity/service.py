@@ -1248,10 +1248,11 @@ class ProactiveEngine(Service):
                 if next_brief is None:
                     await self._list_held(r["id"])
                     continue
-                due = timing.parse_time(r["due_at"])
+                due, payload = timing.parse_time(r["due_at"]), json.loads(r["payload"])
+                if due is not None and due <= now:  # an errand counts as due the day before, and its day may be today
+                    due = timing.parse_time(errands.still_due(payload["suggestion"]["action_details"], now, tz))
                 if due is None or not now < due <= next_brief:
                     continue
-                payload = json.loads(r["payload"])
                 starts = payload["suggestion"]["source_event"].get("source") == "gcalendar"
                 again = timing.decide(timing.Facts(now=now, next_brief=next_brief, due_at=due, starts=starts, tz=tz))
                 await self._decide_again(r["id"], payload, again, now)  # sent by flush_deferred, after quiet hours

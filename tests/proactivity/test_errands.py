@@ -111,6 +111,19 @@ def test_a_reservation_needs_a_deadline_it_really_names():
     assert answer(gone, "reservation_to_cancel") is None  # the dinner was yesterday
 
 
+@pytest.mark.parametrize("words, free", [
+    ("Arrival 5 January, departure 8 January. Free cancellation until 48 hours before arrival.", False),  # that was yesterday
+    ("Arrival 5 January, departure 8 January. Free cancellation until 24 hours before arrival.", True),   # maybe still today
+    ("Arrival 6 January, departure 8 January. Free cancellation until 48 hours before arrival.", True),
+    ("Booked on 4 January. Arrival 12 January. Free cancellation until a week before arrival.", True),
+    ("Arrival 9 January. Free cancellation until a week before arrival.", False),
+    ("Arrival 7 January. Free cancellation until 5 January, 2 days before arrival.", True),
+])
+def test_free_cancellation_that_has_ended_is_no_errand(words, free):
+    stay = mail("stay", "Staywell <hi@staywell.example>", "Reservation confirmed: Hotel Aster", f"Your reservation at Hotel Aster. {words}")
+    assert (answer(stay, "reservation_to_cancel", what="Hotel Aster") is not None) is free
+
+
 @pytest.mark.parametrize("words, day, known", [
     ("by Thursday", "2027-01-07", True), ("by Thursday", "2027-01-08", False), ("tomorrow", "2027-01-05", True),
     ("tomorrow", "2027-01-06", False), ("in 3 days", "2027-01-07", True), ("in 3 days", "2027-06-07", False),
@@ -212,15 +225,39 @@ def test_a_flight_or_renewal_counts_as_due_the_day_before():
         assert timing.decide(facts).outcome == timing.NOW
 
 
+async def test_a_renewal_kept_for_a_missed_brief_is_told_on_its_day(app):
+    """Its brief was the day before, and the computer was off."""
+    details = {"action_type": "subscription_renewal", "date": "2027-01-06"}
+    day = datetime(2027, 1, 6, 8, 0, tzinfo=UTC)
+    assert errands.still_due(details, day, UTC) == "2027-01-06T09:00:00+00:00"
+    assert errands.still_due(details, day + timedelta(days=1), UTC) is None  # too late now
+    assert errands.still_due({**details, "action_type": "form_to_fill"}, day, UTC) is errands.still_due({}, day, UTC) is None
+
+    email, kind, _ = next(e for e in ERRANDS if e[0]["id"] == "renewal")
+    app.fake.json_replies.append(said(kind, email["id"], "2027-01-11"))
+    rec = await app.proactivity.process_event("gmail", "new_email", email, now=NOW)
+    await app.store.execute("UPDATE proactive_suggestions SET status = 'held'")
+
+    async def brief(now: datetime) -> datetime:
+        return now + timedelta(hours=23)
+
+    app.proactivity.next_brief_at = brief
+    async def status() -> str:
+        return (await app.store.fetchone("SELECT status FROM proactive_suggestions WHERE id = ?", (rec["id"],)))["status"]
+
+    await app.proactivity.check_held(datetime(2027, 1, 11, 8, 0, tzinfo=UTC))
+    assert await status() == "deferred"  # sent by the next look
+
+
 async def test_a_moved_flight_retires_its_old_card_even_without_a_new_one(app):
     first = await app.proactivity.process_event("gcalendar", "new_event", flight(NOW + timedelta(days=3)), now=NOW)
-    other = await app.proactivity.process_event("gcalendar", "new_event", {**flight(NOW + timedelta(days=4)), "id": "ev2"}, now=NOW)
-    moved = flight(NOW + timedelta(days=4), changed_from={"start": (NOW + timedelta(days=3)).isoformat()})
+    oslo = {"id": "ev2", "summary": "Flight to Oslo (SJ 214)"}
+    other = await app.proactivity.process_event("gcalendar", "new_event", {**flight(NOW + timedelta(days=4)), **oslo}, now=NOW)
+    moved = flight(NOW + timedelta(days=4), summary=oslo["summary"], changed_from={"start": (NOW + timedelta(days=3)).isoformat()})
     again = await app.proactivity.process_event("gcalendar", "updated_event", moved, now=NOW)
     rows = {r["id"]: r["status"] for r in await app.store.fetchall("SELECT id, status FROM proactive_suggestions")}
-    assert rows[first["id"]] == "replaced"
-    if again is None and other is not None:  # the same words as the other flight's card, which stays
-        assert rows[other["id"]] == "pending"
+    assert again is None  # it says the same as the other flight's card, which stays
+    assert rows == {first["id"]: "replaced", other["id"]: "pending"}
 
 
 async def test_dismissing_a_kind_makes_it_rarer(app):
