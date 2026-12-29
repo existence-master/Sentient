@@ -9,7 +9,7 @@ import types
 import numpy as np
 import pytest
 
-from sentient.speech import process, protocol, worker
+from sentient.speech import engines, process, protocol, worker
 from sentient.speech.errors import SpeechError, SpeechRequestError
 from sentient.speech.process import SpeechProgram
 
@@ -146,6 +146,12 @@ def libraries(monkeypatch, tmp_path):
             seen["said"] = (text, voice, speed, lang)
             return np.array([0.0, 0.5, 2.0], dtype=np.float32), 24000
 
+    def read_audio(source):
+        if source.read() == b"broken":
+            raise ValueError("not a sound file")
+        return np.zeros(160, dtype=np.float32)
+
+    monkeypatch.setattr(engines, "read_audio", read_audio)
     monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=WhisperModel))
     monkeypatch.setitem(sys.modules, "kokoro_onnx", types.SimpleNamespace(Kokoro=Kokoro))
     seen["folder"] = tmp_path / "base"

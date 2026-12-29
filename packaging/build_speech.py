@@ -83,29 +83,37 @@ async def add_model() -> None:
 
 
 def make_pack() -> tuple[Path, PackInfo]:
-    """Zip the folder. Links (PyInstaller makes some on macOS and Linux) become the files they point to."""
+    """Zip the folder. PyInstaller also links libraries into the top folder. The pack holds no links: on Linux they
+    aren't needed (each library names its own folder), on macOS they become the files they point to."""
     version = app_version()
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir(parents=True)
     archive = OUT / f"Sentient-Speech-{version}-{system_name()}.zip"
     unpacked = links = 0
+    sizes: dict[str, int] = {}
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_LZMA) as zf:
         for path in sorted(BUNDLE.rglob("*")):
             if path.is_dir():
                 if path.is_symlink():
                     raise SystemExit(f"{path} links to a folder, which the pack can't hold")
                 continue
-            links += path.is_symlink()
+            if path.is_symlink():
+                links += 1
+                if sys.platform == "linux" and path.resolve().is_relative_to(BUNDLE.resolve()):
+                    continue
             info = zipfile.ZipInfo(path.relative_to(BUNDLE).as_posix())
             info.compress_type = zipfile.ZIP_LZMA
             info.external_attr = (stat.S_IFREG | (0o755 if path.name == PROGRAM else 0o644)) << 16
             data = path.read_bytes()
             unpacked += len(data)
+            sizes[info.filename] = len(data)
             zf.writestr(info, data)
     info = PackInfo(version=version, tag=f"v{version}", system=system_name(), file=archive.name,
                     size=archive.stat().st_size, unpacked=unpacked,
                     sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
-    log(f"{archive.name}: {info.size / 1e6:.0f} MB to download, {unpacked / 1e6:.0f} MB on disk, {links} links resolved")
+    log(f"{archive.name}: {info.size / 1e6:.0f} MB to download, {unpacked / 1e6:.0f} MB on disk, {links} links")
+    for name in sorted(sizes, key=sizes.__getitem__, reverse=True)[:25]:
+        log(f"  {sizes[name] / 1e6:6.1f} MB  {name}")
     return archive, info
 
 

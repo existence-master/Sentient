@@ -24,8 +24,35 @@ def warm_up_whisper(model: Any) -> None:
     list(segments)
 
 
+def read_audio(source: Any) -> Any:
+    """Any sound file (a path or a binary file object) as 16 kHz mono float samples.
+
+    faster-whisper 1.2.1 does this too, but passes PyAV an option that PyAV 19 no longer has.
+    """
+    import av
+    import numpy as np
+
+    samples = []
+    with av.open(source, mode="r") as container:
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+        frames = container.decode(audio=0)
+        while True:
+            try:
+                frame = next(frames, None)
+            except av.error.InvalidDataError:
+                continue  # a damaged piece: keep what can be read
+            samples += [part.to_ndarray().reshape(-1) for part in resampler.resample(frame)]
+            if frame is None:  # that was the rest of the resampler's buffer
+                break
+    return np.concatenate(samples).astype(np.float32) / 32768 if samples else np.zeros(0, dtype=np.float32)
+
+
 def run_whisper(model: Any, audio: Any, language: str | None, beam_size: int) -> str:
     """``audio``: 16 kHz float samples, a file path or a binary file object."""
+    if isinstance(audio, (str, os.PathLike)) or hasattr(audio, "read"):
+        audio = read_audio(str(audio) if isinstance(audio, os.PathLike) else audio)
+        if not len(audio):
+            return ""
     segments, _info = model.transcribe(
         audio,
         language=language,
