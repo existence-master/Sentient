@@ -102,8 +102,8 @@ class SpeechPack:
     ):
         self.info = info
         self._root = root
-        self._on_change = on_change
-        self._before_remove = before_remove
+        self.on_change = on_change
+        self.before_remove = before_remove
         self._job: asyncio.Task | None = None
         self._stop = threading.Event()
         self._stage: str | None = None  # "downloading" | "installing" | "removing"
@@ -181,7 +181,7 @@ class SpeechPack:
         if not now and time.monotonic() - self._told_at < EVENT_EVERY_S:
             return
         self._told_at = time.monotonic()
-        self._on_change(self.status())
+        self.on_change(self.status())
 
     # ---------------------------------------------------------------- start of the engine
     def clean_up(self) -> None:
@@ -275,8 +275,8 @@ class SpeechPack:
         await self.cancel()
         self._stage, self._error = "removing", None
         try:
-            if self._before_remove is not None:
-                await self._before_remove()
+            if self.before_remove is not None:
+                await self.before_remove()
             if not await asyncio.to_thread(files.delete_tree, self.root):
                 self._error = "Some files of the speech pack are still in use. Restart Sentient and remove it again."
         finally:

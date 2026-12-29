@@ -238,7 +238,7 @@ class WhisperWakeDetector(WakeDetector):
     async def prepare(self) -> None:
         if self.error and not has_words(self.phrase):
             raise VoiceError(self.error)
-        async for step in self.stt.prepare():
+        async for step in self.stt.prepare(download=False):  # a session opened; nobody asked for a download
             if step.get("stage") == "error":
                 self.error = self._problem(step)
                 raise VoiceError(self.error)
@@ -255,7 +255,7 @@ class WhisperWakeDetector(WakeDetector):
     def _problem(self, step: dict[str, Any]) -> str:
         message = str(step.get("message") or "wake model failed to load")
         if getattr(self.stt, "missing", False):  # the wake word never uses a cloud service, so don't advise one
-            return missing_extra("The installed app can't listen for the wake word yet.", message)
+            return missing_extra(f"The wake word is heard on this computer. {message}", message)
         return message
 
     async def check_segment(self, pcm16: bytes, sample_rate: int) -> WakeHit | None:
@@ -352,6 +352,13 @@ class OpenWakeWordDetector(WakeDetector):
             return Path(self.target)
         return self._dir() / f"{self.target}_v0.1.onnx"
 
+    @staticmethod
+    def _not_here(exc: Exception, otherwise: str) -> str:
+        if not isinstance(exc, ImportError):
+            return otherwise
+        return missing_extra("The lighter wake word detector isn't in the installed app or its speech pack yet. "
+                             "Choose whisper as the wake engine in Settings > Voice.", otherwise)
+
     def _load(self) -> Any:
         with self._lock:
             if self._model is not None:
@@ -371,7 +378,7 @@ class OpenWakeWordDetector(WakeDetector):
                             p.unlink()
                     download_models([self.target] if self.kind == "pretrained" else ["__features_only__"], str(root))
                 except Exception as exc:
-                    self.error = f"could not download openWakeWord models: {exc}"
+                    self.error = self._not_here(exc, f"could not download openWakeWord models: {exc}")
                     raise VoiceError(self.error) from exc
                 still = [p.name for p in needed if not p.is_file() or p.stat().st_size < 1024]
                 if still:
@@ -387,7 +394,7 @@ class OpenWakeWordDetector(WakeDetector):
                     embedding_model_path=str(root / OPENWAKEWORD_FEATURES[1]),
                 )
             except Exception as exc:
-                self.error = f"could not load openWakeWord model: {exc}"
+                self.error = self._not_here(exc, f"could not load openWakeWord model: {exc}")
                 raise VoiceError(self.error) from exc
             _loaded_openwakeword.add(self.key)
             self.error = None
