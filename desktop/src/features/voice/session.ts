@@ -43,6 +43,8 @@ export interface VoiceTurn {
   cancelled?: boolean
   interrupted?: boolean
   error?: string
+  /** How long the answer took (assistant). */
+  metrics?: VoiceAudioMetrics
 }
 
 interface VoiceStoreState {
@@ -95,13 +97,21 @@ function followUpMs(): number {
   return (Number.isFinite(s) && s > 0 ? s : 8) * 1000
 }
 
+/** Whether talking over a reply may stop it (`voice.barge_in`). */
+function bargeIn(): boolean {
+  const cfg = queryClient.getQueryData(qk.config) as { voice?: { barge_in?: boolean } } | undefined
+  return cfg?.voice?.barge_in !== false
+}
+
 export const useVoiceStore = create<VoiceStoreState>(() => ({ ...initial }))
 
 /** Live levels (0..1) read by the visualizer every animation frame; not React state on purpose. */
 export const levels = { mic: 0, out: 0 }
 
-const BARGE_LEVEL = 0.09
-const BARGE_MS = 340
+/** Somebody seems to be talking over the reply: turn it down, and up again this long after the last loud moment. */
+const DUCK_LEVEL = 0.09
+const DUCK_AFTER_MS = 120
+const DUCK_HOLD_MS = 1200
 const PING_MS = 20_000
 
 type AudioHeader = Extract<VoiceServerMessage, { type: 'audio' }>
@@ -114,7 +124,8 @@ class VoiceController {
   private ping: number | undefined
   private levelTimer: number | undefined
   private stopping = false
-  private bargeMs = 0
+  private loudMs = 0
+  private duckUntil = 0
 
   private get s() {
     return useVoiceStore.getState()
@@ -227,7 +238,7 @@ class VoiceController {
     this.headers = []
     levels.mic = 0
     levels.out = 0
-    this.bargeMs = 0
+    this.loudMs = 0
   }
 
   private send(msg: Record<string, unknown>): boolean {
@@ -270,7 +281,10 @@ class VoiceController {
   toggleMute(): void {
     const muted = !this.s.muted
     this.mic?.setEnabled(!muted)
-    if (muted) levels.mic = 0
+    if (muted) {
+      levels.mic = 0
+      this.player.duck(false)
+    }
     this.set({ muted })
   }
 
@@ -301,13 +315,18 @@ class VoiceController {
     if (s.phase !== 'live' || s.muted || this.ws?.readyState !== WebSocket.OPEN) return
     if (s.mode === 'ptt' && !s.talking) return
     this.ws.send(pcm)
-    if (s.mode === 'handsfree' && this.player.playing) {
-      this.bargeMs = level > BARGE_LEVEL ? this.bargeMs + 20 : Math.max(0, this.bargeMs - 20)
-      if (this.bargeMs >= BARGE_MS) {
-        this.bargeMs = 0
-        this.interrupt()
-      }
-    } else this.bargeMs = 0
+    if (s.mode !== 'handsfree' || !this.player.playing || !bargeIn()) {
+      this.loudMs = 0
+      return
+    }
+    // The engine listens to the words and sends `audio_stop` or `audio_end` when it's the user, not a "mhm" or an echo
+    const now = performance.now()
+    this.loudMs = level > DUCK_LEVEL ? this.loudMs + 20 : Math.max(0, this.loudMs - 20)
+    if (this.loudMs >= DUCK_AFTER_MS) {
+      this.loudMs = DUCK_AFTER_MS
+      this.duckUntil = now + DUCK_HOLD_MS
+    }
+    this.player.duck(now < this.duckUntil)
   }
 
   // ------------------------------------------------------------------ server messages
@@ -369,19 +388,26 @@ class VoiceController {
       case 'audio':
         this.headers.push(msg)
         // the wake chime (`earcon: true`) is played but is not part of the reply
-        if (!loose.earcon) this.patchAssistant((t) => ({ spoken: [...t.spoken, msg.text] }))
+        if (!loose.earcon) this.addSpoken(msg.text)
         break
       case 'audio_end':
         if (msg.interrupted) {
           this.player.stop()
           if (msg.reason !== 'cancelled') this.patchLastAssistant({ interrupted: true })
         } else {
-          if (msg.metrics) this.set({ metrics: msg.metrics })
+          if (msg.metrics) {
+            this.set({ metrics: msg.metrics })
+            this.patchLastAssistant({ metrics: msg.metrics })
+          }
           if (this.s.wakeMode) {
             const ms = followUpMs()
             this.set({ followUpUntil: Date.now() + ms, followUpMs: ms })
           }
         }
+        break
+      case 'audio_stop':
+        this.player.stop()
+        this.patchLastAssistant({ interrupted: true })
         break
       case 'done':
         this.patchLastAssistant((t) => ({
@@ -426,6 +452,13 @@ class VoiceController {
     }
     turns[turns.length - 1] = { ...last, ...fn(last) }
     this.set({ turns })
+  }
+
+  /** The last sentences are often spoken after the turn's `done`: they belong to that reply, not to a new one. */
+  private addSpoken(text: string): void {
+    const patch = (t: VoiceTurn) => ({ spoken: [...t.spoken, text] })
+    if (this.s.turns.at(-1)?.role === 'assistant') this.patchLastAssistant(patch)
+    else this.patchAssistant(patch)
   }
 
   private patchLastAssistant(patch: Partial<VoiceTurn> | ((t: VoiceTurn) => Partial<VoiceTurn>)): void {

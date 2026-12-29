@@ -506,6 +506,8 @@
         case "text_delta": appendReply(m.text); break;
         case "done": if (m.content) showBubble("reply", m.content); break;
         case "audio": this.pendingAudio = true; break;
+        case "audio_stop": player.stop(); break;
+        case "audio_end": if (m.interrupted) player.stop(); break;
         case "approval_request": showApproval(m); break;
         case "approval.ack": $("approval").hidden = true; break;
         case "error": if (!m.recoverable) toast("Voice", m.message); break;

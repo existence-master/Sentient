@@ -957,7 +957,14 @@ class VoiceConfig(BaseModel):
         "fp32",
         description="Kokoro model precision. fp32 (310 MB) is fastest on CPUs; int8 (88 MB) is smaller but ~4x slower.",
     )
-    vad_silence_ms: int = Field(700, ge=200, le=3000, description="Silence that ends an utterance.")
+    vad_silence_ms: int = Field(
+        700, ge=200, le=3000,
+        description="How long you can pause before Sentient takes its turn. Raise it if it cuts you off.",
+    )
+    unfinished_wait_ms: int = Field(
+        1500, ge=0, le=5000,
+        description="When you stop on a word like 'and' or 'um', wait this much longer for the rest. 0 never waits.",
+    )
     vad_min_speech_ms: int = Field(
         250, ge=50, le=2000, description="Shorter sounds (coughs, clicks) are ignored."
     )
@@ -965,7 +972,8 @@ class VoiceConfig(BaseModel):
         30.0, ge=3.0, le=120.0, description="An utterance is cut off and processed after this long."
     )
     barge_in: bool = Field(
-        True, description="Talking while Sentient speaks interrupts it (needs echo cancellation or headphones)."
+        True,
+        description="Talking while Sentient speaks interrupts it. A 'mhm', a cough or its own voice from the speakers doesn't."
     )
     tts_first_clause_chars: int = Field(
         40,

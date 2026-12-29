@@ -1,0 +1,193 @@
+"""Turn-taking in voice conversations (#168)."""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from sentient.voice.audio import pcm16_to_wav
+from sentient.voice.turns import Spoken, stops_mid_thought, what_was_it, without_echo, words
+from tests.conftest import tool_call
+from tests.voice.conftest import SlowProvider, collect_until, frames, recv, silence, tone, types
+from tests.voice.test_ws_voice import _speak, _start
+
+PLAYING = words("The meeting with Ana is at three and the room is on the second floor")
+
+
+@pytest.mark.parametrize("text, sound", [
+    ("Mm-hmm.", "backchannel"), ("Uh-huh", "backchannel"), ("M-m-h-m.", "backchannel"), ("Yeah.", "backchannel"), ("Okay, right.", "backchannel"), ("Yeah, it's okay.", "backchannel"),
+    ("I see.", "backchannel"), ("Thank you.", "backchannel"), ("", "nothing"), (" ... ", "nothing"),
+    ("Stop.", "user"), ("No", "user"), ("Yeah, but not that one", "user"), ("Okay stop", "user"), ("what about the room", "user"),
+    ("meeting with Anna is at three", "echo"), ("the second floor", "echo"), ("the sec and floor", "echo"), ("book the big room please", "user"),
+])
+def test_what_a_sound_over_a_reply_was(text, sound):
+    assert what_was_it(text, PLAYING, asked=False) == sound
+
+
+def test_yes_is_an_answer_after_a_question_but_not_when_it_is_an_echo():
+    question = words("I need your approval to send this. Say yes or no.")
+    assert what_was_it("Yeah.", PLAYING, asked=True) == "user"
+    assert what_was_it("yes or no", question, asked=True) == "echo" == what_was_it("yes", question, asked=True)
+    assert what_was_it("yes", [], asked=True) == "user"
+
+
+def test_sentients_own_words_are_not_put_in_the_users_mouth():
+    assert without_echo("The room is on the second floor. Wait, what about tomorrow?", PLAYING) == "Wait, what about tomorrow?"
+    assert without_echo("What about the room?", PLAYING) == "What about the room?"
+
+
+def test_a_stop_in_the_middle_of_an_echo_is_heard():
+    heard = "is on the second floor stop and it has a big screen"
+    playing = words("The room is on the second floor, and it has a big screen.")
+    assert what_was_it(heard, playing, asked=False) == "user"
+    assert without_echo(heard, playing) == "Stop."
+    # its own "stop", or one misheard from "top", is still an echo
+    assert what_was_it("the second floor stop", [*playing, "stop"], asked=False) == "echo"
+    assert what_was_it("room is on the stop floor", ["room", "is", "on", "the", "top", "floor"], asked=False) == "echo"
+
+
+@pytest.mark.parametrize("text, more", [
+    ("Remind me to call Ana and", True), ("I want, um.", True), ("Tell me about...", True),
+    ("What are you up to?", False), ("I think so.", False), ("What's that for", False), ("", False),
+])
+def test_a_sentence_that_goes_on(text, more):
+    assert stops_mid_thought(text) is more
+
+
+def test_what_is_playing_follows_the_clock():
+    said = Spoken()
+    said.add("", 0.2, 0.0)  # the chime
+    assert not said.playing(0.1) and said.until == 0.2
+    said.add("one two three four five six seven eight nine ten", 10.0, 0.0)
+    said.add("Shall I book it?", 2.0, 0.0)
+    assert said.until == pytest.approx(12.2) and said.playing(11) and not said.playing(12.3)
+    assert "one" in said.words(1, 2) and "ten" not in said.words(1, 2) and "one" not in said.words(8, 9)
+    assert "ten" in said.words(1, 2, whole=True) and "book" not in said.words(1, 2, whole=True)
+    assert not said.asked(5) and said.asked(11)
+    said.stop(5.2)
+    assert not said.playing(5.3) and said.words(0, 60) == words("one two three four five")
+
+
+# ----------------------------------------------------------------------------- over the socket
+STORY = "The meeting with Ana is at three. The room is on the second floor."
+
+
+@pytest.fixture
+def playing(voice_client):
+    """A conversation whose reply takes a long time to play, though all of it has been sent."""
+    def make(stt_texts, reply=STORY, seconds=2.5, **kwargs):
+        client = voice_client(replies=[reply, "It is noon."], stt_texts=stt_texts, **kwargs)
+
+        async def long_wav(text, voice=None):
+            client.tts.texts.append(text)
+            return pcm16_to_wav(b"\x00\x00" * int(16000 * seconds), 16000)
+
+        client.tts.synthesize = long_wav
+        return client
+    return make
+
+
+def _quiet(ws) -> list:
+    """Everything sent until the engine has nothing left to do."""
+    time.sleep(0.4)
+    ws.send_json({"type": "ping"})
+    return collect_until(ws, lambda m: m["type"] == "pong")
+
+
+@pytest.mark.parametrize("heard", ["Mm-hmm.", "yeah", "", "meeting with Ana is at three"])
+def test_sounds_that_are_no_request_leave_the_reply_alone(playing, heard):
+    client = playing([heard] * 6)
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+        _speak(ws, ms=500, tail_ms=900)
+        after = _quiet(ws)
+    assert not {"transcript", "audio_stop", "done"} & set(types(after))
+
+
+def test_real_words_stop_what_is_still_playing_before_the_sentence_ends(playing):
+    client = playing(["what about to", "what about tomorrow"])
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+        for f in frames(silence(200) + tone(600)):  # still talking
+            ws.send_bytes(f)
+        stop = collect_until(ws, lambda m: m["type"] == "audio_stop")[-1]
+        assert stop["reason"] == "barge_in"
+        for f in frames(tone(300) + silence(900)):
+            ws.send_bytes(f)
+        assert collect_until(ws, lambda m: m["type"] == "transcript")[-1]["text"] == "what about tomorrow"
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+
+
+def test_yes_to_a_question_is_heard_while_it_is_still_playing(playing):
+    client = playing(["Yeah.", "Yeah."], reply="The room is free. Shall I book it?", seconds=1.0)
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "is the room free"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+        time.sleep(1.1)  # the question is being played now
+        _speak(ws, ms=400, tail_ms=900)
+        assert collect_until(ws, lambda m: m["type"] == "transcript")[-1]["text"] == "Yeah."
+
+
+def test_a_cough_does_not_cancel_the_request_being_worked_on(voice_client):
+    llm = SlowProvider(replies=["This is a long story that keeps going and going. " * 3], chunk_delay=0.02)
+    client = voice_client(llm=llm, stt_texts=[""])
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "tell me a story"})
+        collect_until(ws, lambda m: m["type"] == "text_delta")
+        _speak(ws, ms=400, tail_ms=900)
+        done = collect_until(ws, lambda m: m["type"] == "done")[-1]
+    assert not done.get("cancelled")
+
+
+def test_an_echo_of_the_question_approves_nothing(playing):
+    client = playing(["Say yes or no.", "Yes."], reply=[tool_call("current_datetime")], seconds=1.5, approvals="always")
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "what time is it"})
+        collect_until(ws, lambda m: m["type"] == "audio")
+        recv(ws)
+        _speak(ws, ms=500, tail_ms=900)
+        assert "approval.ack" not in types(_quiet(ws))
+        time.sleep(3)  # the question has long been played
+        _speak(ws, ms=500, tail_ms=900)
+        assert collect_until(ws, lambda m: m["type"] == "approval.ack")[-1]["resolved"]
+        rest = collect_until(ws, lambda m: m["type"] == "audio_end")
+        assert not rest[-1].get("interrupted") and client.tts.texts[-1] == "It is noon."
+
+
+def test_a_pause_after_and_is_not_the_end(voice_client):
+    client = voice_client(stt_texts=["Remind me to call Ana and", "Bob."], voice={"unfinished_wait_ms": 3000})
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        _speak(ws, ms=500, tail_ms=900)
+        assert "transcript" not in types(_quiet(ws))
+        _speak(ws, ms=400, tail_ms=900)
+        items = collect_until(ws, lambda m: m["type"] == "transcript")
+        end = collect_until(ws, lambda m: m["type"] == "audio_end")[-1]
+    assert items[-1]["text"] == "Remind me to call Ana and Bob." and "done" not in types(items)
+    assert end["metrics"]["wait_ms"] == 700 and end["metrics"]["first_audio_ms"] >= 0
+
+
+def test_nothing_more_after_and_goes_ahead(voice_client):
+    client = voice_client(stt_texts=["Call Ana and"], voice={"unfinished_wait_ms": 200})
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        _speak(ws, ms=500, tail_ms=900)
+        assert collect_until(ws, lambda m: m["type"] == "transcript")[-1]["text"] == "Call Ana and"
+
+
+def test_a_pause_shorter_than_the_setting_does_not_end_the_turn(voice_client):
+    client = voice_client(stt_texts=["one request"], voice={"vad_silence_ms": 1200})
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        for f in frames(silence(200) + tone(500) + silence(1000) + tone(500) + silence(1400)):
+            ws.send_bytes(f)
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+    assert len(client.stt.calls) == 1
