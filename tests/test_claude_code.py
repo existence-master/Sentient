@@ -22,7 +22,14 @@ import pytest
 from sentient.app import SentientApp
 from sentient.llm import claude_code, meter
 from sentient.llm.claude_code_tools import NOT_HERE, handle
-from sentient.llm.events import ApprovalRequest, Done, Error, TextDelta, ToolCallEvent, ToolResultEvent
+from sentient.llm.events import (
+    ApprovalRequest,
+    Done,
+    Error,
+    TextDelta,
+    ToolCallEvent,
+    ToolResultEvent,
+)
 from sentient.llm.provider import LiteLLMProvider, ModelRefused, ProviderError, Stopped
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from tests.conftest import FakeProvider
