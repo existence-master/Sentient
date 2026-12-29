@@ -523,8 +523,9 @@ SAVED_JOB = "Maya works at a tech startup in Bangalore."  # the config's user_na
 
 def _remember_answers(llm) -> list[dict]:
     """Every answer the model read from memory_remember, once each, in order."""
-    rows = [m["content"] for call in llm.calls for m in call["messages"]
-            if m.get("role") == "tool" and m.get("tool_call_id") == "call_memory_remember"]
+    messages = [m for call in llm.calls for m in call["messages"]]
+    ids = {tc["id"] for m in messages for tc in m.get("tool_calls") or [] if tc["function"]["name"] == "memory_remember"}
+    rows = [m["content"] for m in messages if m.get("role") == "tool" and m.get("tool_call_id") in ids]
     return [json.loads(row) for row in dict.fromkeys(rows)]
 
 

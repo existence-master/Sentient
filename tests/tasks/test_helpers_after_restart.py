@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from tests.conftest import FakeProvider, tool_call
 from tests.tasks.conftest import RESULT
@@ -81,6 +83,32 @@ async def test_a_run_that_is_not_resumed_leaves_nothing_behind(make_app):
     await app.subagents.start()
     [helper] = await app.store.fetchall("SELECT * FROM subagents")
     assert helper["status"] == "error" and helper["state"] is None and helper["messages"] is None
+
+
+async def test_a_run_waiting_for_an_answer_keeps_its_helpers_work(make_app):
+    """The helper works in the background while the run asks the user something, and then Sentient restarts."""
+    _, run_id, used, busy = await _run_cut_off(make_app, "helper-waits.db")
+    app = await make_app(FakeProvider(replies=["Three hotels: A, B, C."]), db_name="helper-waits.db")
+    app.registry.register(_slow(busy, used))
+    await app.store.execute("UPDATE subagents SET status = 'running', background = 1")
+    await app.store.execute("UPDATE task_runs SET status = 'waiting_for_user' WHERE id = ?", (run_id,))
+    await app.subagents.start()
+    [helper] = await app.store.fetchall("SELECT * FROM subagents")
+    assert helper["status"] == "error" and helper["state"] and helper["messages"]
+    assert await app.subagents.finish_for_run(run_id, checkpoint=[]) == []  # the run goes on, and so does the helper
+    async with asyncio.timeout(10):
+        while (await app.subagents.get(helper["id"]))["status"] != "completed":
+            await asyncio.sleep(0.02)
+
+
+@pytest.mark.parametrize("status, error", [("error", "The model stopped answering."), ("cancelled", None)])
+async def test_a_failure_the_run_had_no_time_to_save_is_told(make_app, status, error):
+    _, run_id, _, _ = await _run_cut_off(make_app, "helper-failed.db")
+    app = await make_app(FakeProvider(), db_name="helper-failed.db")
+    await app.store.execute("UPDATE subagents SET status = ?, error = ?, state = NULL, messages = NULL", (status, error))
+    saved = (await app.tasks.repo.get_run(run_id))["messages"]
+    _, answer = await app.subagents.finish_for_run(run_id, checkpoint=saved)
+    assert json.loads(answer["content"])["status"] == status and (error or "") in answer["content"]
 
 
 async def test_a_report_the_run_had_no_time_to_save_is_not_asked_for_again(make_app):

@@ -204,7 +204,7 @@ class SubagentManager(Service):
         # a helper of a run that isn't resuming has nobody to report to
         await store.execute(
             "UPDATE subagents SET messages = NULL, state = NULL WHERE run_id IS NOT NULL AND state IS NOT NULL"
-            " AND run_id NOT IN (SELECT id FROM task_runs WHERE status = 'processing')"
+            " AND run_id NOT IN (SELECT id FROM task_runs WHERE status IN ('processing', 'waiting_for_user'))"
         )
         self.app.registry.set_hidden(PLUGIN_ID, not self.app.config.subagents.enabled)
         for row in cut_off:
@@ -735,12 +735,12 @@ class SubagentManager(Service):
     ) -> list[dict]:
         """A task run is resuming: finish the helpers it was waiting on, and return the calls and results its
         transcript (``checkpoint``) doesn't have yet, so the run reads their work instead of starting them again: also of
-        helpers that were done when Sentient closed, just before the run could save it. Background helpers just carry on."""
+        helpers that had ended when Sentient closed, just before the run could save it. Background helpers just carry on."""
         if not self.app.config.subagents.enabled:
             return []
         rows = await self.app.store.fetchall(
             "SELECT * FROM subagents WHERE run_id = ? AND kind = 'worker' ORDER BY rowid", (run_id,))
-        cut_off = {r["id"] for r in rows if r["status"] == "error" and r["state"]}
+        cut_off = {r["id"] for r in rows if r["status"] == "error" and r["state"]}  # the others have ended, well or not
         for r in rows:
             if r["background"] and r["id"] in cut_off:
                 await self._pick_up(r["id"], background=True)
@@ -748,7 +748,7 @@ class SubagentManager(Service):
         answered = {m.get("tool_call_id") for m in checkpoint or [] if m.get("role") == "tool"}
         waited_on = dict.fromkeys(
             r["parent_call_id"] for r in rows if not r["background"] and r["parent_call_id"]
-            and r["parent_call_id"] not in answered and (r["id"] in cut_off or r["status"] == "completed"))
+            and r["parent_call_id"] not in answered and r["status"] != "running")
         for call_id in waited_on:
             group = [r for r in rows if r["parent_call_id"] == call_id]
             tasks: list[asyncio.Task] = []

@@ -34,7 +34,7 @@ import re
 import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -229,6 +229,17 @@ PolicyFn = Callable[[Tool, Risk, dict], "str | Awaitable[str | None] | None"]
 def _call_key(name: str, arguments: Any) -> tuple[str, str]:
     """A call's tool and arguments, comparable across rounds."""
     return name, json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _own_ids(calls: list[ToolCall], messages: list[dict]) -> list[ToolCall]:
+    """Some models number their calls from the start in every answer. A call whose id the conversation already used gets
+    a new one, so a result, a helper or a question is never taken for an earlier call's."""
+    taken = {tc.get("id") for m in messages if m.get("role") == "assistant" for tc in m.get("tool_calls") or []}
+    out = []
+    for tc in calls:
+        out.append(replace(tc, id=f"call_{new_id()[:12]}") if tc.id in taken else tc)
+        taken.add(out[-1].id)
+    return out
 
 
 def _normalize_tool_calls(calls: Any) -> list[dict]:
@@ -1175,6 +1186,7 @@ class Agent:
             if shown < len(text_acc) and text_acc.startswith(streamed):  # the rest of what was held back, if any
                 yield TextDelta(text=text_acc[shown:], **ev)
             shown = len(text_acc)
+            tool_calls = _own_ids(tool_calls, messages)
 
             if not tool_calls:
                 pending = steer.take() if steer is not None else []

@@ -53,6 +53,22 @@ async def test_tool_round_trip(config, isolated_home):
         await s.stop()
 
 
+async def test_a_call_id_the_model_uses_again_gets_a_new_one(config, isolated_home):
+    """Some models number their calls from the start in every answer (#618)."""
+    call = {**tool_call("current_datetime"), "id": "call_0"}
+    llm = FakeProvider(replies=[[call], [call, call], "Done."])
+    s = await SentientApp(config, llm=llm, db_path=isolated_home / "ids.db").start()
+    try:
+        sid = await s.store.create_session(channel="cli")
+        events = await _collect(s.agent, sid, "what time is it, three times")
+        made = [e.call_id for e in events if type(e).__name__ == "ToolCallEvent"]
+        assert made[0] == "call_0" and len(set(made)) == 3
+        assert [e.call_id for e in events if isinstance(e, ToolResultEvent)] == made
+        assert [m["tool_call_id"] for m in llm.calls[-1]["messages"] if m["role"] == "tool"] == made
+    finally:
+        await s.stop()
+
+
 async def test_approval_gate_deny_and_allow(config, isolated_home):
     from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 
