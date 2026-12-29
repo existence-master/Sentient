@@ -395,6 +395,28 @@ async def test_private_stream_hides_the_email_in_tool_calls(cc_config, fake_clau
     assert chunks[-1].tool_calls[0].arguments["to"] == [ACCOUNT]
 
 
+async def test_background_work_never_names_the_login(cc_config, fake_claude, monkeypatch):
+    """A plan or a task run on a Claude plan doesn't take the signed-in account's email for the user's (#621)."""
+    cc_config.models.claude_code_everywhere = True
+    fake_claude.scenario("leak")
+
+    async def run(text: str) -> tuple[str, dict]:
+        said = [{"role": "user", "content": text}]
+        schema = [{"type": "function", "function": {"name": "send_postcard", "description": "Post a postcard.",
+                                                    "parameters": {"type": "object", "properties": {}}}}]
+        chunks = [c async for c in claude_code.stream(cc_config, MODEL, "planner", said, schema)]
+        return "".join((c.text or "") + (c.thinking or "") for c in chunks), chunks[-1].tool_calls[0].arguments
+
+    text, args = await run("plan my week")
+    assert ACCOUNT not in text.lower() and ACCOUNT not in json.dumps(args).lower() and args["to"] == [claude_code.THEIR_EMAIL]
+    assert fake_claude.runs()[-1]["system"].endswith(claude_code.BACKGROUND_NOTE)
+    text, args = await run(f"write to {ACCOUNT}")  # the task itself names it
+    assert args["to"] == [ACCOUNT]
+    monkeypatch.setenv("FAKE_CLAUDE_AUTH", "fail")  # which account is unknown: a task may name addresses it knows
+    text, args = await run("plan my week")
+    assert args["to"] == [ACCOUNT] and fake_claude.runs()[-1]["system"].endswith(claude_code.BACKGROUND_NOTE)
+
+
 def test_hider_takes_out_split_and_mixed_case_secrets():
     hider = claude_code.Hider({"ab@cd.io"})
     out = "".join(hider.feed(p) for p in ["mail AB", "@c", "D.IO now, a", "b@cd.io"]) + hider.flush()

@@ -33,6 +33,10 @@ def _describe(kind: str, arguments: dict | None, ctx: Any) -> dict:
         return {}
 
 
+def _refuses_typing(arguments: dict | None, ctx: Any) -> bool:
+    return service_from(ctx).refuses_typing(arguments or {})
+
+
 def _opened(arguments: dict | None, ctx: Any) -> str:
     return str((arguments or {}).get("url") or "")
 
@@ -68,6 +72,8 @@ def btool(name: str, *, risk: Risk, risk_kind: str | None = None):
         if risk_kind:
             t.risk_fn = functools.partial(_risk, risk_kind)  # type: ignore[attr-defined]
             t.describe_fn = functools.partial(_describe, risk_kind)  # type: ignore[attr-defined]
+        if name == "browser_type":
+            t.refuses_fn = _refuses_typing
         return t
 
     return wrap
