@@ -67,7 +67,7 @@ SendJSON = Callable[[dict[str, Any]], Awaitable[None]]
 SendBytes = Callable[[bytes], Awaitable[None]]
 Abort = Callable[[], Awaitable[None]]
 
-BARGE_IN_MS = 300  # voiced audio needed to count as talking
+ECHO_END_MS = 1000  # of a part that was an echo: this much at its end is not taken for one
 # Over a reply, look at the words after this much voiced audio, then after this much more; each look is a transcription
 RECHECK_MS = (500, 500, 1000)
 PAUSE_MS = 240     # and once at a pause: then the last word is whole
@@ -166,6 +166,7 @@ class VoiceSession:
         self._checks = 0
         self._checked_ms = 0
         self._checking = self._checked_pause = False
+        self._echo_ms = 0  # how much of the breath, from its start, was Sentient's own voice
         self._judge_lock = asyncio.Lock()
         self._judging: _Judging | None = None  # speech over a reply that is being transcribed
         self._requests = 0  # counts what the user asked, spoken or typed, in the order it was asked
@@ -266,6 +267,10 @@ class VoiceSession:
     async def start(self, msg: dict[str, Any]) -> None:
         if self._turn is not None:
             await self._cancel_turn()
+        self._current = self._next_request()  # what was said in the conversation before is not a request in this one
+        self._judging = None
+        for t in list(self._stop_side):
+            t.cancel()
         self._cancel_follow_up()
         self._close_wake()
         try:
@@ -379,16 +384,14 @@ class VoiceSession:
             self._breath += 1
             self._over_reply = self._can_be_heard()
             self._checked_pause = False
-            self._checks = self._checked_ms = 0
+            self._checks = self._checked_ms = self._echo_ms = 0
         if self.state == "standby":
             await self._standby_audio(pcm16, events)
             return
         # not while an approval waits: that is an answer to the question, and what follows it should still be heard
         if self.service.config.barge_in and self.vad.in_speech and not self._approvals and self._can_be_heard():
-            if self._over_reply:
-                self._look_who_is_talking()
-            elif self.vad.voiced_ms >= BARGE_IN_MS:  # the user was already talking when the reply began
-                await self._cut_in()
+            self._over_reply = True  # also a sound that began before the reply: it may be a noise
+            self._look_who_is_talking()
         for ev in events:
             if ev.kind == "utterance":
                 await self._on_utterance(ev.pcm, wait_ms=self.vad.silence_ms if ev.reason == "silence" else 0)
@@ -609,9 +612,16 @@ class VoiceSession:
             heard = heard[:-1]
             if len(heard) < 2:
                 return
-        if self._sound(" ".join(heard), began) == "user":
-            self.vad.drop_speech_before(before_ms)
-            self._speech_at = began
+        sound = self._sound(" ".join(heard), began)
+        if sound == "echo" and before_ms <= self._echo_ms:  # nothing unknown in between
+            # all but the end, where the user may have started to talk
+            self._echo_ms = max(self._echo_ms, before_ms + int(len(pcm) / 2 / self.sample_rate * 1000) - ECHO_END_MS)
+        elif sound == "user":
+            # only what is known to be an echo goes: "Don't" may have come before the part that was checked
+            echo = min(before_ms, self._echo_ms)
+            self.vad.drop_speech_before(echo)
+            self._speech_at += echo / 1000
+            self._echo_ms = 0
             await self._cut_in()
 
     async def _cut_in(self) -> None:
@@ -648,6 +658,8 @@ class VoiceSession:
                 await self._answer_approval(text)
                 return
             await self._cut_in()
+            if request < self._current:  # or while the client was told to stop
+                return
             if not deliberate:
                 text = without_echo(text, self._spoken.words(began, time.monotonic(), whole=True))
             heard = {"wait_ms": wait_ms, "audio_ms": int(len(pcm) / 2 / self.sample_rate * 1000), "stt_ms": stt_ms}
@@ -755,7 +767,7 @@ class VoiceSession:
         try:
             await self.set_state("listening")
             await asyncio.sleep(wait)
-            while self.vad is not None and self.vad.in_speech:
+            while self.vad is not None and self.vad.in_speech and not self.closed:  # no more audio comes after that
                 await asyncio.sleep(0.05)
         finally:
             self._unfinished = ""
@@ -917,8 +929,11 @@ class VoiceSession:
             if self._speaker is not None and not self._speaker.done():
                 self._speaker.cancel()
         self._cancel_follow_up()
+        # what the user just asked over a reply is still answered and saved, like a request that got one step further
+        asked = self._judging.task if self._judging is not None and not cancel_turn and not self._approvals else None
         for t in list(self._side):
-            t.cancel()
+            if t is not asked:
+                t.cancel()
         await self.set_state("idle")
         self._close_wake()
         self.closed = True

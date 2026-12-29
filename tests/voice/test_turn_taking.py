@@ -243,3 +243,105 @@ def test_a_pause_shorter_than_the_setting_does_not_end_the_turn(voice_client):
             ws.send_bytes(f)
         collect_until(ws, lambda m: m["type"] == "audio_end")
     assert len(client.stt.calls) == 1
+
+
+def _saved(client, session_id: str) -> list[str]:
+    """What the user asked in a chat, once nothing is running any more."""
+    asked: list[str] = []
+    for _ in range(40):
+        rows = client.get(f"/api/sessions/{session_id}/messages").json()
+        rows = rows if isinstance(rows, list) else rows["messages"]
+        asked = [m["content"] for m in rows if m["role"] == "user"]
+        if len(asked) > 1 and rows[-1]["role"] == "assistant":
+            break
+        time.sleep(0.1)
+    return asked
+
+
+def test_a_noise_that_began_before_the_reply_does_not_stop_it(voice_client):
+    llm = SlowProvider(replies=["The meeting is at three. " * 6], chunk_delay=0.03)
+    client = voice_client(llm=llm, stt_texts=[""] * 9)
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        for f in frames(silence(200) + tone(200)):
+            ws.send_bytes(f)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        items = collect_until(ws, lambda m: m["type"] == "audio")
+        for f in frames(tone(700) + silence(900)):
+            ws.send_bytes(f)
+        items += collect_until(ws, lambda m: m["type"] == "audio_end") + _quiet(ws)
+    assert "audio_stop" not in types(items) and not any(isinstance(m, dict) and m.get("interrupted") for m in items)
+
+
+def test_a_typed_request_that_comes_while_the_reply_is_stopped_wins(playing, monkeypatch):
+    client = playing(["Book the big room for me."] * 9)
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+        (session,) = client.core.voice.sessions
+        monkeypatch.setattr(session, "_look_who_is_talking", lambda: None)
+        cut_in = session._cut_in
+
+        async def slow_cut_in():
+            await cut_in()
+            await session._begin(None, text="what time is it")
+
+        monkeypatch.setattr(session, "_cut_in", slow_cut_in)
+        _speak(ws, ms=400, tail_ms=900)
+        items = collect_until(ws, lambda m: m["type"] == "audio_end") + _quiet(ws)
+    assert [m["text"] for m in items if isinstance(m, dict) and m["type"] == "transcript"] == ["what time is it"]
+
+
+def test_speech_from_the_conversation_before_is_not_asked_in_a_new_one(playing):
+    client = playing(["Book the big room for me."] * 9)
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+        client.stt.delay = 0.6
+        _speak(ws, ms=400, tail_ms=900)
+        ws.send_json({"type": "start", "sample_rate": 16000})
+        collect_until(ws, lambda m: m["type"] == "ready")
+        time.sleep(1)
+        assert "transcript" not in types(_quiet(ws))
+
+
+@pytest.mark.parametrize("unfinished", [False, True])
+def test_a_request_over_a_reply_is_saved_when_the_socket_drops(playing, unfinished):
+    said = "Remind me to call Ana and" if unfinished else "Book the big room for me."
+    client = playing([said] * 9, voice={"unfinished_wait_ms": 300})
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        ready = _start(ws)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+        client.stt.delay = 0.0 if unfinished else 0.6
+        _speak(ws, ms=400, tail_ms=900)
+        if unfinished:  # and the next breath began, but its end never comes
+            collect_until(ws, lambda m: m["type"] == "voice_state" or m.get("state") == "listening" or m["type"] == "audio_stop")
+            for f in frames(tone(300)):
+                ws.send_bytes(f)
+        ws.send_json({"type": "ping"})
+        collect_until(ws, lambda m: m["type"] == "pong")
+    assert _saved(client, ready["session_id"]) == ["tell me about today", said]
+
+
+def test_a_first_word_nobody_could_place_is_kept(playing, monkeypatch):
+    client = playing(["Don't", "book the big", "book the big room for me today"] + ["Don't book the big room"] * 9, seconds=6)
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        collect_until(ws, lambda m: m["type"] == "audio_end")
+        (session,) = client.core.voice.sessions
+        real, clear = session._sound, []  # nothing is clear until four seconds in, then everything is
+
+        def sound(text, began):
+            clear.extend([True] if session.vad.voiced_ms >= 4000 else [])
+            return real(text, began) if clear else "nothing"
+
+        monkeypatch.setattr(session, "_sound", sound)
+        for f in frames(silence(200) + tone(4600) + silence(900)):
+            ws.send_bytes(f)
+            time.sleep(0.001)
+        collect_until(ws, lambda m: m["type"] == "transcript")
+    assert max(size for size, _ in client.stt.calls) / 32 >= 4600  # the whole breath, not only its last three seconds
