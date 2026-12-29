@@ -3022,7 +3022,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   `launch` profile and can't be renamed or deleted.
   - `launch`: a persistent Playwright context on `~/.sentient/browser/profiles/<name>` (its own cookies, storage and
     sign-ins), driven through an installed Edge or Chrome (`engine` empty uses `browser.engine`; auto: Edge, then
-    Chrome). Edge is started so that it doesn't sign the profile in by itself with the account Windows uses. Older versions' `~/.sentient/browser/profile` moves to `profiles/default` on first use (if it can't be
+    Chrome). Edge is started so that it doesn't sign the profile in by itself with the account Windows uses, or copy
+    Windows' old browsing history and favorites into it. Older versions' `~/.sentient/browser/profile` moves to `profiles/default` on first use (if it can't be
     moved, it keeps being used). Starts on the first tool call, hidden unless `browser.headless` is false, one window
     with tabs, closes itself after `browser.idle_minutes` without use (not while visible).
     Site storage (localStorage, where many sites keep a sign-in) is made durable before a launched profile closes

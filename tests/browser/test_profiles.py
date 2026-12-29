@@ -411,9 +411,12 @@ async def test_launched_browsers_commit_site_storage_quickly(monkeypatch):
         await svc._launch_persistent(BrowserProfileConfig(), headless=True)
     assert browser_service.STORAGE_FLAG in seen["args"]
     assert seen["accept_downloads"] is True
-    # Edge signs a new profile in with the Windows account unless told not to (#631)
+    # Edge signs a new profile in with the Windows account and copies old history into it unless told not to (#631)
     assert [a for a in seen["args"] if a.startswith("--disable-features=")] == [
-        "--disable-features=" + ",".join((*browser_service.PLAYWRIGHT_DISABLES, "msImplicitSignin"))
+        "--disable-features="
+        + ",".join(
+            (*browser_service.PLAYWRIGHT_DISABLES, "msImplicitSignin", "msEdgeOnRampImport", "msEdgeImportOEMFavorites")
+        )
     ]
     monkeypatch.setattr(browser_service, "installed_engines", lambda pref="auto": ["chrome"])
     with pytest.raises(BrowserError):
