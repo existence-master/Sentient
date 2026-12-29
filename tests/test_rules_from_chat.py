@@ -464,6 +464,40 @@ async def test_each_app_is_narrowed_by_its_own_instruction(config, isolated_home
         await s.stop()
 
 
+def test_an_app_the_user_names_keeps_its_place_among_many_tools():
+    """#623: one more email tool pushed Slack off the list, and "never use Slack" was dropped without a word."""
+    def app(plugin: str, *names: str) -> list:
+        async def run(ctx: ToolContext) -> str:
+            """Delete old emails and messages."""
+            return ""
+
+        out = [tool(n, risk=Risk.send)(run) for n in names]
+        for t in out:
+            t.plugin = plugin
+        return out
+
+    tools = [*app("gmail", *(f"gmail_delete_{i}" for i in range(20))), *app("mail", *(f"mail_delete_{i}" for i in range(20))),
+             *app("slack", "slack_look", "slack_post", "slack_more")]
+    found = candidate_tools("never delete my emails and never use Slack", tools, {"gmail": "Gmail", "mail": "Email", "slack": "Slack"})
+    assert len(found) == 24 and {"gmail", "mail", "slack"} == {t.plugin for t in found}
+
+
+def test_every_app_the_user_names_keeps_one_tool_before_any_keeps_two():
+    async def run(ctx: ToolContext) -> str:
+        """Do things."""
+        return ""
+
+    apps = [f"app{chr(97 + i)}" for i in range(13)]
+    tools = []
+    for app in apps:
+        for n in ("delete", "remove"):
+            t = tool(f"{app}_{n}", risk=Risk.read if app == "appm" else Risk.send)(run)
+            t.plugin = app
+            tools.append(t)
+    found = candidate_tools("never use " + ", ".join(apps), tools, {a: a for a in apps})
+    assert len(found) == 24 and {t.plugin for t in found} == set(apps)
+
+
 async def test_a_whole_app_never_also_covers_its_allowed_tools(config, isolated_home):
     """A tool's own rule beats its app's, so accepting "Never: Mail" tightens a tool set to Allow as well."""
     log: list[str] = []

@@ -155,11 +155,12 @@ def main() -> int:
               "parent_tool_use_id": None})
         emit({"type": "result", "subtype": "success", "is_error": False, "result": "".join(pieces), "usage": usage})
         return 0
-    if scenario == "tools" and "<tool_result" not in prompt:
+    if scenario in {"tools", "plain_name", "wrong_name"} and "<tool_result" not in prompt:
         emit({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_t"}}})
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
                                                 "delta": {"type": "text_delta", "text": "Sending it now."}}})
-        call = {"type": "tool_use", "id": "toolu_1", "name": "mcp__sentient__send_postcard", "input": {"text": "hi"}}
+        name = {"tools": "mcp__sentient__send_postcard", "plain_name": "send_postcard", "wrong_name": "Bash"}[scenario]
+        call = {"type": "tool_use", "id": "toolu_1", "name": name, "input": {"text": "hi"}}
         emit({"type": "assistant", "message": {"id": "msg_t", "content": [{"type": "text", "text": "Sending it now."}, call],
                                                "usage": usage}, "parent_tool_use_id": None})
         emit({"type": "user", "message": {"role": "user", "content": [
@@ -167,7 +168,7 @@ def main() -> int:
             "parent_tool_use_id": None})
         emit({"type": "result", "subtype": "error_max_turns", "is_error": True, "errors": ["Reached max turns (1)"]})
         return 1
-    reply = (["All done, ", "the postcard is on its way."] if scenario == "tools"
+    reply = (["All done, ", "the postcard is on its way."] if scenario in {"tools", "plain_name"}
              else ['Here it is: {"facts": ', '["Maya likes chai"]}'] if scenario == "json"
              else ["Hello ", "from Claude"])
     emit({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_1"}}})

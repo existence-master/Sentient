@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 import aioimaplib
 
+from sentient.integrations import attachments as files
 from sentient.integrations import inbox, mail, redact
 from sentient.integrations.base import (
     IntegrationError,
@@ -606,6 +607,25 @@ async def email_imap_read(ctx: ToolContext, message_id: str, mailbox: str = "INB
     return item
 
 
+@itool(PID, "email_imap_read_attachment")
+async def email_imap_read_attachment(ctx: ToolContext, message_id: str, attachment: str = "", mailbox: str = "INBOX",
+                                     max_chars: int = 20000) -> dict:
+    """Read an email's attachment as text: PDF, Word, CSV and text files. `attachment` is its file name from
+    email_imap_read, or its number (1 is the first); leave it out when there is only one."""
+    c = await creds(ctx, PID)
+    mgr = manager_from(ctx)
+    filters, hide = await mgr.get_privacy_filters(PID), redact.enabled(mgr)
+    row = await _fetch_one(c, message_id, mailbox)
+    email = normalize_raw(row["uid"], row["raw"], row["flags"], mailbox=mailbox, body_chars=None, hide_codes=False)
+    if email_blocked(email, filters):
+        return {"error": "This email is hidden by your privacy filters."}
+    msg = parse_message(row["raw"])
+    listed, parts = attachments(msg), list(msg.iter_attachments())
+    file = files.pick(listed, attachment)
+    data = next((p.get_payload(decode=True) or b"" for f, p in zip(listed, parts, strict=False) if f is file), b"")
+    return await files.read(file, data, email=email, filters=filters, hide_codes=hide, max_chars=max_chars)
+
+
 @itool(PID, "email_imap_send", risk=Risk.send, outcome="email")
 async def email_imap_send(ctx: ToolContext, to: str, subject: str, body: str, cc: str | None = None,
                           bcc: str | None = None, reply_to_message_id: str | None = None) -> dict:
@@ -871,7 +891,8 @@ class EmailImapPlugin(IntegrationPlugin):
         SetupField("smtp_port", "SMTP port", required=False, placeholder="465",
                    help="Usually 465 or 587."),
     ]
-    tools = [email_imap_search, email_imap_read, email_imap_send, email_imap_reply, email_imap_forward]
+    tools = [email_imap_search, email_imap_read, email_imap_read_attachment, email_imap_send, email_imap_reply,
+             email_imap_forward]
 
     async def validate(self, fields: dict[str, str], mgr: IntegrationManager) -> tuple[dict, str | None]:
         await super().validate(fields, mgr)  # required fields

@@ -251,7 +251,7 @@ export function WakeWordSection({ query }: SectionProps) {
               <div className="min-w-0 flex-1 text-sm">
                 <span className="font-medium text-fg">Wake word detector</span>
                 <span className="ml-2 text-xs text-fg-subtle">
-                  {wake.engine === 'openwakeword' ? 'Lighter detector' : 'Small speech model'} · {wake.ready ? 'ready' : 'loads when first needed'}
+                  {wake.engine === 'openwakeword' ? 'Lighter detector' : 'Small speech model'} {wake.ready ? '· ready' : !wake.error && '· loads when first needed'}
                 </span>
                 {wake.error && <div className="text-xs text-danger">{wake.error}</div>}
                 {prepare.error && <div className="text-xs text-danger">{prepare.error}</div>}

@@ -22,7 +22,14 @@ import pytest
 from sentient.app import SentientApp
 from sentient.llm import claude_code, meter
 from sentient.llm.claude_code_tools import NOT_HERE, handle
-from sentient.llm.events import ApprovalRequest, Done, TextDelta, ToolResultEvent
+from sentient.llm.events import (
+    ApprovalRequest,
+    Done,
+    Error,
+    TextDelta,
+    ToolCallEvent,
+    ToolResultEvent,
+)
 from sentient.llm.provider import LiteLLMProvider, ModelRefused, ProviderError, Stopped
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from tests.conftest import FakeProvider
@@ -223,7 +230,36 @@ async def test_tool_call_runs_in_sentient_with_approval(make_app, fake_claude, c
     assert first["bridge_call"]["isError"] is True and first["bridge_call"]["content"][0]["text"] == NOT_HERE
     assert "mcp__sentient__send_postcard" in first["tools"]
     prompt = second["stdin"][0]["message"]["content"][0]["text"]
-    assert '<tool_call name="send_postcard">' in prompt and '<tool_result name="send_postcard">' in prompt
+    # under the name Claude Code offers it by: the model copies the name it sees (#626)
+    assert '<tool_call name="mcp__sentient__send_postcard">' in prompt
+    assert '<tool_result name="mcp__sentient__send_postcard">' in prompt
+
+
+async def test_a_tool_called_by_its_plain_name_still_runs(make_app, fake_claude):
+    """#626: Claude Code answers "No such tool available" and is out of turns; the call was for our tool all the same."""
+    fake_claude.scenario("plain_name")
+    app = await make_app()
+    sent: list[str] = []
+    app.registry.register(_postcards(sent))
+
+    def approve(ev):
+        if isinstance(ev, ApprovalRequest):
+            assert ev.name == "send_postcard" and sent == []  # still asked first
+            app.approvals.resolve(ev.approval_id, "allow")
+
+    events = await _turn(app, "send a postcard saying hi", approve)
+    assert sent == ["hi"] and not [e for e in events if isinstance(e, Error)]
+    assert next(e for e in events if isinstance(e, Done)).content == "All done, the postcard is on its way."
+
+
+async def test_a_tool_that_was_not_offered_never_runs(make_app, fake_claude):
+    fake_claude.scenario("wrong_name")
+    app = await make_app()
+    sent: list[str] = []
+    app.registry.register(_postcards(sent))
+    events = await _turn(app, "send a postcard saying hi")
+    assert sent == [] and any(isinstance(e, Error) for e in events)
+    assert not [e for e in events if isinstance(e, ToolCallEvent)]
 
 
 async def test_declined_tool_call_never_runs(make_app, fake_claude, cc_config):
@@ -871,6 +907,11 @@ def test_transcript_and_tool_names():
     ])
     assert shown[0] == {"name": "send_postcard", "description": "Post it.", "inputSchema": {"type": "object"}}
     assert len("mcp__sentient__" + shown[1]["name"]) <= 64 and names[shown[1]["name"]] == long
+
+    assert claude_code._called("mcp__sentient__send_postcard", names) == claude_code._called("send_postcard", names) == "send_postcard"
+    assert claude_code._called(long, names) == shown[1]["name"] and claude_code._called("Bash", names) == ""
+    _, twins = claude_code.mcp_tools([{"type": "function", "function": {"name": n}} for n in ("send.postcard", "send_postcard")])
+    assert twins[claude_code._called("send_postcard", twins)] == "send_postcard"  # not the one shown under that name
 
     system, content = claude_code.build_prompt([
         {"role": "system", "content": "Be kind."},

@@ -260,6 +260,13 @@ export function installDomainEvents(qc: QueryClient): () => void {
 
   offs.push(live.onDomain('voice.state', (e) => qc.setQueryData(['voice', 'state'], e.data.state)))
 
+  offs.push(
+    live.onDomain('voice.speech_pack', (e) => {
+      qc.setQueryData(qk.speechPack, e.data)
+      if (e.data.state === 'installed' || e.data.state === 'absent') void qc.invalidateQueries({ queryKey: qk.voiceStatus })
+    })
+  )
+
   // §10 subagents ("helpers"): background helpers finishing get a toast.
   offs.push(
     live.onDomain('subagent.updated', (e) => {
@@ -370,7 +377,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
   offs.push(
     live.onState((s) => {
       if (s === 'open' && prev === 'reconnecting') {
-        for (const key of [qk.sessions, qk.notifications, qk.tasks.all, qk.integrations.all, qk.bootstrap, qk.stop, qk.sensors, qk.modelBusy, qk.folders, deviceKeys.all, channelKeys.all, browserKeys.status, browserKeys.profiles]) {
+        for (const key of [qk.sessions, qk.notifications, qk.tasks.all, qk.integrations.all, qk.bootstrap, qk.stop, qk.sensors, qk.modelBusy, qk.folders, qk.speechPack, qk.voiceStatus, deviceKeys.all, channelKeys.all, browserKeys.status, browserKeys.profiles]) {
           void qc.invalidateQueries({ queryKey: key })
         }
       }

@@ -209,9 +209,9 @@ async def test_dictation_in_the_installed_app_never_advises_a_cloud_service(conf
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     config.voice.stt_provider = provider
     voice = SentientApp(config, llm=FakeProvider(), db_path=isolated_home / "d.db", enable_background=False).voice
-    with pytest.raises(VoiceError, match="which the installed app can't do yet"):
+    with pytest.raises(VoiceError, match="came without a speech pack"):
         await voice.dictate(WAV, "clip.wav")
-    with pytest.raises(VoiceError, match="can't listen for the wake word yet"):
+    with pytest.raises(VoiceError, match="wake word is heard on this computer"):
         await voice.make_wake_detector().prepare()
 
 

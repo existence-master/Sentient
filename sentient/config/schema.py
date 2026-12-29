@@ -866,6 +866,11 @@ class ProactivityConfig(BaseModel):
     webhook_suggestions: bool = Field(
         True, description="Also suggest actions for webhook calls that no triggered task handles."
     )
+    errands: bool = Field(
+        True,
+        description="Spot common errands in mail and calendar: flight check-in, renewals, reservations you can still "
+        "cancel, refunds, price drops, forms to fill in and invoices to send. English emails for now.",
+    )
     followups: FollowUpsConfig = Field(
         default_factory=FollowUpsConfig,
         description="Notice emails waiting on a reply (from you or to you) and offer a draft. Gmail and IMAP email.",

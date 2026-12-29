@@ -306,6 +306,15 @@ class VoiceSession:
         elif self.wake is not None and not self.wake.ready:
             self._spawn(self._prepare_wake(self.wake))
 
+    def retry_wake(self) -> None:
+        """Speech recognition arrived on this computer: listen for the wake word if that had failed."""
+        if self.closed or self.wake is None or not self.wake.error or self.wake.streaming:
+            return
+        self.wake.close()
+        self.wake = self.service.make_wake_detector()
+        if not self.wake.error:
+            self._spawn(self._prepare_wake(self.wake))
+
     async def _prepare_wake(self, detector: WakeDetector) -> None:
         try:
             await detector.prepare()

@@ -105,9 +105,8 @@
     <td width="50%" valign="top">
       <img src=".github/assets/screenshots/voice.png" alt="Voice mode">
       <h3>Voice, hands-free</h3>
-      Say "Hey Sentient", talk naturally and interrupt whenever you like. Speech recognition can run on
-      your computer when you run from source. The installed app needs a cloud speech service to listen for now, and
-      doesn't have the wake phrase yet.
+      Say "Hey Sentient", talk naturally and interrupt whenever you like. Speech recognition runs on
+      your own computer; in the installed app, download the speech pack once in Settings → Voice.
     </td>
   </tr>
   <tr>
