@@ -20,11 +20,13 @@ What a naive freeze misses, and is therefore listed explicitly below:
   * every ``sentient.*`` submodule, because tools and integration plugins are
     imported by name at runtime (``pkgutil.iter_modules`` / ``importlib``)
 
-Heavy optional extras are excluded on purpose (see EXCLUDES): voice models are
-downloaded on demand and the browser drives the user's own Edge/Chrome.
+Heavy optional extras are excluded on purpose (see EXCLUDES): the speech libraries
+are in the speech pack, a separate download (sentient-speech.spec), and the browser
+drives the user's own Edge/Chrome.
 """
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -77,6 +79,16 @@ for sql in sorted((PKG / "store" / "migrations").glob("*.sql")):  # .sql migrati
 for asset in sorted((PKG / "nodes" / "web").rglob("*")):
     if asset.is_file():
         datas.append((str(asset), str(asset.parent.relative_to(REPO))))
+
+# The speech pack this engine may download (#605): its name, size and SHA-256, written by packaging/build_speech.py.
+# Without it (Intel Macs if it can't be built there, or a local build) the app says that it has no speech pack.
+speech_pack = REPO / "packaging" / "dist" / "speech" / "pack.json"
+if speech_pack.is_file():
+    version = json.loads((REPO / "desktop" / "package.json").read_text(encoding="utf-8"))["version"]
+    if json.loads(speech_pack.read_text(encoding="utf-8"))["version"] == version:
+        datas.append((str(speech_pack), "sentient/speech"))
+    else:
+        print("[spec] the speech pack in packaging/dist is of another version: this engine is built without one")
 
 # Tools, integration plugins and channels are imported by name at runtime.
 hiddenimports += collect_submodules("sentient")
@@ -158,7 +170,7 @@ hiddenimports += [
 ]
 
 # --------------------------------------------------------------- what we leave out
-# Voice models download on demand and the browser uses the user's installed
+# The speech libraries are in the speech pack (sentient-speech.spec, #605) and the browser uses the user's installed
 # Edge/Chrome, so none of this belongs in a first-run installer. The runtime hook
 # turns an attempt to import them into a sentence the user can act on.
 EXCLUDES = [

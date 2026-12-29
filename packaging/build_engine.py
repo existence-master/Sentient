@@ -146,6 +146,21 @@ def _script_check(port: int, token: str) -> None:
     _expect_script("a check script of a task", _call(port, token, "POST", f"/api/tasks/{task}/script/test"))
 
 
+def _speech_pack_check(port: int, token: str) -> None:
+    """The engine must know exactly the speech pack that was built for it, or say plainly that it has none (#605)."""
+    status = _call(port, token, "GET", "/api/voice/speech-pack")
+    built = DIST / "speech" / "pack.json"
+    if not built.exists():
+        if status.get("state") != "unavailable" or not status.get("reason"):
+            raise SystemExit(f"an engine without a speech pack should say so, got {status}")
+        log("built without a speech pack")
+        return
+    pack = json.loads(built.read_text(encoding="utf-8"))
+    if (status.get("state"), status.get("version"), status.get("size")) != ("absent", pack["version"], pack["size"]):
+        raise SystemExit(f"the engine does not offer the speech pack {pack}:\n{status}")
+    log(f"offers the speech pack {pack['file']} ({pack['size'] / 1e6:.0f} MB)")
+
+
 def _command_checks(exe: Path) -> None:
     """The other commands started from an installed app: the tool list for Claude Code, and MCP for other apps."""
     import tempfile
@@ -215,6 +230,7 @@ def _serve_check(exe: Path) -> None:
             else:
                 raise SystemExit("frozen engine did not answer /api/health within 180 s")
             try:
+                _speech_pack_check(port, token)
                 _script_check(port, token)
             except BaseException:
                 log(f"the engine's log:\n{said()}")
