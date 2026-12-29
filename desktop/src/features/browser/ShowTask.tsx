@@ -7,7 +7,11 @@ import { errorMessage } from '@/lib/api'
 import type { BrowserRecording } from '@/lib/types'
 import { useBrowserActions } from './state'
 
-/** "Show Sentient a task" (#166): start it, watch the steps come in, then save them as a skill or throw them away. */
+/**
+ * "Show Sentient a task" (#166): start it, watch the steps come in, then save them as a skill or throw them away.
+ * The engine's status update swaps these two cards before the request returns, and mutate()'s callbacks don't run for a
+ * card that is gone. So the messages wait for mutateAsync's promise instead.
+ */
 export function ShowTask({ recording, profile, disabled }: { recording?: BrowserRecording; profile?: string; disabled?: boolean }) {
   return recording ? <Watching recording={recording} /> : <Start profile={profile} disabled={disabled} />
 }
@@ -18,12 +22,9 @@ function Start({ profile, disabled }: { profile?: string; disabled?: boolean }) 
   const start = () => {
     const raw = url.trim()
     if (!raw || disabled || startRecording.isPending) return
-    startRecording.mutate(
-      { url: /^https?:\/\//i.test(raw) ? raw : `https://${raw}`, profile },
-      {
-        onSuccess: () => toast.success('Sentient is watching', { description: 'Do the task once in the window that opened, then come back here and press Done.' }),
-        onError: (e) => toast.error("Couldn't start", { description: errorMessage(e) })
-      }
+    startRecording.mutateAsync({ url: /^https?:\/\//i.test(raw) ? raw : `https://${raw}`, profile }).then(
+      () => toast.success('Sentient is watching', { description: 'Do the task once in the window that opened, then come back here and press Done.' }),
+      (e) => toast.error("Couldn't start", { description: errorMessage(e) })
     )
   }
   return (
@@ -69,14 +70,14 @@ function Watching({ recording }: { recording: BrowserRecording }) {
   }, [steps.length])
 
   const save = () =>
-    saveRecording.mutate(about.trim(), {
-      onSuccess: (s) =>
+    saveRecording.mutateAsync(about.trim()).then(
+      (s) =>
         toast.success(`Saved as ${s.name}`, {
           description: 'Read the steps and approve it, then ask Sentient to do the task.',
           action: { label: 'Review', onClick: () => navigate(`/skills?tab=pending&focus=${encodeURIComponent(s.name)}`) }
         }),
-      onError: (e) => toast.error("Couldn't save it", { description: errorMessage(e) })
-    })
+      (e) => toast.error("Couldn't save it", { description: errorMessage(e) })
+    )
 
   return (
     <section className="rounded-xl border border-accent/40 bg-accent/5 p-4" aria-label="Showing a task">
