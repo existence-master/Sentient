@@ -2875,12 +2875,23 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     could send data out, whose rule is Ask, Only if I asked or Hand it to me, that are hidden, the subagent tools, and
     an address that could carry data to a site a marked run hasn't visited, and, in a turn without memory (below), the
     memory and history tools. Tool selection offers it with any tool that reads outside content.
-- **Subagent** `{subagent_id, session_id, parent_call_id, goal, kind: "worker"|"reader", status: "running"|"completed"|"error"|"cancelled", background, summary, error, tool_calls, started_at, finished_at, events: [ProgressUpdate]}`.
+- **Subagent** `{subagent_id, session_id, parent_call_id, goal, kind: "worker"|"reader", status: "running"|"completed"|"error"|"cancelled", background, summary, error, tool_calls, files_created, started_at, finished_at, can_resume, events: [ProgressUpdate]}`.
   A reader (`kind: "reader"`) has `tool_calls: 0`, `goal` `"Read <source> for: <field names>"`, `summary` the JSON of
   the fields returned, and two events: `info` (the fields asked for, with their kinds) and `final_answer` (the fields
   returned), or `error`. `POST /api/subagents/{id}/cancel` stops a running reader (`status: "cancelled"`).
 - `GET /api/sessions/{id}/subagents` → `[Subagent]` newest first; `GET /api/subagents/{id}` → `Subagent`;
   `POST /api/subagents/{id}/cancel` → `Subagent`. Domain event `subagent.updated` → `Subagent` (without `events`).
+- **After a restart** (#577). A worker's transcript is saved before and after every tool call. One that was working when
+  Sentient closed or crashed becomes `status: "error"` with `can_resume: true`, and for one a chat started a notification
+  (`payload.event: "subagent_interrupted"`, `subagent_id`, `session_id`, `goal`; never sent to messaging apps) offers to
+  carry on. `POST /api/subagents/{id}/resume` → `Subagent` (404 unknown, 409 nothing to carry on or already working)
+  continues it in the background and adds its result to the chat. It keeps the limits of the turn that started it
+  (`origin`, outside content, memory off), its tools, and the steps, tokens and cost already used; the time limit starts
+  again. A finished step is never repeated. A look-up that was cut off is made again; for any other call that was running
+  the helper is told it may or may not have happened. (A helper can't send, buy, delete or run code, before or after.)
+  A task run that resumes finishes the helpers it was waiting on by itself (`SubagentManager.finish_for_run`) and reads
+  their results; those have `can_resume: false`. Incognito chats are deleted with their helpers, and a helper that was
+  stopped or finished keeps no transcript.
 - While a foreground subagent runs, the parent emits `tool_progress` with `kind: "subagent"` and `data: {subagent_id, message}`.
 - Subagents cannot spawn subagents, use the voice role, or run tools of effective risk `send` or `exec`; those calls are
   denied with an explanation the parent can relay.

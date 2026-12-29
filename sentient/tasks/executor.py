@@ -460,6 +460,17 @@ async def execute_single(
             if isinstance(checkpoint, list) and checkpoint:
                 if svc.holding(run_id):  # paused before an approved call ran: it runs once the task is resumed
                     raise RunHeld()
+
+                def helper_moved(_id: str, _text: str) -> None:
+                    if watch.stall_s:
+                        stall.reschedule(clock.time() + watch.stall_s)
+
+                # helpers a restart cut off finish first, so the run reads their work instead of redoing it (#577)
+                if helped := await app.subagents.finish_for_run(run_id, helper_moved):
+                    checkpoint = [*checkpoint, *helped]
+                    await svc.repo.update_run(run_id, {"messages": checkpoint})
+                    await svc.progress(task_id, run_id, {
+                        "type": "info", "content": "A helper that was cut off by the restart finished its part."})
                 checkpoint, _ = await _run_approved_call(
                     svc, task_id, run_id, ctx, checkpoint, model=task.get("model") or None
                 )

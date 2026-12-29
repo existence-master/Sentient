@@ -16,6 +16,7 @@ import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { Badge, Button, Markdown } from '@/components/ui'
+import { useResumeSubagent, useSubagent } from '@/features/chat/subagents'
 import { dreamStatChips } from '@/features/usermodel/meta'
 import { useNotificationActions } from '@/hooks/notifications'
 import { useRetryRun, useTaskActions } from '@/hooks/tasks'
@@ -49,6 +50,9 @@ export function VariantBody({ n, variant, onNavigate }: { n: Notification; varia
   const p = (n.payload ?? {}) as Record<string, unknown>
   const taskId = n.task_id ?? str(p.task_id)
   const runId = str(p.run_id)
+  // a helper that a restart cut off can carry on from here too (#577)
+  const helper = useSubagent(p.event === 'subagent_interrupted' ? (str(p.subagent_id) ?? undefined) : undefined)
+  const resumeHelper = useResumeSubagent()
 
   const go = (route: string) => {
     if (!n.read) markRead.mutate(n.id)
@@ -147,7 +151,21 @@ export function VariantBody({ n, variant, onNavigate }: { n: Notification; varia
       break
     case 'subagent': {
       const goal = str(p.goal)
-      if (goal) extra = <p className="mt-1 text-xs text-fg-subtle">You asked: {goal}</p>
+      if (goal && p.event !== 'subagent_interrupted') extra = <p className="mt-1 text-xs text-fg-subtle">You asked: {goal}</p>
+      const helperId = str(p.subagent_id)
+      if (helperId && helper.data?.can_resume) {
+        actions.push(
+          <Button
+            key="carry-on"
+            size="xs"
+            variant="primary"
+            loading={resumeHelper.isPending}
+            onClick={() => resumeHelper.mutate(helperId, { onSuccess: () => void (!n.read && markRead.mutate(n.id)) })}
+          >
+            Carry on
+          </Button>
+        )
+      }
       const sessionId = str(p.session_id)
       if (sessionId) {
         actions.push(

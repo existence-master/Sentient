@@ -449,6 +449,7 @@ class SentientApp:
         return {p.id for p in self.registry.plugins()} | {t.name for t in self.registry.tools(include_hidden=True)}
 
     async def stop(self) -> None:
+        self.subagents.closing = True  # a helper cut off from here on carries on after the restart (#577)
         if self._hardware_warmup is not None and not self._hardware_warmup.done():
             self._hardware_warmup.cancel()
         await self.memory_imports.stop()

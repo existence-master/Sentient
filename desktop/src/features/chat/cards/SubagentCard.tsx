@@ -1,13 +1,14 @@
 import { IconChevronRight, IconClockHour4, IconUserBolt, IconUsersGroup } from '@tabler/icons-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useState } from 'react'
+import { useParams } from 'react-router'
 import { toast } from 'sonner'
 import { Badge, Button, Markdown } from '@/components/ui'
 import { errorMessage } from '@/lib/api'
 import { wasDenied, type ToolCallView } from '@/lib/chatFold'
-import type { DelegateResult, SubagentStatus } from '@/lib/types'
+import type { DelegateResult, Subagent, SubagentStatus } from '@/lib/types'
 import { cn, safeJsonParse } from '@/lib/utils'
-import { useCancelSubagent, useSubagent } from '../subagents'
+import { useCancelSubagent, useResumeSubagent, useSessionSubagents, useSubagent } from '../subagents'
 import { asRecord, DeclinedText, Shimmer, StatusGlyph } from './bits'
 
 export const isSubagentTool = (name: string) => name === 'delegate_task' || name === 'delegate_tasks'
@@ -22,9 +23,18 @@ function statusFromTool(tool: ToolCallView): HelperStatus {
   return 'completed'
 }
 
+/** Helpers of a call whose result never arrived, because Sentient closed while they worked (#577). */
+function useCutOffHelpers(tool: ToolCallView): Subagent[] {
+  const { sessionId } = useParams()
+  const lost = tool.status === 'awaiting_result' || tool.status === 'cancelled' || tool.status === 'error'
+  const { data } = useSessionSubagents(lost ? sessionId : undefined)
+  return lost ? (data ?? []).filter((s) => s.parent_call_id === tool.callId) : []
+}
+
 /** `delegate_task` / `delegate_tasks` (§10): helpers working on part of the request. */
 export function SubagentCard({ tool }: { tool: ToolCallView }) {
   const args = tool.arguments as { goal?: string; background?: boolean }
+  const cutOff = useCutOffHelpers(tool)
   if (tool.status === 'denied' || wasDenied(tool.result)) {
     return (
       <div className="flex items-center gap-3 rounded-xl border border-border bg-surface px-3.5 py-2.5">
@@ -47,7 +57,8 @@ export function SubagentCard({ tool }: { tool: ToolCallView }) {
     <HelperRow
       goal={args.goal ?? 'A helper task'}
       background={!!args.background}
-      subagentId={res?.subagent_id ?? tool.progress?.subagent?.subagentId}
+      subagentId={res?.subagent_id ?? tool.progress?.subagent?.subagentId ?? cutOff[0]?.subagent_id}
+      lost={cutOff.length > 0}
       status={res?.status ?? statusFromTool(tool)}
       summary={res?.summary ?? null}
       error={res?.error ?? (tool.status === 'error' && typeof tool.result === 'string' ? tool.result : null)}
@@ -64,6 +75,7 @@ function HelperRow({
   summary: initialSummary,
   error,
   messages,
+  lost,
   nested
 }: {
   goal: string
@@ -73,13 +85,17 @@ function HelperRow({
   summary: string | null
   error: string | null
   messages: string[]
+  /** The reply that waited for it is gone: show what the helper itself says. */
+  lost?: boolean
   nested?: boolean
 }) {
   // Background helpers keep going after the tool returns: follow them through the subagent API/events.
-  const follow = !!subagentId && (background || initialStatus === 'running')
+  const follow = !!subagentId && (background || lost || initialStatus === 'running')
   const sub = useSubagent(follow ? subagentId : undefined)
   const cancel = useCancelSubagent()
+  const resume = useResumeSubagent()
   const [open, setOpen] = useState(false)
+  const canResume = !!sub.data?.can_resume
   const status = sub.data?.status ?? initialStatus
   const summary = sub.data?.summary ?? initialSummary
   const steps = sub.data?.tool_calls ?? (messages.length || undefined)
@@ -89,6 +105,8 @@ function HelperRow({
   const subline =
     status === 'running'
       ? null
+      : canResume
+        ? 'Stopped when Sentient restarted'
       : status === 'completed'
         ? `Done${steps ? ` after ${steps} ${steps === 1 ? 'step' : 'steps'}` : ''}`
         : status === 'cancelled'
@@ -104,7 +122,7 @@ function HelperRow({
           className={cn(
             'relative flex shrink-0 items-center justify-center rounded-lg',
             nested ? 'size-6.5' : 'size-8',
-            status === 'error' ? 'bg-danger/10 text-danger' : 'bg-accent/10 text-accent-text'
+            status === 'error' && !canResume ? 'bg-danger/10 text-danger' : 'bg-accent/10 text-accent-text'
           )}
         >
           <IconUserBolt size={nested ? 14 : 17} />
@@ -113,7 +131,7 @@ function HelperRow({
         <div className="min-w-0 flex-1">
           {!nested && <div className="text-2xs font-medium uppercase tracking-wide text-fg-subtle">{background ? 'Helper in the background' : 'Helper'}</div>}
           <div className={cn('text-fg', nested ? 'truncate text-xs' : 'line-clamp-2 text-sm font-medium')}>{goal}</div>
-          <div className={cn('truncate text-xs', status === 'error' ? 'text-danger' : 'text-fg-subtle')}>
+          <div className={cn('truncate text-xs', status === 'error' && !canResume ? 'text-danger' : 'text-fg-subtle')}>
             {running ? (
               <Shimmer>{latest ?? (background ? 'Working in the background' : 'Working on it')}</Shimmer>
             ) : (
@@ -137,6 +155,11 @@ function HelperRow({
             }
           >
             Stop
+          </Button>
+        )}
+        {canResume && subagentId && (
+          <Button size="xs" variant="secondary" loading={resume.isPending} onClick={() => resume.mutate(subagentId)}>
+            Carry on
           </Button>
         )}
         {!running && summary && (
@@ -173,6 +196,7 @@ function SubagentGroup({ tool }: { tool: ToolCallView }) {
       ? ((raw as { results: DelegateResult[] }).results)
       : []
   const fallback = statusFromTool(tool)
+  const cutOff = useCutOffHelpers(tool).slice().reverse() // oldest first, as they were asked for
   const finished = fallback === 'completed'
   const done = list.filter((r) => r?.status === 'completed').length
   return (
@@ -195,7 +219,8 @@ function SubagentGroup({ tool }: { tool: ToolCallView }) {
             nested
             goal={goal}
             background={false}
-            subagentId={list[i]?.subagent_id}
+            subagentId={list[i]?.subagent_id ?? (cutOff.find((s) => s.goal === goal.trim()) ?? cutOff[i])?.subagent_id}
+            lost={cutOff.length > 0}
             status={list[i]?.status ?? fallback}
             summary={list[i]?.summary ?? null}
             error={list[i]?.error ?? null}

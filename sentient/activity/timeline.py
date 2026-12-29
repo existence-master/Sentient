@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 from sentient.activity import words
 from sentient.agent import grants as grant_rules
 from sentient.agent import reversible
+from sentient.agent.subagents import INTERRUPTED_EVENT
 from sentient.llm.provider import ToolCall
 from sentient.snapshots import service as snapshot_notes
 from sentient.store.db import new_id
@@ -832,6 +833,8 @@ class Timeline:
             ref = {"type": "usage"}
         elif kind == "error":
             state, why = "failed", "Something stopped working and needs you"
+        elif event == INTERRUPTED_EVENT:
+            why, state = "Sentient closed or restarted while it was working", "stopped"
         elif payload.get("subagent_id"):
             why = "A helper you started in a chat finished its work"
         elif kind == "info":

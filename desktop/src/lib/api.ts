@@ -846,7 +846,8 @@ export const api = {
   subagents: {
     forSession: (sessionId: string) => http.get<Subagent[]>(`/api/sessions/${enc(sessionId)}/subagents`),
     get: (id: string) => http.get<Subagent>(`/api/subagents/${enc(id)}`),
-    cancel: (id: string) => http.post<Subagent>(`/api/subagents/${enc(id)}/cancel`)
+    cancel: (id: string) => http.post<Subagent>(`/api/subagents/${enc(id)}/cancel`),
+    resume: (id: string) => http.post<Subagent>(`/api/subagents/${enc(id)}/resume`)
   },
 
   // §11 code execution --------------------------------------------------------------
