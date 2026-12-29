@@ -28,9 +28,9 @@ const fromApi: TranscriptMessage = { id: 'u2', role: 'user', name: 'another app 
 const reply: TranscriptMessage = { id: 'a', role: 'assistant', content: 'Done.', created_at: at }
 
 /** Press Retry in a reopened chat and return what the window sent. */
-async function retried(channel: string, rows: TranscriptMessage[]): Promise<string[]> {
+async function retried(channel: string | null, rows: TranscriptMessage[]): Promise<string[]> {
   const sent: string[] = []
-  queryClient.setQueryData(qk.sessions, [{ id: 'chat', title: null, channel, created_at: at, updated_at: at }])
+  queryClient.setQueryData(qk.sessions, channel ? [{ id: 'chat', title: null, channel, created_at: at, updated_at: at }] : [])
   queryClient.setQueryData(qk.messages('chat'), rows)
   useChat.setState({ send: async (_id: string, draft: { text: string }) => { sent.push(draft.text) } })
   await useChat.getState().retry('chat')
@@ -48,4 +48,5 @@ test('retry never sends what another app wrote', async () => {
   assert.deepEqual(await retried('api', [fromApi, reply]), [])
   assert.deepEqual(await retried('api', [own, reply, fromApi, reply]), []) // nor an older message instead
   assert.deepEqual(await retried('mcp', [own, reply]), []) // a chat over MCP doesn't say who wrote what
+  assert.deepEqual(await retried(null, [own, reply]), []) // a chat missing from the loaded list could be one of those
 })

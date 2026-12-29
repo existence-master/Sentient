@@ -207,11 +207,12 @@ function interruptWaitingTool(tool: ToolCallView | undefined): void {
 /**
  * The saved message Retry may send again, or undefined. The engine takes whatever the window sends as the user's own
  * words, so text another app wrote must never go back through it (#594): `/v1` requests carry the app's `name`, and in a
- * chat started over MCP nothing says who wrote a message, so none of its saved ones count.
+ * chat started over MCP nothing says who wrote a message, so none of its saved ones count. An unknown channel (a chat
+ * too old for the loaded list) could be one of those.
  */
 export function resendable(rows: TranscriptMessage[], channel: string | undefined): TranscriptMessage | undefined {
   const last = rows.findLast((r) => r.role === 'user')
-  return last && !last.name && channel !== 'mcp' ? last : undefined
+  return last && !last.name && channel && channel !== 'mcp' ? last : undefined
 }
 
 export function foldTranscript(rows: TranscriptMessage[]): TimelineItem[] {
