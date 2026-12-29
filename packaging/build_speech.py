@@ -123,15 +123,6 @@ def words(text: str) -> str:
     return " ".join(re.findall(r"[a-z]+", text.lower()))
 
 
-def memory_mb(pid: int | None) -> str:
-    try:
-        import psutil
-
-        return f", {psutil.Process(pid).memory_info().rss / 1e6:.0f} MB of memory"
-    except Exception:
-        return ""
-
-
 async def check(archive: Path, info: PackInfo) -> None:
     with tempfile.TemporaryDirectory(prefix="sentient-speech-", ignore_cleanup_errors=True) as temp:
         pack = SpeechPack(info, root=Path(temp) / "speech")
@@ -149,7 +140,7 @@ async def check(archive: Path, info: PackInfo) -> None:
             for attempt in ("first", "second"):
                 started = time.perf_counter()
                 heard, _ = await program.call("hear", {**base, "kind": "file", "beam": 5}, SOUND.read_bytes(), timeout=300)
-                log(f"{attempt} text after {time.perf_counter() - started:.1f} s{memory_mb(program.pid)}: {heard['text']}")
+                log(f"{attempt} text after {time.perf_counter() - started:.1f} s: {heard['text']}")
                 if words(heard["text"]) != SOUND_SAYS:
                     raise SystemExit("the finished speech program did not understand the check recording")
 
@@ -158,7 +149,7 @@ async def check(archive: Path, info: PackInfo) -> None:
             voice = {"model": str(pack.kokoro_folder / wanted[0].name), "voices": str(pack.kokoro_folder / wanted[1].name)}
             started = time.perf_counter()
             said, pcm = await program.call("speak", {**voice, "text": SAY, "voice": "af_heart", "speed": 1.0}, timeout=300)
-            log(f"spoke {len(pcm) / 2 / said['rate']:.1f} s of sound in {time.perf_counter() - started:.1f} s{memory_mb(program.pid)}")
+            log(f"spoke {len(pcm) / 2 / said['rate']:.1f} s of sound in {time.perf_counter() - started:.1f} s")
             import numpy as np
 
             samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
