@@ -64,6 +64,7 @@ async def delegate_task(
         origin=ctx.origin,
         untrusted=ctx.untrusted,
         memory_allowed=ctx.memory_allowed,  # never wider than this turn (#525)
+        run_id=ctx.extra.get("run_id"),
     )
 
 
@@ -84,7 +85,7 @@ async def delegate_tasks(ctx: ToolContext, tasks: list[dict]) -> dict:
         return {"error": f"At most {MAX_PARALLEL_TASKS} tasks at once. Split the work or combine related goals."}
     results = await mgr.delegate_many(
         valid, session_id=ctx.session_id, parent_call_id=ctx.call_id, on_update=_progress(ctx), origin=ctx.origin,
-        untrusted=ctx.untrusted, memory_allowed=ctx.memory_allowed,
+        untrusted=ctx.untrusted, memory_allowed=ctx.memory_allowed, run_id=ctx.extra.get("run_id"),
     )
     return {"results": results}
 

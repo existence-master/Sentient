@@ -1356,6 +1356,8 @@ export interface Subagent {
   tool_calls: number
   started_at: ISODate
   finished_at: ISODate | null
+  /** A restart cut it off and it can carry on (`POST /api/subagents/{id}/resume`, #577). */
+  can_resume?: boolean
   /** Omitted in `subagent.updated`. */
   events?: ProgressUpdate[]
 }

@@ -5,7 +5,7 @@ import { errorMessage } from '@/lib/api'
 import type { Subagent } from '@/lib/types'
 import { cn, relativeTime } from '@/lib/utils'
 import { Shimmer } from './cards/bits'
-import { useCancelSubagent, useSessionSubagents } from './subagents'
+import { useCancelSubagent, useResumeSubagent, useSessionSubagents } from './subagents'
 
 const STATUS_TEXT: Record<Subagent['status'], string> = {
   running: 'Working',
@@ -18,7 +18,8 @@ const STATUS_TEXT: Record<Subagent['status'], string> = {
 export function HelpersTray({ sessionId }: { sessionId: string | undefined }) {
   const { data } = useSessionSubagents(sessionId)
   const cancel = useCancelSubagent()
-  const background = (data ?? []).filter((s) => s.background)
+  const resume = useResumeSubagent()
+  const background = (data ?? []).filter((s) => s.background || s.can_resume)
   const running = background.filter((s) => s.status === 'running')
   if (!background.length) return null
   const recent = [...running, ...background.filter((s) => s.status !== 'running')].slice(0, 6)
@@ -48,14 +49,24 @@ export function HelpersTray({ sessionId }: { sessionId: string | undefined }) {
         <div className="space-y-0.5">
           {recent.map((s) => (
             <div key={s.subagent_id} className="flex items-start gap-2.5 rounded-lg px-2 py-2 hover:bg-hover">
-              <span className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', s.status === 'running' ? 'animate-pulse bg-accent' : s.status === 'completed' ? 'bg-success' : s.status === 'error' ? 'bg-danger' : 'bg-fg-faint')} />
+              <span className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', s.status === 'running' ? 'animate-pulse bg-accent' : s.status === 'completed' ? 'bg-success' : s.status === 'error' && !s.can_resume ? 'bg-danger' : 'bg-fg-faint')} />
               <div className="min-w-0 flex-1">
                 <div className="line-clamp-2 text-sm text-fg">{s.goal}</div>
                 <div className="text-xs text-fg-subtle">
-                  {s.status === 'running' ? <Shimmer>{STATUS_TEXT.running}</Shimmer> : STATUS_TEXT[s.status]}
+                  {s.status === 'running' ? <Shimmer>{STATUS_TEXT.running}</Shimmer> : s.can_resume ? 'Stopped when Sentient restarted' : STATUS_TEXT[s.status]}
                   {s.tool_calls ? ` · ${s.tool_calls} steps` : ''} · {relativeTime(s.status === 'running' ? s.started_at : (s.finished_at ?? s.started_at))}
                 </div>
               </div>
+              {s.can_resume && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  loading={resume.isPending && resume.variables === s.subagent_id}
+                  onClick={() => resume.mutate(s.subagent_id)}
+                >
+                  Carry on
+                </Button>
+              )}
               {s.status === 'running' && (
                 <Button
                   size="xs"

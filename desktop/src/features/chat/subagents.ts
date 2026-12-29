@@ -1,6 +1,7 @@
 /** Hooks for §10 subagents ("helpers" in the UI). Live updates arrive via `subagent.updated` (lib/events.ts). */
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { api, isNotImplemented } from '@/lib/api'
+import { toast } from 'sonner'
+import { api, errorMessage, isNotImplemented } from '@/lib/api'
 import type { Subagent } from '@/lib/types'
 import { previewOr, previewSubagent, previewSubagents } from '@/features/devices/preview'
 
@@ -66,5 +67,21 @@ export function useCancelSubagent() {
   return useMutation({
     mutationFn: (id: string) => api.subagents.cancel(id),
     onSuccess: (sub) => void upsertSubagent(qc, sub)
+  })
+}
+
+/** Let a helper that a restart cut off finish its work (#577). */
+export function useResumeSubagent() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => api.subagents.resume(id),
+    onSuccess: (sub) => {
+      upsertSubagent(qc, sub)
+      toast.success('The helper is carrying on', { description: 'Its result will show up in the chat.' })
+    },
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: ['subagents'] }) // the chat's list too: someone else may have done it
+      toast.error("Couldn't carry on", { description: errorMessage(e) })
+    }
   })
 }

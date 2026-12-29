@@ -32,6 +32,7 @@ import re
 from typing import Any
 
 from sentient import secrets as keychain
+from sentient.agent.subagents import INTERRUPTED_EVENT
 from sentient.channels.base import Button, Channel, ChannelError
 from sentient.channels.discord import DiscordChannel
 from sentient.channels.formatting import summary_text
@@ -488,6 +489,8 @@ class ChannelService(Service):
                 Button("Allow", f"na:a:{approval_id}", "success"),
                 Button("Deny", f"na:d:{approval_id}", "danger"),
             ]]
+        if payload.get("event") == INTERRUPTED_EVENT:  # it carries on from the app; its result is delivered (#577)
+            return None
         if payload.get("subagent_id") and cfg.deliver_subagents:
             return f"**{title or 'Background work finished'}**\n{message}", None
         return None
