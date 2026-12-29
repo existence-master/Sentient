@@ -5,7 +5,9 @@ import io
 import os
 import subprocess
 import sys
+import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -314,3 +316,88 @@ os._exit(0)
         child.kill()
         for stream in (child.stdin, child.stdout, child.stderr):
             stream.close()
+
+
+@pytest.fixture
+async def full_pool():
+    """Every thread that ``asyncio.to_thread`` can use is taken by something else that doesn't end."""
+    loop, release = asyncio.get_running_loop(), threading.Event()
+    pool = ThreadPoolExecutor()  # as large as the one asyncio makes for itself
+    loop.set_default_executor(pool)
+    for _ in range(pool._max_workers):
+        loop.run_in_executor(None, release.wait)
+    yield pool._max_workers
+    release.set()
+
+
+async def test_many_requests_to_a_program_that_no_longer_reads_all_end(program):
+    """A real pipe that is full: the first request makes the program sleep, the others are larger than the pipe, and
+    there are more of them than asyncio has threads."""
+    await program.call("hear", {}, b"\0\0")
+    pid = program.pid
+    many = min(32, (os.cpu_count() or 1) + 4) + 8
+    calls = [program.call("hear", {}, b"HA" + bytes(256 << 10), timeout=1.0) for _ in range(many)]
+    results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 10)
+    assert all(isinstance(r, SpeechError) for r in results), results
+    assert program.pid != pid and not program.running
+    assert (await program.call("hear", {}, b"\0\0"))[0]["text"] == "heard 2 bytes"  # and it is back
+
+
+async def test_it_needs_no_thread_of_the_shared_pool(program, full_pool):
+    async with asyncio.timeout(20):
+        assert (await program.call("hear", {}, b"\0\0"))[0]["text"] == "heard 2 bytes"
+        with pytest.raises(SpeechError, match="too long"):
+            await program.call("hear", {}, b"HA" + bytes(1 << 20), timeout=0.5)
+        assert not program.running
+        await program.call("hear", {}, b"\0\0")
+        await program.stop()
+        assert not program.running
+
+
+async def test_stopping_also_stops_what_is_only_starting(fake_argv):
+    """Requests that wait for the program when it is stopped don't bring it back afterwards."""
+    p = SpeechProgram(lambda: [*fake_argv(), "1"], idle_s=60)
+    calls = [asyncio.create_task(p.call("hear", {}, b"\0\0")) for _ in range(3)]
+    await until(fake_argv.lines)  # the first is starting it, the others wait for that
+    await asyncio.wait_for(p.stop(), 10)
+    results = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), 10)
+    assert all(isinstance(r, SpeechError) for r in results), results
+    await asyncio.sleep(1.5)
+    assert not p.running and not p._jobs and p._crashes == 0
+    assert sum("start" in x for x in fake_argv.lines()) == 1
+    assert (await p.call("hear", {}, b"\0\0"))[0]["text"] == "heard 2 bytes"  # asked again: it starts again
+    await p.stop()
+
+
+async def test_a_request_from_before_the_stop_does_not_start_it_again(fake_argv):
+    """The request asked for the program first, but its turn comes only after the stop."""
+    p = SpeechProgram(fake_argv, idle_s=60)
+    real, turn = p._argv, threading.Event()
+
+    def late():
+        turn.wait(10)
+        return real()
+
+    p._argv = late
+    call = asyncio.create_task(p.call("hear", {}, b"\0\0"))
+    await asyncio.sleep(0.2)
+    stop = asyncio.create_task(p.stop())
+    await asyncio.sleep(0.2)
+    turn.set()
+    await asyncio.wait_for(stop, 10)
+    with pytest.raises(SpeechError):
+        await call
+    assert not p.running
+    p._argv = real
+    assert (await p.call("hear", {}, b"\0\0"))[0]["text"] == "heard 2 bytes"
+    await p.stop()
+
+
+async def test_stopping_does_not_wait_for_a_slow_start(fake_argv):
+    p = SpeechProgram(lambda: [*fake_argv(), "8"], idle_s=60)
+    call = asyncio.create_task(p.call("hear", {}, b"\0\0"))
+    await until(fake_argv.lines)
+    await asyncio.wait_for(p.stop(), 4)
+    with pytest.raises(SpeechError):
+        await call
+    assert not p.running and not p._jobs and p._crashes == 0

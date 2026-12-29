@@ -164,6 +164,8 @@ class SpeechPack:
             if self._disk is None:
                 self._disk = files.tree_size(self.root)
             out["disk"] = self._disk
+        elif state == "absent" and (left := files.tree_size(self.root) - files.size_of(self._part)) > 0:
+            out["disk"] = left  # models, or what a removal couldn't delete
         if self._error:
             out["error"] = self._error
         return out
@@ -207,7 +209,7 @@ class SpeechPack:
     async def _install(self, info: PackInfo) -> None:
         try:
             await asyncio.to_thread(self.root.mkdir, parents=True, exist_ok=True)
-            files.need_space(self.root, info.size - files.size_of(self._part) + info.unpacked)
+            files.need_space(self.root, files.still_needed(self._part, info.size) + info.unpacked)
             await files.fetch(info.url, self._part, size=info.size, sha256=info.sha256, hosts=GITHUB_HOSTS,
                               progress=self._progress)
             self._stage = "installing"
@@ -253,7 +255,7 @@ class SpeechPack:
 
     async def cancel(self) -> dict[str, Any]:
         """Stop the download and keep what is there, so it can continue later."""
-        job, self._job = self._job, None
+        job = self._job  # stays there until it ended: another cancel or remove has to wait for it too
         if job is not None and not job.done():
             self._stop.set()
             if self._stage == "downloading":
@@ -263,7 +265,8 @@ class SpeechPack:
 
     async def remove(self) -> dict[str, Any]:
         """Delete the pack, the models downloaded for it and an unfinished download."""
-        await self.cancel()
+        while self._job is not None and not self._job.done():
+            await self.cancel()
         self._stage, self._error = "removing", None
         try:
             await self._stop_models()
@@ -326,9 +329,9 @@ class SpeechPack:
         async with self._model_locks.setdefault(str(folder), asyncio.Lock()):
             missing = [f for f in wanted if not (folder / f.name).is_file()]
             await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
-            files.need_space(folder, sum(f.size for f in missing))
-            for file in missing:
-                part = self.root / "download" / f"model-{folder.name}-{file.sha256[:12]}.part"
+            parts = [self.root / "download" / f"model-{folder.name}-{f.sha256[:12]}.part" for f in missing]
+            files.need_space(folder, sum(files.still_needed(p, f.size) for p, f in zip(parts, missing, strict=True)))
+            for part, file in zip(parts, missing, strict=True):
                 await files.fetch(file.url, part, size=file.size, sha256=file.sha256, hosts=MODEL_HOSTS,
                                   progress=lambda done, total, name=file.name: progress(name, done, total))
                 await asyncio.to_thread(part.replace, folder / file.name)

@@ -2844,7 +2844,7 @@ export interface SpeechPackStatus {
   downloaded?: number
   /** An older version's pack was here and was removed. */
   update?: boolean
-  /** What it uses now, with the models downloaded for it (installed only). */
+  /** What it uses now, with the models downloaded for it. While `absent`: what is left of it, if anything. */
   disk?: number
   /** Why the last download or removal failed, in plain words. */
   error?: string

@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import threading
 
 import httpx
 import pytest
@@ -278,3 +279,85 @@ async def test_two_models_with_the_same_file_do_not_share_a_download(router, tmp
     folders = [p.whisper_folder("small"), p.whisper_folder("tiny")]
     await asyncio.gather(*(p.get_models([file], f, lambda *_: None) for f in folders))
     assert [(f / file.name).read_bytes() for f in folders] == [data, data] and len(parts) == 2
+
+
+async def test_removing_while_a_download_is_being_stopped_waits_for_it(router, tmp_path):
+    data = make_zip(good_entries())
+    info = info_for(data)
+    Release(router, info, data)
+    p = SpeechPack(info, root=tmp_path / "speech")
+    states, unpacking, go_on = [], threading.Event(), threading.Event()
+    p.on_change = lambda status: states.append(status["state"])
+
+    def slow(_info):
+        unpacking.set()
+        go_on.wait(10)
+        raise SpeechCancelled("Stopped.")
+
+    p._put_in_place = slow
+    p.start_download()
+    await asyncio.to_thread(unpacking.wait, 10)
+    cancelled = asyncio.create_task(p.cancel())
+    await asyncio.sleep(0)
+    removed = asyncio.create_task(p.remove())
+    await asyncio.sleep(0.1)
+    assert p._stage == "installing" and not removed.done()  # it can't delete the folder under a download
+    go_on.set()
+    assert (await removed)["state"] == "absent" and not p.root.exists()
+    await cancelled
+
+
+async def test_what_could_not_be_deleted_can_be_deleted_later(router, tmp_path, monkeypatch):
+    data = make_zip(good_entries())
+    info = info_for(data)
+    Release(router, info, data)
+    p = SpeechPack(info, root=tmp_path / "speech")
+    assert (await finish(p))["state"] == "installed"
+    voice = p.kokoro_folder / "voice.onnx"
+    voice.parent.mkdir(parents=True)
+    voice.write_bytes(b"x" * 5000)
+    real = files.delete_tree
+
+    def one_is_locked(path):
+        real(p.folder)
+        return False
+
+    monkeypatch.setattr(files, "delete_tree", one_is_locked)
+    status = await p.remove()
+    assert status["state"] == "absent" and "still in use" in status["error"] and status["disk"] == 5000
+    monkeypatch.setattr(files, "delete_tree", real)
+    p = SpeechPack(info, root=tmp_path / "speech")  # Sentient was restarted
+    p.clean_up()
+    assert p.status()["disk"] == 5000
+    status = await p.remove()
+    assert "disk" not in status and not p.root.exists()
+
+
+async def test_a_stopped_download_is_not_counted_as_something_left_behind(tmp_path):
+    p = SpeechPack(info_for(make_zip(good_entries())), root=tmp_path / "speech")
+    p._part.parent.mkdir(parents=True)
+    p._part.write_bytes(b"x" * 100)
+    status = p.status()
+    assert status["downloaded"] == 100 and "disk" not in status
+
+
+async def test_a_partly_downloaded_model_needs_only_the_rest_of_the_room(router, tmp_path, monkeypatch):
+    data = b"m" * 100_000
+    file = model_file("big.bin", data)
+    p = SpeechPack(info_for(make_zip(good_entries())), root=tmp_path / "speech")
+    router.get(file.url).mock(side_effect=[
+        httpx.Response(200, content=_cut(data[:90_000])),
+        httpx.Response(206, headers={"content-range": f"bytes 90000-99999/{len(data)}"}, content=data[90_000:]),
+    ])
+    monkeypatch.setattr(files, "TRIES", 1)
+    with pytest.raises(SpeechError, match="connection was lost"):
+        await p.get_models([file], p.kokoro_folder, lambda *_: None)
+    monkeypatch.setattr(files, "need_space", lambda _folder, needed: asked.append(needed))
+    asked: list[int] = []
+    await p.get_models([file], p.kokoro_folder, lambda *_: None)
+    assert asked == [10_000] and (p.kokoro_folder / "big.bin").read_bytes() == data
+
+
+async def _cut(data: bytes):
+    yield data
+    raise httpx.ReadError("connection reset")

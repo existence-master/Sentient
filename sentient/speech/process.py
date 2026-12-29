@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -53,6 +54,25 @@ def clean_env() -> dict[str, str]:
     return env
 
 
+async def _in_thread(func: Callable[..., Any], *args: Any) -> Any:
+    """``asyncio.to_thread`` with a thread of its own. The shared pool can be full, of anything, and stopping a program
+    that hangs must not wait for a free place in it. Nor does the engine wait for this thread when it ends."""
+    future: Future = Future()
+
+    def run() -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = func(*args)
+        except BaseException as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+
+    threading.Thread(target=run, name="sentient-speech", daemon=True).start()
+    return await asyncio.wrap_future(future)
+
+
 class _Child:
     """One running program: its process, its pending requests and what it has loaded."""
 
@@ -72,8 +92,9 @@ class _Child:
         self.stopping = False
         self.counted = False  # as one crash, however many requests it took with it
         self._lock = threading.Lock()
-        self._write_lock = threading.Lock()
+        self._out: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()  # for the one thread that writes
         self._next_id = 0
+        threading.Thread(target=self._write, name="sentient-speech-in", daemon=True).start()
         threading.Thread(target=self._read, name="sentient-speech-out", daemon=True).start()
         threading.Thread(target=self._log, name="sentient-speech-err", daemon=True).start()
 
@@ -91,6 +112,7 @@ class _Child:
         with self._lock:
             self.alive = False
             waiting, self.pending = list(self.pending.values()), {}
+        self._out.put(None)
         self.kill()
         if not self.stopping:
             log.warning("the speech program stopped (%s, code %s)", reason, self.proc.poll())
@@ -104,7 +126,20 @@ class _Child:
             if text:
                 log.info("speech program: %s", text[:500])
 
+    def _write(self) -> None:
+        """Waits here, and only here, when the program doesn't read. Ending the program ends the wait."""
+        while (frame := self._out.get()) is not None:
+            try:
+                self.proc.stdin.write(frame)  # type: ignore[union-attr]
+                self.proc.stdin.flush()  # type: ignore[union-attr]
+            except (OSError, ValueError):
+                log.debug("the speech program did not take the request; its reader reports the crash")
+                self.kill()
+                return
+            del frame  # what was said is not kept until the next request
+
     def send(self, header: dict[str, Any], body: bytes) -> Future:
+        """Hands over the request and returns at once."""
         future: Future = Future()
         with self._lock:
             if not self.alive:
@@ -112,13 +147,7 @@ class _Child:
             self._next_id += 1
             frame = encode({**header, "id": self._next_id}, body)  # refuses what is too large
             self.pending[self._next_id] = future
-        try:
-            with self._write_lock:
-                self.proc.stdin.write(frame)  # type: ignore[union-attr]
-                self.proc.stdin.flush()  # type: ignore[union-attr]
-        except (OSError, ValueError):
-            log.debug("the speech program did not take the request; its reader reports the crash")
-            self.kill()
+            self._out.put(frame)
         return future
 
     def kill(self) -> None:
@@ -143,7 +172,10 @@ class SpeechProgram:
         self._idle_s = idle_s
         self._stay = stay
         self._child: _Child | None = None
-        self._start_lock = threading.Lock()
+        self._starting: _Child | None = None
+        self._epoch = 0  # counts the stops
+        self._lock = threading.Lock()  # around the three above, which the starting thread sets too
+        self._start_lock = asyncio.Lock()
         self._idle_timer: asyncio.TimerHandle | None = None
         self._jobs: set[asyncio.Future] = set()
         self._crashes = 0
@@ -161,31 +193,48 @@ class SpeechProgram:
         """Whether the program has this model in memory (its folder or file), as of its last answer."""
         return self.running and self._child is not None and key in self._child.loaded
 
-    def _ensure(self) -> _Child:
-        with self._start_lock:
-            child = self._child
-            if child is not None and child.alive:
-                return child
-            if self._crashes >= MAX_CRASHES and time.monotonic() - self._crashed_at < CRASH_PAUSE_S:
-                raise SpeechError(KEEPS_STOPPING)
-            argv = self._argv()
-            try:
-                child = _Child(argv)
-            except OSError as exc:
-                self._count_crash()
-                raise SpeechError(
-                    "The speech pack couldn't start. Remove it in Settings > Voice and download it again."
-                ) from exc
-            try:
+    async def _ready(self, epoch: int) -> _Child:
+        """The running program, started if needed. A request from before a ``stop`` doesn't bring it back."""
+        async with self._start_lock:
+            if epoch != self._epoch:
+                raise SpeechError(STOPPED)
+            if self._child is not None and self._child.alive:
+                return self._child
+            return await _in_thread(self._start, epoch)
+
+    def _start(self, epoch: int) -> _Child:
+        if self._crashes >= MAX_CRASHES and time.monotonic() - self._crashed_at < CRASH_PAUSE_S:
+            raise SpeechError(KEEPS_STOPPING)
+        argv = self._argv()
+        try:
+            child = _Child(argv)
+        except OSError as exc:
+            self._count_crash()
+            raise SpeechError(
+                "The speech pack couldn't start. Remove it in Settings > Voice and download it again."
+            ) from exc
+        with self._lock:
+            wanted = epoch == self._epoch
+            if wanted:
+                self._starting = child  # so that ``stop`` can end it
+        try:
+            if wanted:
                 child.send({"op": "hello"}, b"").result(timeout=START_TIMEOUT_S)
-            except (SpeechError, TimeoutError) as exc:
-                child.stop()
+        except (SpeechError, TimeoutError) as exc:
+            child.stop()
+            if epoch == self._epoch:
                 self._count_crash()
                 raise SpeechError(
                     "The speech pack couldn't start. Try again, or remove it in Settings > Voice and download it again."
                 ) from exc
-            self._child = child
-            return child
+        with self._lock:
+            if self._starting is child:
+                self._starting = None
+            if epoch == self._epoch:
+                self._child = child
+                return child
+        child.stop()
+        raise SpeechError(STOPPED)
 
     def _count_crash(self, child: _Child | None = None) -> None:
         if child is not None:
@@ -199,7 +248,7 @@ class SpeechProgram:
         """One request. When the caller stops waiting, it still runs to its end or its ``timeout``: the program can't
         be interrupted, and one that hangs has to be noticed."""
         self._cancel_idle()
-        job = asyncio.ensure_future(self._request({**params, "op": op}, body, timeout))
+        job = asyncio.ensure_future(self._request({**params, "op": op}, body, timeout, self._epoch))
         self._jobs.add(job)
         job.add_done_callback(self._ended)
         return await asyncio.shield(job)
@@ -211,14 +260,13 @@ class SpeechProgram:
         if not self._jobs:
             self._plan_idle()
 
-    async def _request(self, header: dict[str, Any], body: bytes, timeout: float) -> tuple[dict[str, Any], bytes]:
-        child = await asyncio.to_thread(self._ensure)
+    async def _request(self, header: dict[str, Any], body: bytes, timeout: float, epoch: int) -> tuple[dict[str, Any], bytes]:
+        child = await self._ready(epoch)
         try:
             async with asyncio.timeout(timeout):  # sending too: a program that hangs doesn't read either
-                future = await asyncio.to_thread(child.send, header, body)
-                answer, sound = await asyncio.wrap_future(future)
+                answer, sound = await asyncio.wrap_future(child.send(header, body))
         except TimeoutError as exc:
-            await asyncio.to_thread(child.stop)  # nothing after this would be answered either
+            await _in_thread(child.stop)  # nothing after this would be answered either
             self._count_crash(child)
             raise SpeechError("Speech took too long and was stopped. Please try again.") from exc
         except ProtocolError as exc:
@@ -257,17 +305,15 @@ class SpeechProgram:
         self._child = None
         threading.Thread(target=child.stop, name="sentient-speech-stop", daemon=True).start()
 
-    def stop_now(self) -> None:
-        """Ends the program; blocks for a moment. The next request starts it again."""
-        self._cancel_idle()
-        with self._start_lock:
-            child, self._child = self._child, None
-        if child is not None:
-            child.stop()
-
     async def stop(self) -> None:
+        """Ends the program, also one that is only starting, and what was asked of it. A later request starts it again."""
         self._cancel_idle()
-        await asyncio.to_thread(self.stop_now)
-        if self._jobs:
-            await asyncio.wait(set(self._jobs), timeout=5)
-        self._cancel_idle()
+        jobs = set(self._jobs)
+        with self._lock:
+            self._epoch += 1
+            children = [c for c in (self._child, self._starting) if c is not None]
+            self._child = self._starting = None
+        for child in children:
+            await _in_thread(child.stop)
+        if jobs:
+            await asyncio.wait(jobs, timeout=5)

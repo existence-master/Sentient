@@ -76,6 +76,12 @@ def size_of(path: Path) -> int:
         return 0
 
 
+def still_needed(part: Path, size: int) -> int:
+    """How much of a file of ``size`` bytes is still to come. ``fetch`` begins again when ``part`` is too large."""
+    done = size_of(part)
+    return size - done if done <= size else size
+
+
 def need_space(folder: Path, needed: int) -> None:
     free = shutil.disk_usage(folder).free
     if free < needed + SPARE_BYTES:

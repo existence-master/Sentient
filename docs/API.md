@@ -2533,8 +2533,9 @@ release, and refuse it when its SHA-256 differs. It lives in `<SENTIENT_HOME>/sp
 - **SpeechPackStatus** `{state, version, size, unpacked, downloaded, update, disk?, error?}`, sizes in bytes. `state`:
   `absent` | `downloading` | `installing` | `installed` | `removing`; or only `{state: "unavailable", reason}` in a build
   without a pack, and `{state: "not_needed"}` from source. `downloaded` above 0 while `absent`: a stopped download that
-  can continue. `update`: an older version's pack was here; it was deleted and never used. `disk` (installed): all it
-  uses, with models downloaded later. `error`: why the last attempt failed, in plain words.
+  can continue. `update`: an older version's pack was here; it was deleted and never used. `disk`: all it
+  uses, with models downloaded later; while `absent`, only there when something other than a stopped download is left
+  (models of an older version's pack, or files a removal couldn't delete), which `DELETE` removes. `error`: why the last attempt failed, in plain words.
 - `GET /api/voice/speech-pack` → SpeechPackStatus. Contacts nobody.
 - `POST /api/voice/speech-pack/download` → SpeechPackStatus at once; starts the download or continues a stopped one.
   `voice.speech_pack` events follow. 409 from source or without a pack.

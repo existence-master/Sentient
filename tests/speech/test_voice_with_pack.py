@@ -78,6 +78,9 @@ async def test_sound_never_goes_to_a_cloud_service(installed, router, monkeypatc
     for key in ("OPENAI_API_KEY", "DEEPGRAM_API_KEY", "ELEVENLABS_API_KEY"):
         monkeypatch.setenv(key, "sk-test")
     core = installed(ready=state in ("broken", "crashing"))
+    # Answers everything else. Without it respx refuses an unknown address before it notes the request, and the voice
+    # service would turn that into the very error this test expects.
+    router.route().mock(return_value=httpx.Response(500))
     voice = core.voice
     sound = b"CR" + PCM if state == "crashing" else PCM
     if state == "downloading":

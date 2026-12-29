@@ -21,6 +21,7 @@ export function SpeechPackCard({ setup = false, className }: { setup?: boolean; 
   const voice = useVoiceStatus()
   const { download, cancel, remove } = useSpeechPackActions()
   const [confirm, setConfirm] = useState(false)
+  const [asked, setAsked] = useState({ left: false, bytes: 0 }) // what the question says, also while it is removing
   if (!pack || pack.state === 'not_needed' || (setup && pack.state === 'unavailable')) return null
 
   const failed = (title: string) => (e: unknown) => {
@@ -28,6 +29,12 @@ export function SpeechPackCard({ setup = false, className }: { setup?: boolean; 
   }
   const size = formatBytes(pack.size)
   const started = (pack.downloaded ?? 0) > 0
+  // models of an older pack, or files that were in use when it was removed
+  const left = pack.state === 'absent' && !setup && (pack.disk ?? 0) > 0
+  const ask = () => {
+    setAsked({ left, bytes: (pack.disk ?? 0) + (left ? (pack.downloaded ?? 0) : 0) })
+    setConfirm(true)
+  }
   const cloud = CLOUD[voice.data?.stt.provider ?? '']
 
   let title: ReactNode = 'Listen and speak on this computer'
@@ -67,7 +74,7 @@ export function SpeechPackCard({ setup = false, className }: { setup?: boolean; 
       if (!setup) {
         text = `${text as string} It uses ${formatBytes(pack.disk)} on your disk.`
         actions = (
-          <Button size="sm" variant="ghost" leftIcon={<IconTrash size={13} />} loading={remove.isPending} onClick={() => setConfirm(true)}>
+          <Button size="sm" variant="ghost" leftIcon={<IconTrash size={13} />} loading={remove.isPending} onClick={ask}>
             Remove
           </Button>
         )
@@ -83,8 +90,8 @@ export function SpeechPackCard({ setup = false, className }: { setup?: boolean; 
       if (started) text = `${formatBytes(pack.downloaded)} of ${size} is already here. Continue whenever you like.`
       actions = (
         <div className="flex shrink-0 items-center gap-2">
-          {started && (
-            <Button size="sm" variant="ghost" loading={remove.isPending} onClick={() => remove.mutate(undefined, { onError: failed("Couldn't delete the download") })}>
+          {(started || left) && (
+            <Button size="sm" variant="ghost" loading={remove.isPending} onClick={() => left ? ask() : remove.mutate(undefined, { onError: failed("Couldn't delete the download") })}>
               Delete
             </Button>
           )}
@@ -126,6 +133,11 @@ export function SpeechPackCard({ setup = false, className }: { setup?: boolean; 
                 : 'Until then, Sentient can read replies aloud but not listen. It never switches to a cloud service on its own.'}
             </div>
           )}
+          {left && (
+            <div className="mt-1 text-xs leading-relaxed text-fg-subtle">
+              {formatBytes(pack.disk)} of voices, speech models or other files of the speech pack are still on your disk.
+            </div>
+          )}
           {pack.error && <div className="mt-1 text-xs text-danger">{pack.error}</div>}
         </div>
         {actions}
@@ -134,9 +146,9 @@ export function SpeechPackCard({ setup = false, className }: { setup?: boolean; 
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}
-        title="Remove the speech pack?"
-        description={`This frees ${formatBytes(pack.disk)}, including voices and speech models you downloaded for it. Sentient can't listen on this computer until you download it again.`}
-        confirmLabel="Remove"
+        title={asked.left ? 'Delete what is left of the speech pack?' : 'Remove the speech pack?'}
+        description={`This frees ${formatBytes(asked.bytes)}, including voices and speech models you downloaded for it. ${asked.left ? 'They are downloaded again if you need them later.' : "Sentient can't listen on this computer until you download it again."}`}
+        confirmLabel={asked.left ? 'Delete' : 'Remove'}
         onConfirm={async () => {
           await remove.mutateAsync().catch(failed("Couldn't remove the speech pack"))
         }}
