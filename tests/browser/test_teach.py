@@ -302,6 +302,8 @@ def test_inputs_are_checked():
     for bad in ({"too": "Goa"}, {"to": "<To>"}, {"to": "..."}):
         with pytest.raises(replay.ReplayError):
             replay.values_for(script, bad)
+    with pytest.raises(replay.ReplayError, match="with only the skill name"):  # qwen3:8b made up three
+        replay.values_for({"inputs": []}, {"train": "Howrah Mail"})
 
 
 @pytest.mark.parametrize("script", [

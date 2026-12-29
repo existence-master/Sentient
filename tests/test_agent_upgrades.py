@@ -567,6 +567,35 @@ async def test_user_model_context_in_prompt_with_timeout(config, isolated_home, 
         await s.stop()
 
 
+async def test_a_skill_brings_the_tools_its_text_names(config, isolated_home, monkeypatch):
+    read = [{"id": "c1", "name": "skill_view", "arguments": {"name": "what-time"}}]
+    llm = FakeProvider(replies=[read, [{"id": "c2", "name": "current_datetime", "arguments": {}}], "It is noon."])
+    s = await start(config, isolated_home, llm, "brings")
+
+    async def select(text, **kwargs):
+        return ["skill_view"]
+
+    monkeypatch.setattr(s.agent.tool_selector, "select", select)
+    try:
+        s.skills.write("what-time", "Tells the time", "## Procedure\n1. Call `current_datetime`, never `fly_to_moon`.", author="user", pending=False)
+        s.skills.reload()
+        sid = await s.store.create_session(channel="cli")
+        async for _ in s.agent.run_turn(sid, "the time please", channel="cli"):
+            pass
+        offered = [{t["function"]["name"] for t in c["tools"] or []} for c in llm.calls if c["tools"]]
+        assert offered[:2] == [{"skill_view"}, {"skill_view", "current_datetime"}]
+        last = [m["content"] for m in llm.calls[-1]["messages"] if m["role"] == "tool"][-1]
+        assert "unknown tool" not in last
+        # a run with a fixed list of tools (a helper, a task) is never given more
+        llm.replies = [read, "I can't tell."]
+        ctx = ToolContext(store=s.store, config=config, llm=llm, session_id=sid, extra={"skills": s.skills})
+        async for _ in s.agent.run_loop([{"role": "user", "content": "time"}], ctx, result=LoopResult(), tool_names=["skill_view"]):
+            pass
+        assert [t["function"]["name"] for t in llm.calls[-1]["tools"]] == ["skill_view"]
+    finally:
+        await s.stop()
+
+
 async def test_the_next_message_knows_the_tools_of_the_last_reply(config, isolated_home, monkeypatch):
     llm = FakeProvider(replies=[[{"id": "c1", "name": "current_datetime", "arguments": {}}], "It is noon. Again?", "Sure."])
     s = await start(config, isolated_home, llm, "goes-on")

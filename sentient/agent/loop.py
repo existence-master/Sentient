@@ -204,6 +204,7 @@ REPEAT_NUDGE = (
 # Incognito chats (#154): tools that would keep something from the chat are never offered or run, and the model is
 # told so it does not promise to remember. Without ``chat.incognito_uses_memory`` the memory tools go too: that is the
 # turn's ``memory_allowed`` decision (#525). ``run_loop`` leaves both out of every run of the chat, helpers included.
+MAX_SKILL_TOOLS = 8  # tools a skill's text can add to a chat reply that wasn't offered them
 INCOGNITO_LEARNING_TOOLS = frozenset({"memory_remember", "skill_save"})
 # A /v1 turn while openai_api.allow_memory is off (#479) is a turn without memory (``Agent.memory_allowed``), so
 # ``MEMORY_TOOLS`` (memory_forget included) are left out of it and of everything it starts, in code. memory_remember
@@ -991,6 +992,7 @@ class Agent:
         repeat_nudge: bool = False,
         fallback: bool = False,
         interrupt: Callable[[], bool] | None = None,
+        skill_tools: bool = False,
     ) -> AsyncIterator[AgentEvent]:
         """Stream a tool-calling conversation. Mutates ``messages`` and fills ``result``.
 
@@ -1015,6 +1017,9 @@ class Agent:
         With ``repeat_nudge`` (chat) the model is first told once to try something else, and a stop ends
         the turn with a plain reply instead of an error. Yields everything except ``Done``.
 
+        ``skill_tools``: ``tool_names`` is a guess at what the message needs (``ToolSelector``), not a limit, so a skill
+        read in this run adds the tools its text names (#166).
+
         With ``fallback`` (a chat's own model, #312), a ``model`` that fails before it says anything is replaced by the
         role's own model for the rest of the run, and a ``Notice`` says so once.
         """
@@ -1027,10 +1032,7 @@ class Agent:
             # whoever built the list (a chat turn, a helper, a task), a run is never offered more than its turn
             # (#525): nothing that would keep something from an incognito chat (#154), and no memory tools without
             # memory. A call made anyway is refused as not offered, and the tools themselves refuse too.
-            names = tool_names if tool_names is not None else [t.name for t in self.registry.tools()]
-            if ctx.incognito:
-                names = [n for n in names if n not in INCOGNITO_LEARNING_TOOLS]
-            tool_names = names if ctx.memory_allowed else without_memory_tools(names)
+            tool_names = self._allowed_here(tool_names if tool_names is not None else [t.name for t in self.registry.tools()], ctx)
         tools = self.registry.openai_schemas(tool_names) or None
         result.tool_result_limit = await self.tool_result_limit(role, model)
         rounds = max_rounds or self.config.models.max_tool_rounds
@@ -1326,6 +1328,11 @@ class Agent:
                     res, is_error, _ms = p.outcome or (None, True, 0)
                     if p.tool is not None and p.preset is None and not is_error and not _error_text(res):
                         result.findings.append((p.tc.name, untrusted_source(p.tool, self.registry), res))
+                        if skill_tools and tool_names is not None and p.tc.name == "skill_view" and isinstance(res, dict):
+                            more = [n for n in self._tools_named_in(str(res.get("body") or ""), ctx) if n not in tool_names]
+                            if more:
+                                tool_names = [*tool_names, *more]
+                                tools = self.registry.openai_schemas(tool_names) or None
             ruled = next((p for p in plans if p.rule_stop), None)
             if ruled is not None:  # an "ask" rule and nobody to ask: end the run and say why
                 assert ruled.preset is not None
@@ -2353,6 +2360,7 @@ class Agent:
             async for event in self.run_loop(
                 messages, ctx, result=result, role=role, model=turn_model, tool_names=tool_names,
                 persist=persist, source="chat", ev=ev, steer=steer, repeat_nudge=True, fallback=chat_model is not None,
+                skill_tools=True,
             ):
                 if isinstance(event, TextDelta):
                     partial += event.text
@@ -2847,6 +2855,17 @@ class Agent:
             True,
             0,
         )
+
+    @staticmethod
+    def _allowed_here(names: list[str], ctx: ToolContext) -> list[str]:
+        if ctx.incognito:
+            names = [n for n in names if n not in INCOGNITO_LEARNING_TOOLS]
+        return names if ctx.memory_allowed else without_memory_tools(names)
+
+    def _tools_named_in(self, text: str, ctx: ToolContext) -> list[str]:
+        """The tools a skill's text names, at most ``MAX_SKILL_TOOLS``: those the user turned off stay off."""
+        visible = {t.name for t in self.registry.tools()}
+        return self._allowed_here([w for w in dict.fromkeys(re.findall(r"\w+", text)) if w in visible], ctx)[:MAX_SKILL_TOOLS]
 
     def _unknown_tool(self, name: str, offered: Any) -> str:
         """The refusal of a tool that isn't there. Small models call a skill by its name as if it were one."""

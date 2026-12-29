@@ -89,6 +89,9 @@ def values_for(script: dict, inputs: dict | None) -> tuple[dict, list[str]]:
     quietly repeats what was recorded."""
     given = {str(k): "" if v is None else str(v) for k, v in (inputs or {}).items()}
     known = {i["name"]: str(i.get("example") or "") for i in script["inputs"]}
+    if given and not known:
+        raise ReplayError("This task has no inputs: it does the same thing every time. If that is what the user wants, call "
+                          "browser_replay again with only the skill name.")
     if unknown := sorted(set(given) - set(known)):
         raise ReplayError(f"There is no input called {', '.join(unknown)}. The inputs are: {', '.join(known) or '(none)'}.")
     if blank := sorted(n for n, v in given.items() if re.fullmatch(r"<.*>|\.\.\.|…", v.strip())):
