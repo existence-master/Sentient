@@ -280,6 +280,8 @@ above can't see what only a model call or the Claude Code backend exercises.
 | `packaging/engine_entry.py` | Entry point; defaults to `serve` when run with no command |
 | `packaging/script_entry.py` | Entry point of `sentient-script`, the second program in the bundle: it runs `execute_code`, watch and check scripts |
 | `packaging/build_engine.py` | Freezes, smoke-tests and stages the engine |
+| `packaging/sentient-speech.spec`, `speech_entry.py` | `sentient-speech`, the program inside the speech pack |
+| `packaging/build_speech.py` | Freezes the speech program, adds the pinned model, zips the pack, checks it with `speech_check.flac` and writes `packaging/dist/speech/pack.json` |
 | `packaging/runtime_hooks/excluded_extras.py` | Friendly message when a left-out extra is imported |
 | `desktop/electron-builder.yml` | NSIS / DMG / AppImage targets and `extraResources` |
 
@@ -290,9 +292,14 @@ start Sentient again, use one of its own commands (`_bridge_command` in `sentien
 A frozen build cannot see packages the user installs later, so the heavy optional
 extras (faster-whisper, CTranslate2, onnxruntime, Kokoro, openWakeWord, OpenCV,
 PyTorch) are deliberately left out and the runtime hook turns an attempt to import
-them into a sentence that points at Settings → Voice. Voice models still download
-on demand for source installs, and the browser drives the user's own Edge or
-Chrome, so no browser binaries are bundled either.
+them into a sentence that points at Settings → Voice. The browser drives the user's
+own Edge or Chrome, so no browser binaries are bundled either.
+
+Speech recognition and Kokoro come as the **speech pack**, a second file of the release
+([ADR 0037](adr/0037-speech-in-a-separate-program.md)). Run `packaging/build_speech.py` before `build_engine.py`: the
+engine takes the pack's name, size and SHA-256 from `packaging/dist/speech/pack.json` and accepts no other file. An
+engine built without it says that it has no speech pack. The workflow does this in order, so never replace a pack on a
+published release: engines already out there would refuse it.
 
 To test the packaged shell without installing, build the engine and run the app
 with `SENTIENT_ENGINE=/path/to/sentient-engine.exe`; `SENTIENT_PYTHON` still
@@ -332,7 +339,7 @@ its engine are made for different processors. macOS builds are unsigned and unno
   entries. Entries written into CHANGELOG.md by hand before towncrier sit under the same headings and are kept, after
   the new ones. After changing the version in `pyproject.toml`, run `uv lock`. Commit all of it, then tag. Pushing a tag such as `v3.0.0-alpha.1` runs the
   [release workflow](../.github/workflows/release.yaml), which builds the Windows, macOS and Linux installers and
-  attaches them to a draft GitHub release for a maintainer to review and publish.
+  their speech packs, and attaches them to a draft GitHub release for a maintainer to review and publish.
 - Sentient v2 lives on the `v2` branch and the `v2-final` tag. It is not developed any more.
 
 ## Where to change things

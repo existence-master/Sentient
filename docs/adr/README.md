@@ -41,6 +41,7 @@ proposing a change to one of them.
 | [0034](0034-serve-sentient-to-other-agents-over-mcp.md) | Serve Sentient itself to other agents over MCP, off by default and read-mostly | Accepted | 2026-10-21 |
 | [0035](0035-skills-hub-installs-into-review-and-pins-versions.md) | Install skills from the hub into review, check them first, and pin the exact version | Accepted | 2026-10-23 |
 | [0036](0036-card-and-id-numbers-always-ask.md) | Always ask before a card, bank or ID number leaves | Accepted | 2026-12-27 |
+| [0037](0037-speech-in-a-separate-program.md) | Run speech in a separate program, downloaded as a pack | Accepted | 2026-12-29 |
 
 ## Adding a record
 
