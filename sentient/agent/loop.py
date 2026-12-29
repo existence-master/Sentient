@@ -26,13 +26,14 @@ import asyncio
 import base64
 import contextlib
 import inspect
+import itertools
 import json
 import logging
 import mimetypes
 import re
 import time
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -41,6 +42,7 @@ from pydantic import ValidationError
 
 from sentient import paths
 from sentient.agent import (
+    chat_summary,
     dry_run,
     fastpath,
     findings,
@@ -49,19 +51,21 @@ from sentient.agent import (
     reversible,
     rule_levels,
     second_look,
+    text_calls,
 )
 from sentient.agent import grants as grant_rules
 from sentient.agent import incognito as incognito_outputs
 from sentient.agent import undo as undo_rules
 from sentient.agent.approvals import ApprovalBroker
 from sentient.agent.chat_rules import WAIT_S, pending_asks, standing_text
-from sentient.agent.prompt import build_system_prompt, mark_outside
+from sentient.agent.prompt import build_system_prompt, frame_api_request, mark_outside
 from sentient.agent.sources import AnswerSources
 from sentient.agent.toolselect import ToolSelector, is_local_model
 from sentient.app_names import clean_app_name, framed_app_name
 from sentient.config.schema import SentientConfig
 from sentient.files.extract import extract_text, is_image
 from sentient.integrations.base import IntegrationPlugin
+from sentient.integrations.redact import hide_secrets
 from sentient.llm import availability, claude_code
 from sentient.llm.errors import is_tool_support_error
 from sentient.llm.events import (
@@ -95,10 +99,11 @@ from sentient.memory import review as memory_review
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.facts import FactMemory, keyword_tokens, new_details
 from sentient.memory.sources import MemorySources
-from sentient.memory.workspace import Workspace
+from sentient.memory.workspace import Workspace, without_user
 from sentient.services import cancel_tasks
 from sentient.skills.loader import SkillLibrary
 from sentient.store.db import Store, after_watermark, new_id, next_watermark, now_iso
+from sentient.tools import sensitive
 from sentient.tools.base import (
     UNPROMPTED_ORIGINS,
     Risk,
@@ -114,8 +119,10 @@ from sentient.tools.base import (
 from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.tools.registry import ToolRegistry
 from sentient.tools.rules import (
+    API_SOURCE,
     ASK,
     EVENT_ROLE,
+    FAILED_EVENT,
     HAND_OFF,
     IF_ASKED,
     NEVER,
@@ -146,6 +153,7 @@ from sentient.tools.rules import (
     rule_label,
     saved_outside_source,
     sends_out,
+    tool_title,
     unattended_ask_message,
     untrusted_address_reason,
     untrusted_hold_message,
@@ -181,6 +189,8 @@ NOTES_TIMEOUT_S = 4.0  # looking up matching pieces of the user's notes for the 
 # and until it does the tools it is weighing ask first in that chat (one with Claude Code stops instead, ADR 0022)
 RULE_CHECK_WAIT_S = WAIT_S
 SPOKEN_CHANNELS = {"voice", "glasses", "phone"}  # these turns use the voice role
+# turns another app steers (MCP #443, the OpenAI-compatible API #211): their approvals land as notifications
+APP_CHANNELS = frozenset({"mcp", "api"})
 # Real qwen3:8b told the user "the Place order button was clicked" after a plain decline, so say it bluntly.
 DECLINED = (
     "NOT DONE. The user declined this action, so it did not happen. Tell the user plainly that it was not done "
@@ -195,6 +205,14 @@ REPEAT_NUDGE = (
 # told so it does not promise to remember. Without ``chat.incognito_uses_memory`` the memory tools go too: that is the
 # turn's ``memory_allowed`` decision (#525). ``run_loop`` leaves both out of every run of the chat, helpers included.
 INCOGNITO_LEARNING_TOOLS = frozenset({"memory_remember", "skill_save"})
+# A /v1 turn while openai_api.allow_memory is off (#479) is a turn without memory (``Agent.memory_allowed``), so
+# ``MEMORY_TOOLS`` (memory_forget included) are left out of it and of everything it starts, in code. memory_remember
+# stays (it goes to Review). This note tells the model why.
+API_NO_MEMORY_NOTE = (
+    "## Another app\nThis chat comes from another app through Sentient's API. Sentient's memories, the user's "
+    "profile and other chats aren't available to it. If asked about them, say the user can allow connected apps to "
+    "use their memories."
+)
 INCOGNITO_NOTE = (
     "## Incognito chat\nThis is an incognito chat. Nothing from it is saved to memory, and it is deleted when the "
     "user closes it. Never say you will remember something from it."
@@ -208,6 +226,11 @@ PolicyFn = Callable[[Tool, Risk, dict], "str | Awaitable[str | None] | None"]
 
 
 # ---------------------------------------------------------------------- transcript helpers
+def _call_key(name: str, arguments: Any) -> tuple[str, str]:
+    """A call's tool and arguments, comparable across rounds."""
+    return name, json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
+
+
 def _normalize_tool_calls(calls: Any) -> list[dict]:
     out: list[dict] = []
     seen: set[str] = set()
@@ -229,7 +252,12 @@ def _normalize_tool_calls(calls: Any) -> list[dict]:
     return out
 
 
-def history_to_openai(rows: list[dict]) -> list[dict]:
+SUMMARY_MIN_TURNS = 10  # messages past the history window before they are folded into the chat's summary
+SUMMARY_MAX_CHARS = 16_000  # and the most text folded at once, so it fits a small model's context
+UNFOLDED_MAX_CHARS = 12_000  # older messages the model still reads itself while their summary keeps failing (#576)
+
+
+def history_to_openai(rows: list[dict], *, api_turn: bool = False) -> list[dict]:
     """Stored transcript rows -> OpenAI-format messages every provider accepts.
 
     Repairs what history windows and interrupted turns leave behind: tool messages whose call was cut off,
@@ -267,6 +295,8 @@ def history_to_openai(rows: list[dict]) -> list[dict]:
             content = r.get("content") or ""
             if r.get("attachments"):
                 content += "\n\n(Attached earlier: " + ", ".join(r["attachments"]) + ")"
+            if role == "user" and r.get("name") == API_SOURCE:  # the app's own earlier requests read as requests
+                content = frame_api_request(content) if api_turn else mark_outside(content, API_SOURCE)
             out.append({"role": role, "content": content})
 
     # every assistant tool call needs its reply right after it; tool messages need their call
@@ -351,6 +381,85 @@ def browser_click_history(rows: list[dict]) -> list[dict]:
         )
         if isinstance(res, dict) and res.get("clicked"):
             call["target"] = str(res["clicked"])
+        out.append(call)
+    return out
+
+
+def action_call_history(rows: list[dict], registry) -> list[dict]:
+    """Completed action-tool outcomes in stored chat history, oldest first (#492)."""
+    calls: dict[str, dict] = {}
+    others: dict[str, Any] = {}  # calls of tools with no clear outcome: one may have done the action its own way
+    out: list[dict] = []
+    for row in rows:
+        if row.get("role") == "assistant":
+            for call in _normalize_tool_calls(row.get("tool_calls")):
+                tool = registry.get(call["function"]["name"]) if registry is not None else None
+                kind = outcomes.kind_of(tool)
+                if kind not in outcomes.KINDS:
+                    others[call["id"]] = tool
+                else:
+                    calls[call["id"]] = {
+                        "kind": kind,
+                        "targets": outcomes.targets_of(
+                            kind, _arguments(call["function"].get("arguments"))
+                        ),
+                    }
+            continue
+        if row.get("role") != "tool":
+            continue
+        call_id = str(row.get("tool_call_id") or "")
+        call = calls.pop(call_id, None)
+        raw = str(row.get("content") or "")
+        if call is None:
+            if (tool := others.pop(call_id, None)) is not None:
+                try:
+                    res, _ = json.JSONDecoder().raw_decode(raw.lstrip())
+                except ValueError:  # cut short: it may well have worked, so it counts as unsure
+                    res = {}
+                res = res if isinstance(res, dict) else {}
+                failed = bool(res.get("declined") or _error_text(res)) or outcomes.result_problem(res) is not None
+                if not failed and outcomes.untracked_action(tool, res):
+                    out.append({"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False, "targets": []})
+            continue
+        body = raw.lstrip()
+        try:
+            # a stored result can carry text after the JSON: the loop appends the outcome note when the
+            # read-back disagrees (#386), and long results get a cut marker. Decode the leading JSON and
+            # judge what follows on its own.
+            res, end = json.JSONDecoder().raw_decode(body)
+        except (TypeError, ValueError):
+            # a result cut mid-JSON does not decode: preserve an explicit outcome flag that appears
+            # before the cut, and treat the rest as unknown, not a failure (#495 review)
+            res, end = {}, 0
+            if match := re.search(r'"ok"\s*:\s*(true|false)\b', body):
+                res["ok"] = match.group(1) == "true"
+            if match := re.search(r'"error"\s*:\s*"((?:[^"\\]|\\.)*)"', body):
+                with contextlib.suppress(ValueError):
+                    res["error"] = json.loads(f'"{match.group(1)}"')
+            if re.search(r'"declined"\s*:\s*true\b', body):
+                res["declined"] = True
+        if isinstance(res, dict) and (rule_levels.is_handed_off(res) or res.get("try_run")):
+            continue  # prepared or noted, never done: neither proof it happened nor that it was refused
+        tail = body[end:].strip()
+        cut_json = end == 0 and "[Result cut:" in body
+        # an appended outcome note means the read-back said it did not work: never a success later. A cut
+        # marker ("[Result cut: ...]") says nothing about the outcome and stays a success, so a true reply
+        # is never corrected for it; the note can also follow the cut marker, so it is checked on its own.
+        noted_failure = "[Sentient checked afterwards" in tail or (
+            bool(tail) and not tail.startswith("[Result") and not cut_json
+        )
+        declined = isinstance(res, dict) and bool(res.get("declined"))
+        err = _error_text(res)
+        call.update(
+            declined=declined,
+            # the check semantics: no problem found means it worked (#165); a terse stored result
+            # errs toward never correcting a true reply
+            ok=not declined and not err and not noted_failure and outcomes.result_problem(res) is None,
+            # a stored error is definite evidence the call failed (the tool returned it, e.g. a server
+            # refusal), so it reads "couldn't send", not "couldn't confirm": only a tool that did not
+            # finish is uncertain, since its effect may still have happened (#495 review)
+            uncertain=not declined and bool(err) and err.startswith("tool did not finish"),
+        )
         out.append(call)
     return out
 
@@ -457,6 +566,16 @@ class LoopResult:
     browser_clicks: list[dict] = field(default_factory=list)
     # completed browser clicks from earlier chat turns, consulted only for an explicit reference to one (#402)
     browser_click_history: list[dict] = field(default_factory=list)
+    # action calls with a clear outcome attempted in this run, recorded by code so a final reply cannot invent
+    # one (#492): send email/message, file write, calendar create, Home Assistant calls
+    action_calls: list[dict] = field(default_factory=list)
+    # completed action calls from earlier chat turns, consulted only for an explicit reference to one (#492)
+    action_call_history: list[dict] = field(default_factory=list)
+    # False when the loaded chat history doesn't cover the whole session: a missing record then means "unsure",
+    # never "never made" (#492 review)
+    action_history_complete: bool = True
+    # what the user wrote this turn: a text they asked for is theirs, never the assistant's claim (#492)
+    requests: list[str] = field(default_factory=list)
 
 
 def _hosts(raw: Any) -> set[str]:
@@ -610,6 +729,7 @@ class Agent:
         self.app = app  # SentientApp; gives tools access to feature services via ctx.extra["app"]
         self.tool_selector = ToolSelector(self)
         self._background: set[asyncio.Task] = set()
+        self._compressing: set[str] = set()  # chats whose older part is being summarised
         self._steers: dict[str, SteerQueue] = {}
         self._turn_tasks: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()  # tasks running a chat reply
         # session id -> chat turns not finished yet, counted until their last write (incognito cleanup waits, #154)
@@ -628,6 +748,13 @@ class Agent:
     def is_busy(self, session_id: str) -> bool:
         """True from the start of a chat turn until its last write (the final or stopped reply) is done."""
         return self._busy.get(session_id, 0) > 0
+
+    def create_turn_task[T](self, coro: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
+        """Start a detached chat task owned by Stop before its first step, through its final cleanup."""
+        task = asyncio.create_task(coro)
+        self._turn_tasks.add(task)
+        task.add_done_callback(self._turn_tasks.discard)
+        return task
 
     def _turn_done(self, session_id: str) -> None:
         left = self._busy.get(session_id, 0) - 1
@@ -738,8 +865,10 @@ class Agent:
         """Whether a chat turn may use what Sentient knows about the user (#525): memories, the profile, the user
         model and other chats. Decided once per turn, here only; the turn puts it in ``ToolContext.memory_allowed``
         so its prompt, its tools and everything it starts (helpers, the reader, scripts) follow the same answer.
-        False in an incognito chat while ``chat.incognito_uses_memory`` is off. Another kind of turn without memory
-        (an app's turn the user hasn't allowed to read memories, #479) adds its condition here."""
+        False in an incognito chat while ``chat.incognito_uses_memory`` is off, and in a /v1 turn from another app
+        while ``openai_api.allow_memory`` is off (#479)."""
+        if channel == "api" and not self.config.openai_api.allow_memory:
+            return False
         incognito = bool((session or {}).get("incognito"))
         return not incognito or self.config.chat.incognito_uses_memory
 
@@ -765,8 +894,11 @@ class Agent:
         sources.add_facts(facts)
         sources.add_insights(insights)
         snapshot = self.workspace.snapshot()
-        if not reads_memory:  # only the persona: no profile, memory file or daily notes
-            snapshot = {k: (v if k == "soul" else "") for k, v in snapshot.items()}
+        if not reads_memory:  # only the persona, without the user's name (#552): no profile, memory file or daily notes
+            soul = without_user(
+                snapshot.get("soul") or "", self.config.assistant.user_name, self.config.assistant.name
+            )
+            snapshot = {k: (soul if k == "soul" else "") for k in snapshot}
         elif not personal:  # MEMORY.md, daily notes and USER.md's learned facts come from personal memories (#155)
             snapshot = {
                 **snapshot, "memory": "", "today": "", "yesterday": "",
@@ -786,13 +918,39 @@ class Agent:
             read_only_apps=self._read_only_apps(),
             mark_outside_content=self.config.chat.mark_outside_content,
         )
-        if session and session.get("context_summary"):
-            prompt += "\n\n## Earlier in this conversation\n" + session["context_summary"]
+        if session and (earlier := await self._earlier(session)):
+            prompt += "\n\n## Earlier in this conversation\n" + earlier
         if reads_memory and not personal:
             prompt += "\n\n" + memory_scopes.prompt_note(scope)
         if incognito:
             prompt += "\n\n" + (INCOGNITO_NOTE if reads_memory else INCOGNITO_NO_MEMORY_NOTE)
+        if channel == "api" and not reads_memory:
+            prompt += "\n\n" + API_NO_MEMORY_NOTE
         return prompt, sources, notes
+
+    async def _earlier(self, session: dict) -> str:
+        """What the prompt says about a chat's older part: its summary, and the user's own standing instructions from
+        turns that left the history window but are not in the summary yet (#576)."""
+        kept, rest = chat_summary.split(session.get("context_summary"))
+        window = self.config.chat.history_window
+        if session.get("id") and await self.store.count_messages(session["id"]) > window:
+            rows = await self._unfolded(session["id"], session.get("context_upto") or "")
+            # the window counts tool messages too, so it can start later than the last ``window`` rows here
+            recent = await self.store.fetchall(
+                "SELECT rowid FROM messages WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (session["id"], window),
+            )
+            shown = {r["rowid"] for r in recent}
+            kept = chat_summary.merge(kept, self._instructions(session, [r for r in rows if r["rowid"] not in shown]))
+        return chat_summary.join(kept, rest)
+
+    def _instructions(self, session: dict | None, rows: list[Any]) -> list[str]:
+        """The user's own standing instructions in ``rows``, word for word (#576). Another app's messages are never
+        the user's words: API rows say so, and in an MCP app's chat no message can be told apart, so none count."""
+        if (session or {}).get("channel") == "mcp":
+            return []
+        own = [r["content"] or "" for r in rows if r["role"] == "user" and r["name"] != API_SOURCE]
+        return chat_summary.from_messages(own, hide_codes=self.config.integrations.hide_one_time_codes)
 
     def _read_only_apps(self) -> list[str]:
         """Names of the connected apps set to Read only that have tools Sentient now can't use (#141), so the model
@@ -877,6 +1035,9 @@ class Agent:
         text_acc = ""
         tools_disabled = False
         empty_nudged = False
+        call_nudge: dict | None = None  # the one nudge about a tool call written out as text (#532)
+        known = {t.name for t in self.registry.tools(include_hidden=True)}
+        made: set[tuple[str, str]] = set()  # (tool, arguments) of every call this run made
         round_no = 0
         def interrupted() -> bool:
             if interrupt is None or not interrupt():
@@ -904,18 +1065,24 @@ class Agent:
                         yield e
                     if source == "chat" and not unprompted:
                         ctx.user_words.append(text)  # the user's own words count for "Only if I asked" (#140)
+                        result.requests.append(text)
             text_acc = ""
             think_acc = ""
+            shown = 0  # characters of text_acc streamed so far; a possible written-out tool call is held back (#532)
             tool_calls: list[ToolCall] = []
             try:
                 async for chunk in self._model_stream(role, messages, tools, model, source == "chat" and not unprompted,
-                                                      source):
+                                                      source, private=not ctx.memory_allowed):
                     if chunk.thinking:
                         think_acc += chunk.thinking
                         yield ThinkingDelta(text=chunk.thinking, **ev)
                     if chunk.text:
                         text_acc += chunk.text
-                        yield TextDelta(text=chunk.text, **ev)
+                        upto = (text_calls.held_from(text_acc, known, text_calls.line_start(text_acc, shown))
+                                if tools else len(text_acc))
+                        if upto > shown:
+                            yield TextDelta(text=text_acc[shown:upto], **ev)
+                            shown = upto
                     if chunk.done:
                         tool_calls = chunk.tool_calls
                         if chunk.model and chunk.model != (model or self.llm.model_for(role)):
@@ -966,6 +1133,43 @@ class Agent:
                 return
             result.thinking += think_acc
             ctx.result_limit = result.tool_result_limit  # a tool returning a part sizes it to fit (#336)
+            if call_nudge is not None and messages and messages[-1] is call_nudge:
+                messages.pop()  # the model has answered the nudge: it is scaffolding, not part of the conversation
+            only = {tc.name for tc in tool_calls} if tool_calls else None
+            written = text_calls.find(text_acc, self._tool_schema, only) if tools and shown < len(text_acc) else None
+            streamed = text_acc[:shown]
+            if written is not None and tool_calls:
+                text_acc = written.cleaned  # it made the real calls too: the written copy is never shown
+            elif written is not None and written.runnable and all(_call_key(n, a) in made for n, a in written.calls):
+                # real qwen3:8b wrote the same call out again after its result: it already ran, so this is the answer
+                log.info("%s: the model wrote out %s again after it ran; not running it twice", source,
+                         ", ".join(written.names))
+                text_acc = written.before
+            elif written is not None and written.runnable:
+                # a small model wrote its call out as text: it runs as the real call, through every usual check
+                log.info("%s: the model wrote %s out as text; running it as a call", source, ", ".join(written.names))
+                tool_calls = [ToolCall(id=f"text_call_{new_id()[:12]}", name=name, arguments=args)
+                              for name, args in written.calls]
+                text_acc = written.before
+            elif written is not None and written.is_action:
+                text_acc = written.before
+                if call_nudge is None and round_no < rounds:
+                    log.info("%s: the model wrote %s out as text and it can't run; asking once to call it",
+                             source, written.names[0])
+                    if shown < len(text_acc) and text_acc.startswith(streamed):
+                        yield TextDelta(text=text_acc[shown:], **ev)
+                    if text_acc.strip():
+                        messages.append({"role": "assistant", "content": text_acc})
+                        if persist:
+                            await persist("assistant", text_acc, thinking=think_acc or None)
+                    call_nudge = {"role": "user", "content": text_calls.NUDGE.format(name=written.names[0])}
+                    messages.append(call_nudge)
+                    continue
+                if not text_acc.strip() and not result.findings:
+                    text_acc = text_calls.NOT_RUN_REPLY
+            if shown < len(text_acc) and text_acc.startswith(streamed):  # the rest of what was held back, if any
+                yield TextDelta(text=text_acc[shown:], **ev)
+            shown = len(text_acc)
 
             if not tool_calls:
                 pending = steer.take() if steer is not None else []
@@ -980,6 +1184,7 @@ class Agent:
                             yield e
                         if source == "chat" and not unprompted:
                             ctx.user_words.append(text)
+                            result.requests.append(text)
                     continue
                 if pending and steer is not None:
                     steer.restore(pending)  # no rounds left: the caller starts a new turn with them
@@ -998,10 +1203,20 @@ class Agent:
                     result.from_findings = True
                     log.info("%s: the model gave no answer after its tool calls; answering from the results", source)
                     yield TextDelta(text=text_acc, **ev)
+                asked = {"requests": result.requests, "user_name": self.config.assistant.user_name}
                 note = outcomes.unmade_browser_click_note(
-                    text_acc, result.browser_clicks, result.browser_click_history
+                    text_acc, result.browser_clicks, result.browser_click_history, **asked
                 )
                 # the model may copy an earlier correction from the chat into its reply: one is enough
+                if note and f"Correction: {note}" not in text_acc:
+                    correction = f"\n\nCorrection: {note}"
+                    text_acc += correction
+                    yield TextDelta(text=correction, **ev)
+                note = outcomes.unmade_action_note(
+                    text_acc, result.action_calls, result.action_call_history,
+                    history_complete=result.action_history_complete, **asked,
+                )
+                # the model may copy an earlier correction from the chat into its reply: one is enough (#488)
                 if note and f"Correction: {note}" not in text_acc:
                     correction = f"\n\nCorrection: {note}"
                     text_acc += correction
@@ -1014,6 +1229,7 @@ class Agent:
                 return
             # a delete for good becomes its app's trash version unless the user asked for it to be permanent (#142);
             # swapped before the call is saved, so the transcript, approvals and second look all see the trash call
+            made.update(_call_key(tc.name, tc.arguments) for tc in tool_calls)
             swapped = self._prefer_trash(tool_calls, messages, ctx)
             if swapped and tool_names is not None:
                 tool_names = [*tool_names, *(tc.name for tc in tool_calls if tc.id in swapped and tc.name not in tool_names)]
@@ -1040,24 +1256,25 @@ class Agent:
             if waiting is not None and waiting.tool is not None and result.needs_ok is None:
                 wording = await describe_call(waiting.tool, waiting.tc.arguments, ctx, waiting.risk)
                 label = self.approvals.label(waiting.tool, self.registry)
+                # the question is stored and goes to paired chats before the user said yes: numbers masked (#575)
+                shown, target = sensitive.mask_in(waiting.tc.arguments), sensitive.mask(wording["target"] or "")
                 if ctx.untrusted:  # read outside content; a second look's warning follows it (#143)
-                    question = untrusted_question(label, ctx.untrusted, waiting.tc.arguments, wording["target"])
+                    question = untrusted_question(label, ctx.untrusted, shown, target)
                     question += f" {waiting.warning}" if waiting.warning else ""
                 else:
-                    question = second_look.question(label, waiting.warning, waiting.tc.arguments, wording["target"])
+                    question = second_look.question(label, waiting.warning, shown, target)
+                purchase = await is_purchase(waiting.tool, waiting.tc.arguments, ctx, waiting.risk)
                 result.needs_ok = {
                     "tool": waiting.tc.name, "arguments": waiting.tc.arguments, "call_id": waiting.tc.id,
                     "question": question,
-                    "preview": preview.build(waiting.tc.name, waiting.tc.arguments, purchase=await is_purchase(
-                        waiting.tool, waiting.tc.arguments, ctx, waiting.risk), to=waiting.destinations),
+                    "preview": preview.build(waiting.tc.name, shown, purchase=purchase, to=waiting.destinations),
                 }
                 if waiting.ask_rule:  # an "ask" rule in a task run: pause and ask, with how wide a yes may be (#139)
-                    purchase = await is_purchase(waiting.tool, waiting.tc.arguments, ctx, waiting.risk)
                     label = rule_label(waiting.tool, None, self.registry)  # the tool itself, which a grant covers
                     result.needs_ok.update(
                         approval=True, risk=waiting.risk.name, label=label,
                         choices=grant_rules.choices(waiting.tool, waiting.risk, purchase=purchase, task=True),
-                        question=approval_question(label, waiting.tc.arguments, wording["target"], waiting.level),
+                        question=approval_question(label, shown, target, waiting.level),
                     )
             for group in self._groups(plans):
                 if interrupted():  # between calls: the ones that ran keep their results, the rest are made again
@@ -1138,7 +1355,19 @@ class Agent:
 
         result.hit_step_limit = True
         result.text = text_acc or "I reached the step limit before finishing. Tell me how to continue."
-        note = outcomes.unmade_browser_click_note(result.text, result.browser_clicks, result.browser_click_history)
+        asked = {"requests": result.requests, "user_name": self.config.assistant.user_name}
+        note = outcomes.unmade_browser_click_note(
+            result.text, result.browser_clicks, result.browser_click_history, **asked
+        )
+        if note and f"Correction: {note}" not in result.text:
+            correction = f"\n\nCorrection: {note}"
+            result.text += correction
+            yield TextDelta(text=correction, **ev)
+        note = outcomes.unmade_action_note(
+            result.text, result.action_calls, result.action_call_history,
+            history_complete=result.action_history_complete, **asked,
+        )
+        # the model may copy an earlier correction from the chat into its reply: one is enough (#488)
         if note and f"Correction: {note}" not in result.text:
             correction = f"\n\nCorrection: {note}"
             result.text += correction
@@ -1147,11 +1376,13 @@ class Agent:
 
     async def _model_stream(
         self, role: str, messages: list[dict], tools: list[dict] | None, model: str | None, attended: bool,
-        source: str = "chat",
+        source: str = "chat", *, private: bool = False,
     ) -> AsyncIterator[StreamChunk]:
         """``llm.stream``, marked as a reply someone is waiting for only in a chat: Claude Code answers nothing
-        else (ADR 0022). Its usage is counted under ``source``."""
-        with claude_code.attended(attended), usage_source(source):
+        else (ADR 0022). Its usage is counted under ``source``. ``private``: the turn may not use what Sentient
+        knows about the user (``ToolContext.memory_allowed`` is False), so Claude Code's own account details stay
+        out of the answer too (#533)."""
+        with claude_code.attended(attended), claude_code.private(private), usage_source(source):
             async for chunk in self.llm.stream(role, messages, tools, model=model):
                 yield chunk
 
@@ -1230,6 +1461,13 @@ class Agent:
             if refusal:
                 plan.preset = ({"error": str(refusal)}, True, 0)
                 return plan
+        # a card, bank or ID number in something about to leave (#575): found here in code, before anything below may
+        # let the call run; a value Sentient keeps in the keychain is refused, whoever would say yes
+        numbers = sensitive.check(tool, plan.risk, tc.arguments, ctx)
+        if numbers.refusal:
+            log.info("%s refused: it holds a saved secret", tc.name)
+            plan.preset = ({"error": numbers.refusal}, True, 0)
+            return plan
         tried = ctx.extra.get(dry_run.KEY) if ctx.extra else None
         if isinstance(tried, dry_run.DryRun) and dry_run.simulates(tool, plan.risk, outgoing=outgoing):
             # a try run (#142): anything above a look-up, or that can send data out, is noted instead of done, decided
@@ -1243,7 +1481,7 @@ class Agent:
             asks_first = rule == "ask" and not await self.approvals.granted(tool, plan.risk, tc.arguments, ctx)
             plan.preset = (await tried.record(
                 tool, tc.name, tc.arguments, plan.risk, purchase=purchase,
-                asks=asks_first or purchase or bool(ctx.untrusted and outgoing),
+                asks=asks_first or purchase or bool(ctx.untrusted and outgoing) or bool(numbers.warning),
                 app=getattr(plugin, "display_name", None) or tool.plugin, at=now_iso(),
             ), False, 0)
             return plan
@@ -1256,16 +1494,22 @@ class Agent:
         look = second_look.Look(self, tool, tc, ctx, plan, messages, attended=attended, model=model) if outgoing else None
         if look is not None:
             plan.warning = await look.deterministic()  # who it goes to, amounts, links: always, no model
+        if numbers.warning:  # said first; like any warning it asks below, for this one call, whatever would allow it
+            log.info("%s asks first: %s", tc.name, numbers.warning)
+            plan.warning = f"{numbers.warning} {plan.warning}".strip()
         reason = ""
         if ctx.untrusted and outgoing:
             reason = untrusted_reason(ctx.untrusted)
         elif ctx.untrusted and plan.host and plan.host not in ctx.visited and address_carries_data(address):
             reason = untrusted_address_reason(ctx.untrusted, plan.host)  # the address itself could carry data out
-        if not reason and ctx.channel == "mcp" and preview.action_kind(tool.name, tc.arguments) in {"delete", "trash"}:
-            # a delete an MCP app steered this chat into always asks (issue #443), including one the
-            # trash preference would quietly swap for a move to the trash: deletes sit below send
-            # level, so the outside-content gate above never sees them on its own
-            reason = "An app asked Sentient to delete this through MCP, so Sentient checks with you first."
+        if not reason and ctx.channel in APP_CHANNELS and preview.action_kind(tool.name, tc.arguments) in {
+            "delete", "trash",
+        }:
+            # a delete another app steered this chat into, through MCP (issue #443) or the API (#479), always
+            # asks, including one the trash preference would quietly swap for a move to the trash: deletes
+            # sit below send level, so the outside-content gate above never sees them on its own
+            how = "through MCP" if ctx.channel == "mcp" else "through Sentient's API"
+            reason = f"An app asked Sentient to delete this {how}, so Sentient checks with you first."
         if reason:
             # the run read outside content: anything that can send data out needs the user's own yes, whatever the
             # mode, Allow rules or "Allow for this chat" say (ADR 0018). Nothing a model says can clear it.
@@ -1330,6 +1574,11 @@ class Agent:
                 plan.wants_ok, plan.ask_rule = True, False
         return plan
 
+    def _tool_schema(self, name: str) -> dict | None:
+        """The JSON schema of a registered tool's arguments, None for a name no tool has (#532)."""
+        tool = self.registry.get(name)
+        return tool.openai_schema()["function"]["parameters"] if tool is not None else None
+
     def _prefer_trash(self, tool_calls: list[ToolCall], messages: list[dict], ctx: ToolContext) -> dict[str, str]:
         """Swap each delete-for-good call for its app's trash version, in place (#142, ``sentient.agent.reversible``).
         Returns ``{call id: the tool the model called}`` for the calls swapped. Skipped when ``prefer_trash`` is off,
@@ -1374,7 +1623,7 @@ class Agent:
         hold = broker.open(undo_id, call_id=p.tc.id, name=p.tc.name, session_id=ctx.session_id, channel=ctx.channel,
                            seconds=seconds)
         yield UndoWindow(undo_id=undo_id, call_id=p.tc.id, name=p.tc.name, seconds=seconds, until=hold.until,
-                         preview=preview.build(p.tc.name, p.tc.arguments, to=p.destinations), **ev)
+                         preview=preview.build(p.tc.name, sensitive.mask_in(p.tc.arguments), to=p.destinations), **ev)
         outcome = await broker.wait(undo_id)
         log.info("undo window for %s ended: %s", p.tc.name, outcome)
         p.undo = outcome
@@ -1389,6 +1638,8 @@ class Agent:
         assert p.tool is not None
         approval_id = new_id()
         wording = await describe_call(p.tool, p.tc.arguments, ctx, p.risk)
+        if wording["target"]:
+            wording["target"] = sensitive.mask(wording["target"])  # stored with the answer, and shown on phones (#575)
         purchase = wording["risk_label"] == PURCHASE_LABEL and p.risk >= Risk.send
         # how wide a yes may be (#139): only "once" for purchases, raised risks, code, outside content and calls a
         # second look flagged (#143)
@@ -1396,37 +1647,53 @@ class Agent:
             p.tool, p.risk, purchase=purchase, untrusted=bool(p.untrusted or p.warning), chat=bool(ctx.session_id),
             remember_session=self.approvals.config.remember_session,
         )
-        self.approvals.create(approval_id, offered)
+        answer = self.approvals.create(approval_id, offered)
         note: dict | None = None
-        if ctx.channel == "mcp" and self.app is not None:
-            # an MCP client cannot show this question (it drops the event and waits), so the approval
-            # also lands as a notification the user can answer in the app or on their phone (#443);
-            # the answer reaches this same approval_id through the broker, whichever surface sends it
-            label = wording.get("risk_label") or "Changes something"
-            target = wording.get("target")
-            # the note names the app that is asking (the turn's mark on this channel), framed
-            # as a name rather than a sentence the app could speak as Sentient: the name is
-            # the client's own handshake text, cleaned where the turn was marked, and, the
-            # note being rendered as Markdown, put in a code span so Markdown cannot parse
-            # it into a link or emphasis
-            who = ctx.untrusted
-            framed = framed_app_name(who)
-            message = f"{framed} wants to: {label}: {target}" if target else f"{framed} wants to: {label}"
-            try:
-                note = await self.app.notify(
-                    "approval", message, title="Approval needed",
-                    payload={
-                        "approval_id": approval_id, "name": p.tc.name, "risk": p.risk.name,
-                        "arguments": p.tc.arguments, "session_id": ctx.session_id, "channel": "mcp",
-                        "untrusted": p.untrusted or None,
-                        "reason": p.untrusted or approval_reason(wording, p.risk) or None,
-                    },
-                )
-            except Exception:
-                log.exception("could not post the approval notification")
+        note_id: str | None = None
+        note_payload: dict = {}
+        if ctx.channel in APP_CHANNELS and self.app is not None:
+            # another app cannot show this question (an MCP client drops the event and waits, #443; an API client
+            # only gets text, #211), so the approval also lands as one notification the user can answer in the
+            # app or on their phone; the answer reaches this same approval_id through the broker, whichever
+            # surface sends it. One path for both: the channel service delivers and settles it (kind "approval").
+            if ctx.channel == "api":
+                tool_name = tool_title(p.tool)
+                message = f'Another app asked Sentient to use "{tool_name}". Allow it?'
+            else:
+                label = wording.get("risk_label") or "Changes something"
+                target = wording.get("target")
+                # the note names the app that is asking (the turn's mark on this channel), framed
+                # as a name rather than a sentence the app could speak as Sentient: the name is
+                # the client's own handshake text, cleaned where the turn was marked, and, the
+                # note being rendered as Markdown, put in a code span so Markdown cannot parse
+                # it into a link or emphasis
+                framed = framed_app_name(ctx.untrusted)
+                message = f"{framed} wants to: {label}: {target}" if target else f"{framed} wants to: {label}"
+            if p.warning:  # the only card this approval has: say what was found (#143, #575)
+                message += f"\n{p.warning}"
+            note_payload = {
+                "approval_id": approval_id, "name": p.tc.name, "risk": p.risk.name,
+                "arguments": sensitive.mask_in(p.tc.arguments), "session_id": ctx.session_id, "channel": ctx.channel,
+                "untrusted": p.untrusted or None, "warning": p.warning or None,
+                "reason": p.untrusted or approval_reason(wording, p.risk) or None,
+                **({"source": "api"} if ctx.channel == "api" else {}),
+            }
+            # the id is reserved first, so the note can be settled below even if publishing it never returns
+            note_id = new_id()
         asked_at = now_iso()
         decision: str = "expired"  # if the wait never completes (the asker went away), the note settles as expired
+        waited = False
         try:
+            if note_id is not None:
+                try:
+                    note = await self.app.notify(
+                        "approval", message, title="Approval needed", payload=note_payload, notification_id=note_id,
+                    )
+                except Exception:
+                    if ctx.channel == "mcp":
+                        log.exception("could not post the approval notification")
+                    else:  # an API turn has no other surface that could answer it: the turn fails instead (#211)
+                        raise
             # the yield is inside the try: if whoever is consuming this generator closes it while
             # the request is on screen, the finally below still settles the notification
             yield ApprovalRequest(
@@ -1437,16 +1704,23 @@ class Agent:
                 grant_minutes=self.approvals.config.grant_minutes,
                 preview=preview.build(p.tc.name, p.tc.arguments, purchase=purchase, to=p.destinations), **ev,
             )
+            waited = True
             decision = await self.approvals.wait(approval_id, ctx.session_id, p.tc.name, p.risk)
         finally:
-            if note is not None:
+            if not waited:
+                # closed before it waited: forget the request, so no later answer applies or grants anything
+                self.approvals.cancel(approval_id)
+            if note_id is not None:
                 # settle the notification with the answer, whoever gave it, so it never waits forever:
-                # in a finally, so a turn cancelled while it waits still settles its note
+                # in a finally, so a turn cancelled while it waits still settles its note. Nobody answering
+                # in time is "expired", not "deny", though the call is declined either way
+                answered = answer.done() and not answer.cancelled()
+                status = decision if answered or decision != "deny" else "expired"
                 try:
                     await self.app.notifications.update_payload(
-                        note["id"], {**(note.get("payload") or {}), "status": decision}
+                        note_id, {**((note or {}).get("payload") or note_payload), "status": status}
                     )
-                    await self.app.notifications.mark_read(note["id"])
+                    await self.app.notifications.mark_read(note_id)
                 except Exception:
                     log.exception("could not settle the approval notification")
         p.approval = {
@@ -1671,6 +1945,9 @@ class Agent:
         check = await self._check_outcome(p, res, is_error, ctx) if ran else None
         if check is not None:
             result.checks.append(check)
+        if (action := outcomes.action_call(p.tool, tc.arguments, res, ran=ran, declined=declined,
+                                           is_error=is_error, err=err, check=check)) is not None:
+            result.action_calls.append(action)  # the run's own record, so a reply cannot invent the action (#492)
         if (is_error or err) and err != DECLINED:
             result.tool_errors.append({"name": tc.name, "error": err or str(res)[:500]})
         elif check is not None and check.get("ok") is False:  # the call said it worked but did not (#165)
@@ -1865,11 +2142,43 @@ class Agent:
         on_stopped: Callable[[dict], Any] | None = None,
         app_name: str | None = None,
     ) -> AsyncIterator[AgentEvent]:
+        """One cancellable chat turn, including initialization and quick commands."""
+        task = asyncio.current_task()
+        owns_task = task is not None and task not in self._turn_tasks
+        if owns_task:
+            self._turn_tasks.add(task)
+        try:
+            async with contextlib.aclosing(self._run_turn(
+                session_id, user_text, channel=channel, attachments=attachments, model=model, on_stopped=on_stopped,
+                app_name=app_name,
+            )) as turn:
+                async for event in turn:
+                    yield event
+        finally:
+            if owns_task:
+                self._turn_tasks.discard(task)
+
+    async def _run_turn(
+        self,
+        session_id: str,
+        user_text: str,
+        *,
+        channel: str = "desktop",
+        attachments: list[str] | None = None,
+        model: str | None = None,
+        on_stopped: Callable[[dict], Any] | None = None,
+        app_name: str | None = None,
+    ) -> AsyncIterator[AgentEvent]:
         """One chat turn. ``on_stopped`` is called with ``{message_id, memory_sources}`` of the reply kept when the
         turn is stopped, so the caller can send them with its own ``done`` event."""
-        # an MCP app's turn never takes the quick-command path (#443): those commands run at once on
-        # "the message named this change", which is only ever true of the user's own words
-        quick = await self._quick_plan(session_id, user_text, attachments or []) if channel != "mcp" else None
+        # An authenticated app can request work, but its text is not the user's personal authorization (#211).
+        # Mark before any planning, and retain the mark even if the user trusts the stored chat during this turn.
+        api_source = await self._mark_chat(session_id, API_SOURCE) if channel == "api" else ""
+        # another app's turn (MCP #443, or the API #211): its text is the app's, never the user's own words,
+        # so it never takes the quick-command path: those commands run at once on "the message named this
+        # change", which is only ever true of the user's own words
+        from_app = channel == "mcp" or bool(api_source)
+        quick = None if from_app else await self._quick_plan(session_id, user_text, attachments or [])
         if quick is not None:  # a plain timer or reminder command: done now, without the model (#150)
             async for event in self._quick_turn(session_id, user_text, quick, channel=channel):
                 yield event
@@ -1886,9 +2195,6 @@ class Agent:
             steer = SteerQueue()
             self._steers[session_id] = steer
 
-        turn_task = asyncio.current_task()  # Stop everything cancels this task (halt)
-        if turn_task is not None:
-            self._turn_tasks.add(turn_task)
         # the model serves this reply (and what it runs) first; background work waits until it has been quiet (#149)
         jobs = getattr(self.app, "model_jobs", None)
         turn_scope = contextlib.ExitStack()
@@ -1896,8 +2202,6 @@ class Agent:
 
         def release() -> list[str]:
             turn_scope.close()
-            if turn_task is not None:
-                self._turn_tasks.discard(turn_task)
             if steer is None:
                 return []
             left = steer.close()
@@ -1905,20 +2209,36 @@ class Agent:
                 del self._steers[session_id]
             return left
 
-        result = LoopResult()
+        result = LoopResult(requests=[user_text])
         partial = ""
+        unfinished_calls: set[str] = set()
+
+        async def save_interrupted_calls() -> None:
+            if unfinished_calls:
+                with contextlib.suppress(Exception):
+                    await self.store.add_message(
+                        session_id, "event", json.dumps(sorted(unfinished_calls)), name="turn_interrupted"
+                    )
+
         sources = MemorySources()  # what this reply had in mind (shown under it, never asked of the model)
         used = AnswerSources()  # pages, emails, files and apps it used (#174)
         notes: list[dict] = []  # pieces of the user's notes put into the prompt (#354)
+        failed_code: str | None = None  # what the window can offer when the reply failed (#148), kept with the failure
         try:
-            user_message_id = await self.store.add_message(session_id, "user", user_text, attachments=attachments)
-            if self.app is not None and hasattr(self.app, "user_seen") and channel != "mcp":
-                # a chat message on any of the user's surfaces means the user is around (#163); an MCP
+            user_message_id = await self.store.add_message(
+                session_id, "user", user_text, attachments=attachments, name=API_SOURCE if api_source else None,
+            )
+            if api_source:
+                # A trust request may have cleared the early mark before this message was stored. Now its saved
+                # source also prevents trusting an older screen snapshot from covering this new API input.
+                await self._mark_chat(session_id, api_source)
+            if self.app is not None and hasattr(self.app, "user_seen") and not from_app:
+                # a chat message on any of the user's surfaces means the user is around (#163); another
                 # app's activity says nothing about the user, so it never resets the away timer (#443)
                 await self.app.user_seen(channel)
-            # an MCP turn's text is the app's, not the user's: it never proposes standing rules
-            # from it (#443), the way quick commands are skipped here
-            rule_check = None if channel == "mcp" else self._start_rule_check(session_id, user_message_id, user_text)
+            # another app's text is not the user's: it never proposes standing rules from it (#443, #211),
+            # the way quick commands are skipped here
+            rule_check = None if from_app else self._start_rule_check(session_id, user_message_id, user_text)
             await self.store.touch_session(session_id, title=(user_text or (attachments[0] if attachments else ""))[:60])
 
             session = await self.store.get_session(session_id)
@@ -1928,14 +2248,19 @@ class Agent:
                 user_text, channel, session, memory_allowed=memory_allowed
             )
             history = await self.store.recent_messages(session_id, self.config.chat.history_window)
-            convo = self.mark_outside_messages(history_to_openai(history))
+            waiting = await self._waiting_turns(session_id, session, history)
+            convo = self.mark_outside_messages(history_to_openai([*waiting, *history], api_turn=bool(api_source)))
             result.browser_click_history.extend(browser_click_history(history))
+            result.action_call_history.extend(action_call_history(history, self.registry))
+            # the history window may not reach the session's first message: a missing record is then "unsure",
+            # never proof the action never happened (#492 review)
+            result.action_history_complete = await self.store.count_messages(session_id) <= len(history)
 
             # Replace the just-stored user message with the rich version (attachments inlined).
             # Keep the stored user message unchanged. Add the current time to the
             # model-facing user message so it doesn't invalidate the system prompt cache.
             if convo and convo[-1]["role"] == "user":
-                content = await self._user_content(user_text, attachments)
+                content = await self._user_content(frame_api_request(user_text) if api_source else user_text, attachments)
                 tz = resolve_tz(self.config.assistant.timezone)
                 now = datetime.now(tz)
                 time_note = f"[Current time: {now.strftime('%A %Y-%m-%d %H:%M')} ({now.tzinfo})]"
@@ -1964,14 +2289,14 @@ class Agent:
             ctx.incognito = incognito
             ctx.memory_allowed = memory_allowed  # helpers, the reader and scripts it starts copy it (#525)
             ctx.memory_scope = memory_scopes.of_session(self.config, session)  # recall and saving use it (#155)
-            # a turn an MCP app steers is outside content from the start (issue #443): its text is not
-            # the user's words, so it never fills user_words, and the chat is marked before anything
+            # a turn another app steers is outside content from the start (MCP #443, the API #211): its text
+            # is not the user's words, so it never fills user_words, and the chat is marked before anything
             # runs, like one that begins with someone else's text attached below
-            from_mcp = channel == "mcp"
-            ctx.user_words = [] if from_mcp else [user_text]  # what the user typed or said, never attachments (#140)
-            # outside content read earlier in this chat still counts until a new chat starts (ADR 0018)
-            ctx.untrusted = await self._chat_untrusted(session_id, session)
-            if from_mcp and not ctx.untrusted:
+            ctx.user_words = [] if from_app else [user_text]  # what the user typed or said, never attachments (#140)
+            # outside content read earlier in this chat still counts until a new chat starts (ADR 0018); an API
+            # turn keeps its own mark even if the user trusted the stored chat during this turn
+            ctx.untrusted = api_source or await self._chat_untrusted(session_id, session)
+            if channel == "mcp" and not ctx.untrusted:
                 # the app's name, when it gave one, so the user sees who is asking; it is the
                 # app's own text, so it is cleaned (capped, no control characters) first
                 ctx.untrusted = clean_app_name(app_name) or "an MCP app"
@@ -2004,7 +2329,11 @@ class Agent:
                 tool_names = None
 
             async def persist(role_: str, content: str | None, **fields: Any) -> None:
+                if role_ == "assistant":
+                    unfinished_calls.update(call["id"] for call in fields.get("tool_calls") or ())
                 mid = await self.store.add_message(session_id, role_, content, **fields)
+                if role_ == "tool":
+                    unfinished_calls.discard(fields["tool_call_id"])
                 if role_ == "user" and content:  # a steer message can be a standing instruction too (#130)
                     check = None if channel == "mcp" else self._start_rule_check(session_id, mid, content)
                     if check is not None:
@@ -2021,6 +2350,8 @@ class Agent:
             ):
                 if isinstance(event, TextDelta):
                     partial += event.text
+                elif isinstance(event, Error):
+                    failed_code = event.code
                 elif isinstance(event, ToolResultEvent | UserInterjection):
                     partial = ""  # text before a tool call or a steer was already persisted
                     if isinstance(event, ToolResultEvent) and not event.is_error:
@@ -2039,6 +2370,7 @@ class Agent:
                             (json.dumps(sorted(ctx.visited)), session_id),
                         )
                 yield event
+            await save_interrupted_calls()
         except (asyncio.CancelledError, GeneratorExit):
             release()
             # the user pressed Stop (or the window went away): keep what was shown
@@ -2053,19 +2385,33 @@ class Agent:
                     on_stopped(save.result())
             self._turn_done(session_id)
             raise
-        except BaseException:
-            release()
-            self._turn_done(session_id)
+        except BaseException as exc:
+            try:
+                if isinstance(exc, Exception):
+                    await save_interrupted_calls()
+            finally:
+                release()
+                self._turn_done(session_id)
             raise
         leftover = release()
 
         try:  # the turn counts as busy until here, also when the caller stops reading at Done
-            if correction := await self._memory_correction(result, incognito):
+            if correction := await self._memory_correction(result, incognito, memory_allowed):
                 result.text += correction
                 yield TextDelta(text=correction, **ev)
             if result.error and not result.text:
-                # the reply failed before it said anything: nothing is saved, but every turn still ends with one
-                # done (docs/API.md section 1, #334), so the window and the messaging apps know it is over
+                # the reply failed before it said anything: only why is saved, so a reopened chat still says it
+                # (#582). Every turn still ends with one done (docs/API.md section 1, #334), so the window and the
+                # messaging apps know it is over
+                if not from_app:  # the app got the error itself, and Retry would send its text as the user's own words
+                    with contextlib.suppress(Exception):  # the done must follow even when this can't be saved
+                        await self.store.add_message(
+                            session_id, EVENT_ROLE,
+                            json.dumps(
+                                {"event": FAILED_EVENT, "message": result.error, "code": failed_code}, ensure_ascii=False
+                            ),
+                            name=FAILED_EVENT,
+                        )
                 yield Done(content="", error=result.error, **ev)
             else:
                 memory_sources = await sources.resolve(self.store)
@@ -2091,12 +2437,14 @@ class Agent:
                     self._spawn(
                         self._extract(
                             said, memory_review.for_context(ctx), session_id, ctx.memory_scope,
-                            own=not from_mcp,
+                            own=not from_app,
                         ), "memory"
                     )
                 if self.config.chat.auto_title and session and (session.get("title") or "") == (user_text or "")[:60]:
-                    self._spawn(self._auto_title(session_id, user_text, result.text), "titles")
-                self._spawn(self._maybe_compress(session_id, flush=not incognito), "memory")
+                    self._spawn(self._auto_title(session_id, user_text, result.text, private=not ctx.memory_allowed),
+                                "titles")
+                self._spawn(self._maybe_compress(session_id, flush=not incognito, private=not ctx.memory_allowed),
+                            "memory")
                 if incognito:
                     log.info("incognito chat %s: nothing learned from this turn", session_id)
                 elif self.app is not None:
@@ -2200,6 +2548,54 @@ class Agent:
         finally:
             self._turn_done(session_id)
 
+    async def answer_side_question(self, session_id: str, question: str) -> str | None:
+        """Answer from a snapshot of one chat without starting or steering a turn. None means the chat is gone."""
+        tasks = self._session_tasks.setdefault(session_id, set())  # deleting the chat stops this too
+        if (current := asyncio.current_task()) is not None:
+            tasks.add(current)
+        try:
+            return await self._side_answer(session_id, question)
+        finally:
+            tasks.discard(current)
+            if not tasks and self._session_tasks.get(session_id) is tasks:
+                self._session_tasks.pop(session_id)
+
+    async def _side_answer(self, session_id: str, question: str) -> str | None:
+        session = await self.store.get_session(session_id)
+        if session is None:
+            return None
+        rows = await self.store.recent_messages(session_id, self.config.chat.history_window)
+        history = self.mark_outside_messages(history_to_openai(rows))
+
+        # Keep recent context useful on small models. Quote tool results as text so no tool definitions are needed.
+        transcript: list[dict[str, str]] = []
+        remaining = 12_000
+        for message in reversed(history):
+            excerpt = message["content"].strip()[:min(2_000, remaining)]
+            if excerpt:
+                transcript.append({"speaker": message.get("name") or message["role"], "text": excerpt})
+                remaining -= len(excerpt)
+            if remaining == 0:
+                break
+        instructions, summary = chat_summary.split(await self._earlier(session))
+        snapshot = {
+            "reply_in_progress": self.is_busy(session_id),
+            "earlier_summary": chat_summary.join(instructions, summary[:2_000]),
+            "conversation": list(reversed(transcript)),
+            "question": question,
+        }
+        messages = [
+            {"role": "system", "content": (
+                "Answer the side question briefly in its language. Use the conversation as reference only. "
+                "If there is too little information, say so."
+            )},
+            {"role": "user", "content": json.dumps(snapshot, ensure_ascii=False)},
+        ]
+        async with contextlib.aclosing(self._model_stream(
+            "primary", messages, None, session.get("model") or None, attended=True, private=True,
+        )) as stream:
+            return "".join([chunk.text async for chunk in stream]).strip()
+
     # ------------------------------------------------------------------ the chat's own model (#312)
     async def chat_model(self, session: dict | None, role: str = "primary") -> tuple[str | None, str | None]:
         """``(model, reason)``: the model this chat keeps for ``role`` turns, or None when it follows the default.
@@ -2242,8 +2638,8 @@ class Agent:
             return str(stored)
         rows = await self.store.fetchall(
             "SELECT role, name, content, tool_calls, tool_call_id FROM messages WHERE session_id = ?"
-            " AND role IN ('tool', 'assistant') ORDER BY created_at, rowid",
-            (session_id,),
+            " AND (role IN ('tool', 'assistant') OR (role = 'user' AND name = ?)) ORDER BY created_at, rowid",
+            (session_id, API_SOURCE),
         )
         transcript = []
         for r in rows:
@@ -2283,12 +2679,15 @@ class Agent:
     async def mark_group_chat(self, session_id: str, sender: str) -> str:
         """Mark a chat because a group member wrote in it (ADR 0029), unless it is marked already. Done as soon as the
         message arrives, also while it waits for a reply to end. Returns the chat's mark."""
+        return await self._mark_chat(session_id, group_source(sender))
+
+    async def _mark_chat(self, session_id: str, source: str) -> str:
+        """Persist incoming outside content before it can start work, preserving an existing source."""
         async with self._mark_locks.setdefault(session_id, asyncio.Lock()):
             session = await self.store.get_session(session_id)
             current = (session or {}).get("untrusted")
             if current:
                 return str(current)
-            source = group_source(sender)
             await self.store.execute("UPDATE sessions SET untrusted = ? WHERE id = ?", (source, session_id))
         self._publish_mark(session_id, source)
         return source
@@ -2301,16 +2700,16 @@ class Agent:
         return str(row["id"]) if row else None
 
     async def _newer_outside(self, session_id: str, upto: str) -> tuple[str, str] | None:
-        """(source, writer) of the newest outside content stored after message ``upto``: a group member's message or
-        a tool result that brought outside content in. None when there is none. ValueError for a message that isn't
-        in this chat."""
+        """(source, writer) of the newest outside content after ``upto``: a group member, API input or a tool result.
+        None when there is none. ValueError for a message that isn't in this chat."""
         row = await self.store.fetchone("SELECT rowid FROM messages WHERE id = ? AND session_id = ?", (upto, session_id))
         if row is None:
             raise ValueError("that message isn't in this chat")
         rows = await self.store.fetchall(
-            "SELECT role, name, content FROM messages WHERE session_id = ? AND rowid > ? AND role IN (?, 'tool')"
+            "SELECT role, name, content FROM messages WHERE session_id = ? AND rowid > ?"
+            " AND (role IN (?, 'tool') OR (role = 'user' AND name = ?))"
             " ORDER BY rowid DESC",
-            (session_id, row[0], OTHER_ROLE),
+            (session_id, row[0], OTHER_ROLE, API_SOURCE),
         )
         for r in rows:
             if r["role"] == OTHER_ROLE:
@@ -2354,14 +2753,19 @@ class Agent:
         self._publish_mark(session_id, "")
         return TrustResult(was=was, trusted=True)
 
-    async def _memory_correction(self, result: LoopResult, incognito: bool) -> str:
+    async def _memory_correction(self, result: LoopResult, incognito: bool, memory_allowed: bool) -> str:
         """The line added to a chat reply that says it saved a memory when no memory_remember call worked this turn
         (#526), or "". A claim that a saved memory already backs (an earlier turn's save, or one made from the Memory
-        screen) is left alone: "Yes, I saved that you wake up at 7" can be about a save before this turn."""
+        screen) is left alone: "Yes, I saved that you wake up at 7" can be about a save before this turn. A turn
+        without memory never looks: which claims it corrects would tell what is stored (#551)."""
         if result.error or not result.text:
             return ""
-        claim = outcomes.unmade_memory_claim(result.text, result.memory_saves)
-        if not claim or await self._memory_backs(claim):
+        claim = outcomes.unmade_memory_claim(
+            result.text, result.memory_saves, requests=result.requests, user_name=self.config.assistant.user_name
+        )
+        if claim and outcomes.unmade_action_note(claim, result.action_calls):
+            return ""  # "I've saved it." after a declined file write: the action check (#492) already corrected it
+        if not claim or (memory_allowed and await self._memory_backs(claim)):
             return ""
         note = outcomes.MEMORY_NOT_SAVED_INCOGNITO if incognito else outcomes.MEMORY_NOT_SAVED
         if f"Correction: {note}" in result.text:  # copied from an earlier correction in the chat: one is enough
@@ -2508,12 +2912,11 @@ class Agent:
         self, user_text: str, review: dict | None = None, session_id: str | None = None, scope: str | None = None,
         *, own: bool = True,
     ) -> None:
-        """Only the user's own words are mined for facts; the assistant's reply is
-        mostly restated context (dates, tool output) and produced junk memories.
+        """Mine incoming text for facts; the assistant's reply is mostly restated context and produced junk memories.
         With ``review`` (the chat read outside content) a fact is held for the user's review unless the user's own
         words back all of it (#234); instruction-shaped ones are always held. New facts go in the chat's ``scope``.
-        ``own=False`` when the words are not the user's at all (an MCP app's chat, #443): facts are still mined,
-        but nothing in them counts as the user's own backing, so the review always holds."""
+        ``own=False`` when the words are not the user's at all (an MCP app's chat, #443, or an API turn, #211):
+        facts are still mined, but nothing in them counts as the user's own backing, so the review always holds."""
         assert self.memory is not None
         if len(user_text.split()) < 4:
             return
@@ -2527,15 +2930,17 @@ class Agent:
         except Exception as exc:
             log.warning("background extraction failed: %s", exc)
 
-    async def _auto_title(self, session_id: str, user_text: str, reply: str) -> None:
+    async def _auto_title(self, session_id: str, user_text: str, reply: str, *, private: bool = False) -> None:
+        """``private``: the turn had no memory, so Claude Code's own account details stay out of the title (#533)."""
         try:
-            title = await self.llm.complete_text(
-                "fast",
-                [
-                    {"role": "system", "content": "Write a 2-6 word title for this chat. Title case. No quotes, no punctuation at the end. Reply with the title only."},
-                    {"role": "user", "content": f"User: {user_text[:500]}\nAssistant: {reply[:500]}"},
-                ],
-            )
+            with claude_code.private(private):
+                title = await self.llm.complete_text(
+                    "fast",
+                    [
+                        {"role": "system", "content": "Write a 2-6 word title for this chat. Title case. No quotes, no punctuation at the end. Reply with the title only."},
+                        {"role": "user", "content": f"User: {user_text[:500]}\nAssistant: {reply[:500]}"},
+                    ],
+                )
             title = title.strip().strip('"').strip()[:80]
             if title:
                 await self.store.rename_session(session_id, title)
@@ -2562,48 +2967,97 @@ class Agent:
         except Exception as exc:
             log.warning("memory flush before compression failed: %s", exc)
 
-    async def _maybe_compress(self, session_id: str, *, flush: bool = True) -> None:
+    async def _unfolded(self, session_id: str, upto: str) -> list[Any]:
+        """The user and assistant messages of a chat that are not in its summary yet, oldest first."""
+        after, params = after_watermark(upto, "created_at", "rowid")  # same-tick messages are not skipped (#236)
+        return await self.store.fetchall(
+            f"SELECT rowid, id, role, name, content, created_at FROM messages WHERE session_id = ? AND {after}"
+            " AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY created_at, rowid",
+            (session_id, *params),
+        )
+
+    def _summary_due(self, total: int) -> bool:
+        return total > max(self.config.chat.compress_after_messages, self.config.chat.history_window + 10)
+
+    async def _waiting_turns(self, session_id: str, session: dict | None, recent: list[dict]) -> list[dict]:
+        """The turns older than ``recent`` that a summary should hold by now but doesn't, because it failed or is
+        still to come (#576): what was said, without tool calls and their results. Bounded, so a model that keeps
+        failing can't fill a small context; what is left out is still stored and waits for the next summary."""
+        # without the message this turn just stored: it can't have been summarised yet
+        if not self._summary_due(await self.store.count_messages(session_id) - 1):
+            return []
+        shown = {r["id"] for r in recent}
+        rows = await self._unfolded(session_id, (session or {}).get("context_upto") or "")
+        waiting: list[dict] = []
+        room = UNFOLDED_MAX_CHARS
+        for row in reversed([r for r in rows if r["id"] not in shown]):
+            room -= len(row["content"])
+            if room < 0:
+                break
+            waiting.append({"role": row["role"], "name": row["name"], "content": row["content"]})
+        return waiting[::-1]
+
+    async def _maybe_compress(self, session_id: str, *, flush: bool = True, private: bool = False) -> None:
         """Hermes-style context compression: fold turns that fell out of the history
         window into a running summary injected into the system prompt. ``flush=False`` (an incognito chat) keeps
-        no facts from the folded turns."""
+        no facts from the folded turns. ``private``: a chat without memory, so Claude Code's own account details stay
+        out of the summary (#533). A failed or empty summary changes nothing: the turns stay unfolded, the next
+        turns still read them (``_waiting_turns``), and the next reply tries again (#576)."""
+        if session_id in self._compressing:  # one is waiting for the model already (#149): the next reply covers the rest
+            return
+        self._compressing.add(session_id)
         try:
-            total = await self.store.count_messages(session_id)
-            window = self.config.chat.history_window
-            if total <= max(self.config.chat.compress_after_messages, window + 10):
+            if not self._summary_due(await self.store.count_messages(session_id)):
                 return
             session = await self.store.get_session(session_id)
             upto = (session or {}).get("context_upto") or ""
-            after, params = after_watermark(upto, "created_at", "rowid")  # same-tick messages are not skipped (#236)
-            rows = await self.store.fetchall(
-                f"SELECT rowid, role, content, created_at FROM messages WHERE session_id = ? AND {after}"
-                " AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY created_at, rowid",
-                (session_id, *params),
-            )
-            older = rows[: max(0, len(rows) - window)]
-            if len(older) < 10:
+            rows = await self._unfolded(session_id, upto)
+            older = rows[: max(0, len(rows) - self.config.chat.history_window)]
+            if len(older) < SUMMARY_MIN_TURNS:
                 return
-            transcript = "\n".join(f"{r['role']}: {(r['content'] or '')[:800]}" for r in older)
+            # after failures there can be many: the rest goes into the next summary
+            sizes = itertools.accumulate(min(800, len(r["content"] or "")) for r in older)
+            older = older[: max(SUMMARY_MIN_TURNS, sum(size <= SUMMARY_MAX_CHARS for size in sizes))]
+            # Trusting a chat does not turn another app's words into the owner's statements when they are
+            # compressed later. Keep their source in the transcript and hold any extracted facts for review.
+            api_source = API_SOURCE if any(r["role"] == "user" and r["name"] == API_SOURCE for r in older) else ""
+            lines = []
+            for row in older:
+                source = f"(from {API_SOURCE}) " if row["role"] == "user" and row["name"] == API_SOURCE else ""
+                content = row["content"] or ""
+                if self.config.integrations.hide_one_time_codes:  # a summary would keep a code for good (#128)
+                    content = hide_secrets(content)
+                lines.append(f"{row['role']}: {source}{content[:800]}")
+            transcript = "\n".join(lines)
             if flush:
                 await self._flush_memory(
-                    transcript, (session or {}).get("untrusted") or "", session_id,
+                    transcript, (session or {}).get("untrusted") or api_source, session_id,
                     memory_scopes.of_session(self.config, session),
                 )
-            prev = (session or {}).get("context_summary") or ""
-            summary = await self.llm.complete_text(
-                "fast",
-                [
-                    {"role": "system", "content": "Update the running summary of a conversation. Keep decisions, facts, names, dates, open questions and anything the assistant promised. Max 250 words. Plain text."},
-                    {"role": "user", "content": f"Current summary:\n{prev or '(none)'}\n\nNew turns:\n{transcript}"},
-                ],
-            )
+            kept, prev = chat_summary.split((session or {}).get("context_summary"))
+            with claude_code.private(private):
+                summary = await self.llm.complete_text(
+                    "fast",
+                    [
+                        {"role": "system", "content": chat_summary.SYSTEM},
+                        {"role": "user", "content": f"Current summary:\n{prev or '(none)'}\n\nNew turns:\n{transcript}"},
+                    ],
+                )
+            summary = chat_summary.tidy(summary, prev)
+            if not summary:
+                log.warning("the summary of the older part of chat %s came back empty; it is tried again later", session_id)
+                return
             await self.store.execute(
                 "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?",
-                (summary.strip(), next_watermark(upto, older, "created_at", "rowid"), session_id),
+                (chat_summary.join(chat_summary.merge(kept, self._instructions(session, older)), summary),
+                 next_watermark(upto, older, "created_at", "rowid"), session_id),
             )
-        except ModelRefused as exc:  # #474: the older turns drop out of the chat's history without a summary
-            log.warning("no model could summarise the older part of the chat, so it is left out unsummarised: %s", exc)
+        except ModelRefused as exc:  # #474
+            log.warning("no model could summarise the older part of the chat; it is tried again later: %s", exc)
         except Exception as exc:
-            log.debug("context compression skipped: %s", exc)
+            log.warning("summary of the older part of chat %s failed; it is tried again later: %s", session_id, exc)
+        finally:
+            self._compressing.discard(session_id)
 
     def drop_queued(self) -> dict[str, list[str]]:
         """Stop everything: take the messages waiting for running replies (steers) so they are never sent.

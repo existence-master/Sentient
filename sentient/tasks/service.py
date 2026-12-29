@@ -641,6 +641,11 @@ class TaskService(Service):
     async def list(self) -> list[dict]:
         return await self.repo.serialize_many(await self.repo.list_tasks())
 
+    async def busy(self) -> list[dict]:
+        """Task rows that are running or waiting for the user, without their runs: cheap enough for every
+        running-tasks push to devices (#182)."""
+        return await self.repo.list_tasks("status IN (?, ?)", BUSY)
+
     async def search(self, query: str = "", status: str | None = None, limit: int = 20) -> list[dict]:
         q = (query or "").strip().lower()
         rows = [
@@ -1030,6 +1035,10 @@ class TaskService(Service):
             dry_run=trying,
         )
         checkpoint = run.get("messages") if isinstance(run.get("messages"), list) else []
+        if (unused := next((m for m in checkpoint if m.get(ask.APPROVED_KEY)), None)) is not None:
+            # a yes was for that run only: its call never started (the mark goes first), so it asks again (#575)
+            checkpoint = [{k: v for k, v in m.items() if k != ask.APPROVED_KEY} for m in checkpoint]
+            checkpoint = ask.fill_result(checkpoint, unused.get("tool_call_id"), json.dumps({"error": ask.UNUSED_YES_NOTE}))
         fields: dict[str, Any] = {"retry_of": run_id}
         if checkpoint:
             problem = run.get("error") or "the run was cancelled before it finished"
@@ -1238,6 +1247,8 @@ class TaskService(Service):
             if schedule.get("type") != "triggered" or str(schedule.get("source") or "").lower() != source:
                 continue
             wanted_event = str(schedule.get("event") or "")
+            if not wanted_event and event_type == "cancelled_event":
+                continue  # "any event" means one that takes place (#574)
             if (wanted_event and wanted_event != event_type) or not self._runnable(task):
                 continue
             if not event_matches_filter(match_data, schedule.get("filter") or {}, source):
@@ -2061,7 +2072,8 @@ class TaskService(Service):
             context=detached("task"),
         )
         self._runs[run_id] = t
-        t.add_done_callback(lambda _t, rid=run_id: self._runs.pop(rid, None))
+        # only its own entry: a run answered while this worker was still finishing already has the next one here
+        t.add_done_callback(lambda done, rid=run_id: self._runs.pop(rid) if self._runs.get(rid) is done else None)
 
     async def _execute(self, task_id: str, run_id: str, *, resume: bool = False, answered: bool = False) -> None:
         if self._sem is None:

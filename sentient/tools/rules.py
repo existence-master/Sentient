@@ -291,10 +291,12 @@ def untrusted_source(tool: Tool, registry: Any = None) -> str:
 
 
 UNAVAILABLE_SOURCE = "a tool that is no longer available"
+# API user rows keep this engine-owned name so later trust checks and history reads retain their provenance.
+API_SOURCE = "another app (API)"
 
 
 def untrusted_in(messages: list[dict] | None, registry: Any) -> str:
-    """The source of the first tool result in a transcript that brought outside content in, else "".
+    """The source of the first API message or tool result that brought outside content in, else "".
 
     A result whose tool is no longer registered (an MCP server that was removed) counts as outside content, since
     its kind can't be checked any more; only the engine's own "unknown tool" refusal for a made-up name does not.
@@ -327,8 +329,12 @@ def _saved_read(message: Any, calls: dict[str, Any]) -> str:
 
 
 def outside_source(message: Any, registry: Any) -> str:
-    """Where a tool message came from when it brought outside content in ("Gmail", ``UNAVAILABLE_SOURCE``), else ""."""
-    if not isinstance(message, dict) or message.get("role") != "tool":
+    """Where an API message or tool result brought outside content from, else ""."""
+    if not isinstance(message, dict):
+        return ""
+    if message.get("role") == "user" and message.get("name") == API_SOURCE:
+        return API_SOURCE
+    if message.get("role") != "tool":
         return ""
     name = str(message.get("name") or "")
     t = registry.get(name)
@@ -423,9 +429,11 @@ def attachment_source(name: str) -> str:
 # sender's name in ``messages.name``. The model reads it as outside content inside a user turn, never as the user's words.
 OTHER_ROLE = "other"
 # A chat's log of something the user did to it (``messages.role``), never sent to the model. ``trusted``: the user
-# cleared the chat's outside-content mark ("I've checked it, trust this chat again", ADR 0029).
+# cleared the chat's outside-content mark ("I've checked it, trust this chat again", ADR 0029). ``turn_failed``: a
+# reply failed before it said anything, and why, so the chat still shows it after it is reopened (#582).
 EVENT_ROLE = "event"
 TRUSTED_EVENT = "trusted"
+FAILED_EVENT = "turn_failed"
 
 
 def group_source(sender: str) -> str:

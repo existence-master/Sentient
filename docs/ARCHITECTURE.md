@@ -36,7 +36,8 @@ process with one database file.
 ```
 ┌────────────────────────── Sentient.app (Electron) ──────────────────────────┐
 │ main process                                                                │
-│  • picks a free port + random token, spawns the engine, restarts on crash   │
+│  • reuses last launch's port (else a free one) + random token, spawns the   │
+│    engine, restarts on crash                                                │
 │  • window, tray, global shortcuts, screen sharing, notifications, autostart │
 │  • preload bridge window.sentient {getConnection, openExternal, ...}        │
 │                                                                             │
@@ -203,7 +204,7 @@ system browser; strict renderer CSP with context isolation and sandboxing.
 Approvals use each call's effective risk: a browser click on "Place order" or a device photo is a `send`
 that asks every time, even after "allow for this chat". Lasting rules per app or tool (Allow, Only if I asked, Ask, Hand it to me, Never;
 [ADR 0016](adr/0016-lasting-approval-rules.md)) are applied in code before the mode, and purchases ask even under
-Allow. "Only if I asked" counts only the user's own words in a chat turn; "Hand it to me" never runs the action. The browser never types into password, card or
+Allow, as does anything that would send a card, bank or ID number ([ADR 0036](adr/0036-card-and-id-numbers-always-ask.md)). "Only if I asked" counts only the user's own words in a chat turn; "Hand it to me" never runs the action. The browser never types into password, card or
 one-time-code fields. Scripts from `execute_code` get no API keys and may only call read and internal tools.
 Subagents cannot send, execute or spawn more subagents. Messaging bots answer paired chats only; device and
 hook secrets are stored as hashes; bot tokens live in the keychain and are scrubbed from logs.

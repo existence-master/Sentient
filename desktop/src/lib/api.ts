@@ -110,6 +110,7 @@ import type {
   PresetApplyResult,
   OllamaPullProgress,
   OnboardingRequest,
+  OpenAIApiKey,
   Persona,
   PrivacyFilters,
   IntegrationEntities,
@@ -477,6 +478,11 @@ export const api = {
       http.patch<ConfigPatchResponse>('/api/config', patch)
   },
 
+  // §2 the OpenAI-compatible API (#211): a new key, shown once, replaces the old one
+  openaiApi: {
+    makeKey: () => http.post<OpenAIApiKey>('/api/openai-api/key')
+  },
+
   sessions: {
     list: (limit = 100) => http.get<Session[]>('/api/sessions', { query: { limit } }),
     create: (opts: { incognito?: boolean; model?: string | null; memory_scope?: string | null } = {}) =>
@@ -498,6 +504,8 @@ export const api = {
     setScope: (id: string, memory_scope: string | null) =>
       http.patch<OkResponse & { memory_scope: string }>(`/api/sessions/${enc(id)}`, { memory_scope }),
     delete: (id: string) => http.delete<OkResponse>(`/api/sessions/${enc(id)}`),
+    sideQuestion: (id: string, text: string, signal?: AbortSignal) =>
+      http.post<{ answer: string }>(`/api/sessions/${enc(id)}/side-question`, { text }, { signal }),
     /**
      * "I've checked it, trust this chat again" (ADR 0029), up to `upto`, the newest message the window has shown.
      * `trusted: false` with `untrusted`/`writer` when outside content newer than that keeps the chat marked.

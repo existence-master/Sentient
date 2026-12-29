@@ -27,6 +27,18 @@ TOOL_RULES = """## Working rules
 - Keep replies short. Plain language. Match the user's tone.
 """
 
+
+def replace_name(text: str, name: str, replacement: str, *, keep_words: bool = False) -> str:
+    """``text`` with the user's ``name`` replaced by ``replacement``. Whole-word, any case. ``keep_words`` leaves a
+    lowercase word alone when the name is one word written with a capital: "will" is not the name of Will."""
+    name = (name or "").strip()
+    if not name:
+        return text
+    keep = name.lower() if keep_words and name != name.lower() and len(name.split()) == 1 else None
+    return re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda m: m[0] if m[0] == keep else replacement, text,
+                  flags=re.IGNORECASE)
+
+
 # ---------------------------------------------------------------------- outside content (spotlighting, ADR 0023)
 # Tool results that can carry text someone else wrote (rules.brings_untrusted) are wrapped in markers before the model
 # reads them, and the system prompt says once that marked text is data. The code in the markers comes from a secret
@@ -63,6 +75,16 @@ def is_marked(content: str) -> bool:
     that only looks marked (a tool result faking the markers) is wrapped like any other."""
     found = _MARKED.fullmatch(content or "")
     return bool(found) and hmac.compare_digest(found["code"], outside_code(found["body"]))
+
+
+# A /v1 request as the model reads it in an API turn (#211): said in plain words, not marked as outside content, so a
+# model that keeps OUTSIDE_RULE strictly still answers the app. The chat itself stays marked (ctx.untrusted), so
+# whatever the app asks for still goes through the same approvals.
+API_REQUEST_NOTE = "[Sent by another app on this computer through Sentient's API]"
+
+
+def frame_api_request(content: str) -> str:
+    return f"{API_REQUEST_NOTE}\n{content or ''}"
 
 
 def mark_outside(content: str, source: str) -> str:

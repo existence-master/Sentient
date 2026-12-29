@@ -37,7 +37,7 @@ All carry `session_id` and `turn_id`.
 | `tool_call` | `call_id`, `name`, `arguments` |
 | `tool_progress` | `call_id`, `name`, `kind: stdout\|stderr\|status\|frame\|subagent`, `text?`, `image?`, `data?` (section 10) |
 | `tool_result` | `call_id`, `name`, `result`, `is_error`, `duration_ms` (a call the user declined has `result: {error, declined: true}`; a call a "Hand it to me" rule handed to the user has `result: HandOff`, section 2, #140), `check?: OutcomeCheck` (what code found the call really did, section 4 "Checking the outcome", #165; absent for calls that aren't checked) |
-| `approval_request` | `approval_id`, `call_id`, `name`, `arguments`, `risk: read\|write\|send\|exec` (effective risk), `reason` (a short plain label for the card: `risk_label` when it says more than the risk itself, such as `"Purchase"` or `"Unlocks a door"`, else `""`; never the tool's description, which is written for the model, #398), `risk_label?`, `target?`, `untrusted?` (section 10), `warning?` (what a second look found off, section 10, #143), `choices?: string[]` (the answers offered, in order, section 2 "Scoped answers"), `grant_minutes?` (how long `allow_timed` lasts), `preview?: ActionPreview` (what will be sent or changed, the way a person reads it, section 10, #142) |
+| `approval_request` | `approval_id`, `call_id`, `name`, `arguments`, `risk: read\|write\|send\|exec` (effective risk), `reason` (a short plain label for the card: `risk_label` when it says more than the risk itself, such as `"Purchase"` or `"Unlocks a door"`, else `""`; never the tool's description, which is written for the model, #398), `risk_label?`, `target?`, `untrusted?` (section 10), `warning?` (what a second look found off, #143, or the card, bank or ID numbers in the call, masked, #575; section 10), `choices?: string[]` (the answers offered, in order, section 2 "Scoped answers"), `grant_minutes?` (how long `allow_timed` lasts), `preview?: ActionPreview` (what will be sent or changed, the way a person reads it, section 10, #142) |
 | `undo_window` | `undo_id`, `call_id`, `name`, `seconds`, `until` (ISO time it ends), `preview?: ActionPreview`: an email, message or post waits `seconds` before it runs, so it can still be undone (section 10, #142). Its `tool_result` follows when the window ends; after Undo that result is `{error, undone: true}` and nothing was sent |
 | `user_interjection` | `text` (a steer message the model just received, section 10) |
 | `steer_ack` | `session_id`, `queued`, `client_id` (echo; no `turn_id`) |
@@ -49,7 +49,11 @@ All carry `session_id` and `turn_id`.
 
 **Every turn ends with exactly one `done`** (#334). That holds on `/ws`, on `POST /api/chat` and in the messaging
 apps: a finished reply, a stopped one (`cancelled: true`) and a failed one alike. A turn that fails sends `error` with
-`recoverable: false`, then `done` with `error` set, `content: ""` and `message_id: null`: nothing of that reply is saved. A
+`recoverable: false`, then `done` with `error` set, `content: ""` and `message_id: null`: nothing of that reply is saved,
+also when some of its text was already streamed. When the model failed, why is kept in the chat as an `event` row
+(section 2) with `name: "turn_failed"` and `content` JSON `{event: "turn_failed", message, code}`, so a reopened chat
+still shows the error with Retry (#582); the model never reads it. Other failures (a fault inside Sentient, a quick
+command that broke, a turn another app started over MCP or the API) are only sent, not saved. A
 `recoverable: true` error is only a note: the turn goes on and its `done` comes later. A window may treat a
 `recoverable: false` error as the end of the reply already and need not wait for the `done`. A steer that arrives
 after the last round starts a new turn with its own `turn_id` and its own `done` (section 10).
@@ -213,9 +217,11 @@ applied in code before every call and take effect at once:
   included, #306): a purchase (above); a call that opens the user's home: unlocking a door, turning off the alarm,
   or opening a garage door, gate or door (above, ADR 0028); a tool or app with an `ask` rule, or an `if_asked` rule the user's words did
   not ask for; in a chat that read outside content, a call
-  that can send data out or a data-carrying address to a new site (section 10, ADR 0018); a call that changes, sends,
+  that can send data out or a data-carrying address to a new site (section 10, ADR 0018); a delete or a move to the
+  trash that another app asked for, through `sentient mcp` (#443) or the OpenAI-compatible API (#479); a call that changes, sends,
   deletes or runs something while an undecided rule proposal from that chat covers it (below); a call a second look
-  flagged (section 10, "Second look", #143, ADR 0024). `never` rules and Read only connections (section 5) refuse
+  flagged (section 10, "Second look", #143, ADR 0024); a call that would send a card, bank or ID number (section 10,
+  #575, ADR 0036). `never` rules and Read only connections (section 5) refuse
   instead of asking, and `hand_off` rules hand the call to the user.
 Engine helpers: `app.approvals.rule(tool)`, `app.approvals.is_never(tool)`, `app.approvals.is_hidden(tool)` (never
 rules plus Read only connections, section 5), `app.approvals.read_only_refusal(tool, risk, registry)`,
@@ -357,9 +363,12 @@ accept or loosen a rule.
   ```
   The UI folds each `assistant` message with `tool_calls` plus its following `tool` messages into one assistant turn.
   `other` (ADR 0029): a message someone other than the owner wrote in a paired group chat, `name` = their display
-  name; the model reads it as outside content, the window shows it as theirs. `event`: something the user did to the
-  chat, never sent to the model; `name: "trusted"` with `content` JSON `{event: "trusted", was, via: "desktop"|<channel
-  id>}` is "trusted this chat again".
+  name; the model reads it as outside content, the window shows it as theirs.
+  `event` describes the chat for the window and stays outside the model history. `name: "trusted"` with `content`
+  JSON `{event: "trusted", was, via: "desktop"|<channel id>}` is "trusted this chat again".
+  `name: "turn_interrupted"` carries a JSON array of unfinished call IDs when a turn ends early. The window shows
+  these steps as interrupted after a reload. A reply ended with Stop has no such event: its saved text ends in
+  `_(stopped)_`, which settles its unfinished calls the same way.
   `approval` (tool messages, #147) is how the user answered that call's approval request, `null` when it did not ask:
   `{decision: "allow"|"allow_session"|"allow_timed"|"allow_always"|"deny", asked_at, answered_at, target, risk_label,
   untrusted, rule, warning}` (a request nobody answered in time is `deny`; `rule` is the lasting rule then, e.g.
@@ -399,6 +408,12 @@ accept or loosen a rule.
   Errors and declined calls never count; memories stay in `memory_sources`. Recorded deterministically from tool
   results (never asked of the model), first mention wins, at most 12. A reply that used none has `[]`.
 - `GET /api/sessions/search?q=` → `[{session_id, message_id, role, snippet, created_at}]` (never incognito chats)
+- `POST /api/sessions/{id}/side-question` `{text}` → `{answer}` (#189). The desktop uses this for `/btw <question>`.
+  One tool-free model call reads a snapshot of the chat's recent stored messages and its existing summary. It uses
+  the chat's own model if set, otherwise the primary role. The window shows the answer in a temporary panel. The
+  question and answer stay out of chat history and memory, and a running reply continues on its own. Gateway
+  token required. 404 for a missing chat, 409 if stopped, 422 for blank text, 502 for an empty model answer and
+  503 if the model is unavailable.
 - `POST /api/chat` NDJSON fallback of the WebSocket turn: body `{text, session_id?, attachments?, model?, incognito?}` (`model`: this message only, as on `chat.send`); lines are the chat events above, first line `{type: "session", session_id}`. A chat's own model applies here too. A "Make this a rule?" card made for this chat while the reply runs comes as a line in the `/ws` envelope, `{type: "rule_proposal.updated", data: RuleProposal, ts}`, before the `approval_request` it causes; answer it with `POST /api/rule-proposals/{id}`. A check that ends after the reply is only on `/ws` and `GET /api/sessions/{id}/rule-proposals`.
 - **Incognito chats** (#154). A chat created with `incognito: true` (`chat.send`, `POST /api/chat`,
   `POST /api/sessions?incognito=true`) can't be switched later, and the engine enforces:
@@ -501,6 +516,80 @@ accept or loosen a rule.
   `budget` notification at 80% and one at 100% each month. It is a soft limit: a call's price is known only when it
   ends, so calls already running when the budget is reached (a swarm's workers, a chat and a task at once) still
   finish, and spending can go past the budget by what they cost.
+
+### OpenAI-compatible API (#211)
+Lets other apps on this computer (editors, scripts, shortcuts) chat with Sentient and use its tools, using any OpenAI
+client pointed at `<engine>/v1`. Off until `openai_api.enabled` is `true` (`PATCH /api/config`). Its memories only
+when `openai_api.allow_memory` is on too (below).
+- Only loopback connections can use `/v1`, even if the gateway also listens on the network or the API is enabled
+  after startup. Both the transport's local address and client address must be numeric loopback IPs (IPv4, IPv6,
+  or IPv4-mapped IPv6). Missing addresses are refused; `Host` and forwarded headers cannot make a network-facing
+  socket local. Connect directly to the local engine; remote access through a proxy is not supported.
+- `POST /api/openai-api/key` (window token) → `{key, base_url}`: a new key (`sk-sentient-...`) in the keychain entry
+  `openai_api_key`, replacing the old one. This answer is the only place it is shown. 503 when the keychain can't
+  save it.
+- `/v1/...` takes `Authorization: Bearer <key>`, never the window's token. Errors use OpenAI's shape
+  `{error: {message, type, param, code}}`: 404 `api_off` while the setting is off, 401 `invalid_api_key` for a missing
+  or wrong key, 403 `local_only` for a non-loopback connection, 400 `invalid_request` for malformed or invalid
+  request bodies, 400 `no_user_message`, 409 `chat_busy` for an
+  overlapping request, and 500 `turn_failed` when the turn ended in an error (the turn's own error message, or for
+  an unexpected failure a plain sentence; the details are in the engine's log).
+  The off/locality/key checks happen before JSON or schema validation, including for malformed requests.
+- `GET /v1/models` → `{object: "list", data: [{id: "sentient", object: "model", created, owned_by}]}`.
+- `POST /v1/chat/completions` `{model, messages: [{role, content}], stream?, user?}` runs one chat turn in the named
+  chat for `user` (`"API"` when absent, made on first use, `channel: "api"`, title = the name; the mapping is the
+  `openai_api.sessions` meta entry). Only the last `user` message is sent (its text parts when `content` is a list):
+  Sentient keeps the chat's history itself, so earlier messages, `system` messages and fields such as `temperature`
+  are ignored. Without `stream` → a `chat.completion` with the reply and `usage`; with `stream: true` →
+  `text/event-stream` of `chat.completion.chunk`s (a first `delta: {role: "assistant"}`, `delta.content` per
+  `text_delta`, a last `delta: {}` with `finish_reason: "stop"`), a `data: {error}` line if the turn failed, then
+  `data: [DONE]`. API turns have no undo window (`channel: "api"` is not attended, section 10).
+- **Approvals still ask in the app.** A call that needs the user's OK (section 2, rules and modes as in any chat)
+  posts one `kind: "approval"` notification, the same one an MCP app's turn posts (section 6 "Approval payload",
+  with `channel: "api"` and `source: "api"`): the window shows it with Allow and Deny (answered with
+  `POST /api/approvals`), and paired chats get it like a task's approval (section 14). The request keeps waiting
+  meanwhile. Once answered, `payload.status` is `allow` or `deny`; `expired` when nobody answered within
+  `tools.approvals.timeout_s` or the turn was stopped (`notification.updated`). Pending approvals are discarded when their turn ends, even if notification
+  creation was interrupted; any still-pending saved notification is expired. A call that was declined or not
+  answered in time is never claimed: the reply starts with `Not done: "<tool>" needed your OK in Sentient and didn't
+  get it.` (streamed, a `delta.content` sent as soon as the call is declined, before the model's words about it).
+- The chat counts as outside content from the start of each API turn, including in an existing chat
+  (`untrusted: "another app (API)"`). In an API turn the model reads the app's requests, this one and earlier ones,
+  as requests: prefixed with `[Sent by another app on this computer through Sentient's API]`, not wrapped as outside
+  content, so a model that keeps the outside-content rule strictly still answers (#479). Their text never
+  counts as the user's own words for an "Only if I asked" rule or a standing-rule proposal, and does not use the
+  quick-command shortcut. Calls that run code or send data out ask for approval even with an Allow rule or approvals
+  turned off (ADR 0018), and so does a delete or a move to the trash, as for `sentient mcp` (#443). The user's
+  explicit approval is still required. Facts learned from API messages stay
+  pending for review rather than being accepted as the user's own statements (ADR 0021).
+  Stored API user messages retain `name: "another app (API)"`; their text is marked as outside content when the
+  chat is continued from the window, where the user is the one speaking. Keyword and date-based history reads retain that source even after the original chat is
+  trusted again. Summaries containing API messages retain their outside-source mark and are excluded from shared
+  summary search; facts extracted when those messages are compressed still wait for review. Trusting a chat up
+  to an older message does not cover newer API input.
+- **What the key reaches.** Chatting and Sentient's tools, with approvals as above. Memories stay out unless
+  `openai_api.allow_memory` is on (default off, #479): an API turn then gets no recalled memories, user-model
+  insights, notes or profile files in its prompt (only Sentient's persona, with the user's configured name in it
+  written as "the user", #552, plus a note saying they aren't available),
+  and `memory_recall`, `memory_search_by_source`, `memory_search_history`, `history_semantic_search`,
+  `history_time_search`, `user_model_ask` and `memory_forget` are left out of its tools and refused if called anyway.
+  This is the turn's one memory decision (section 10, "Turns without memory"), so the same holds for every helper,
+  reader call and script the turn starts.
+  `memory_remember` stays, and what it saves waits for review; its answer gives back the fact as the turn wrote it and
+  adds no configured name, memory id or saved memory's text. With it on, an API turn reads memory like a chat in
+  the window, so whoever holds the key can ask about anything Sentient remembers, including past chats.
+- Concurrent first requests share the same chat for a given name, and creating one name cannot overwrite another
+  name's chat mapping. Only one API turn can run in that chat at a time. An overlapping API request returns
+  409 `chat_busy` before starting a turn; it is not queued to run later. Different named chats can proceed independently.
+- **Stop everything** (`POST /api/stop-all`) ends a running API turn, waiting approvals included: 409 `stopped`
+  (`Stopped.`), or a `data: {error: {message: "Stopped."}}` line before `[DONE]` when streaming. A client that hangs
+  up doesn't end the turn: it runs to the end and is saved, as in the window.
+  Stop also cancels admitted turns that have not started or are waiting during initialization. Requests still
+  allocating their named chat when Stop occurs return 409 `stopped` before starting a turn; a new explicit request
+  made after Stop can start normally.
+- Errors carry `x-should-retry: false`, so OpenAI's SDKs don't retry a failed turn and run its tools again.
+- The chat list marks these chats "From another app (API)", and Activity says
+  `From another app (API), in the chat "<name>"` for what they did.
 
 ---
 
@@ -1381,7 +1470,7 @@ in Settings > Tasks (`tasks.email`):
 - `entity_picker`: the integration has devices to choose from (Home Assistant, see below), so the window shows which
   ones Sentient may use.
 - `alternative_for`: for optional keyed providers that replace a keyless builtin (`accuweather` → `weather`,
-  `newsapi` → `news`, `brave_search`/`google_cse` → `internet_search`, `google_maps` → `maps`); these have no tools
+  `newsapi` → `news`, `brave_search`/`youcom`/`google_cse` → `internet_search`, `google_maps` → `maps`); these have no tools
   of their own. `null` otherwise.
 - Builtins (`internet_search`, `web`, `weather`, `maps`, `news`, `charts`) are always `connected: true`.
 - Google integrations share one OAuth Desktop client stored once; after it is saved, their `setup.fields` come back
@@ -1616,7 +1705,7 @@ The other direction: other AI apps on this computer (Claude Code, Cursor, any MC
 itself. The command `sentient mcp` (package `sentient/mcp_server/`) runs an MCP server over stdio and is a
 thin client of this same REST API. It finds the engine through the discovery file the engine writes at
 startup (`engine-discovery.json` in the Sentient home: the loopback address it bound, never a secret; the
-desktop picks a fresh port every launch), refuses a non-loopback engine address (a name like `localhost`
+desktop keeps the engine on the port it used last time, but picks a free one when that port is taken, #544), refuses a non-loopback engine address (a name like `localhost`
 is pinned to the literal `127.0.0.1`, so the address the server talks to is the address the engine
 proves), and holds no state. An HTTP
 transport is deliberately not offered; it may return later, protected by the same MCP-only token.
@@ -1688,18 +1777,25 @@ Proactive suggestion payload:
 {"suggestion": {"suggestion_type": "draft_email_reply", "description": "Draft a reply to Jane confirming Tuesday",
   "action_details": {"action_type": "draft_email", "...": "..."}, "reasoning": "...", "confidence": 0.82,
   "source_event": {"source": "gmail", "event_type": "new_email", "summary": "Jane: Meeting Tuesday?"}},
- "status": "pending|approved|dismissed|expired", "task_id": null}
+ "status": "pending|approved|dismissed|expired", "task_id": null,
+ "timing": {"decision": "now|brief", "reason": "It starts today at 15:00 and your next brief is today at 21:00"}}
 ```
+`timing` (#574) says why it was told now or kept for the brief; older suggestions don't have it.
 `source_event` also carries `item_id` and `url` (when the item has one). `source` is the watched app (`gmail`, `gcalendar`,
 `email_imap`), `webhook` (then `event_type` is the hook id and `hook_name` is set) or `heartbeat`.
 
 Approval payload (kind `approval`): an approval raised by a chat turn no chat surface could show (an MCP
-app's turn, #443), posted by the agent loop alongside the stream event so the user can answer it here.
+app's turn, #443, or an OpenAI-compatible API turn, section 2, #211), posted once by the agent loop alongside the
+stream event so the user can answer it here. An API turn's note reads `Another app asked Sentient to use "<tool>".
+Allow it?` and adds `source: "api"`.
 ```json
 {"approval_id": "...", "name": "<tool name>", "risk": "send|exec|write|read", "arguments": {},
- "session_id": "...", "channel": "mcp", "reason": "...", "untrusted": "an MCP app",
- "status": "<the decision, once answered>"}
+ "session_id": "...", "channel": "mcp|api", "reason": "...", "untrusted": "an MCP app",
+ "warning": "This includes a card number ending 4242. Sentient always asks before sending that.",
+ "status": "<the decision, once answered; expired when nobody answered in time or the turn ended first>"}
 ```
+`warning` is the request's `approval_request.warning`, else `null`; `message` ends with it. Card, bank and ID numbers in
+`arguments` are masked (#575).
 The notification center renders Allow/Deny from it and answers through `POST /api/approvals` with the same
 `approval_id` (the broker is one for the whole engine, so any surface's answer settles the waiting turn);
 messaging channels deliver it with Allow/Deny buttons of their own. Once answered, the loop sets
@@ -1707,7 +1803,45 @@ messaging channels deliver it with Allow/Deny buttons of their own. Once answere
 Notification `title` names what the suggestion is about: `"Gmail: Jane Doe: Meeting Tuesday?"`, `"Webhook: Deploy alerts"`,
 `"Suggestion from Check-in"`; `message` is the suggestion description.
 Suggestions produced during `proactivity.quiet_hours` are held and delivered as notifications when quiet hours end (dropped after 24 h).
-One item produces at most one suggestion, and a suggestion that repeats one still pending is dropped.
+One item produces at most one suggestion (a calendar event whose name, time or place changed counts as new), and a
+suggestion that repeats one still open is dropped.
+
+**When to speak up** (#574, `sentient/proactivity/timing.py`). `decide(facts)` puts every suggestion in one of three
+places, and `proactive_suggestions` keeps the `decision` and a plain `reason` before anything is sent:
+
+| Decision | When | What happens |
+|---|---|---|
+| `now` | it changes something planned today or in the next 12 hours (moved, cancelled, another place); it starts or is due before the next brief (or within an hour after it); someone is waiting for the user's answer; a check-in | a notification right away (after quiet hours) |
+| `brief` | it starts after the next brief, reads like a newsletter, nobody is waiting on the user, a suggestion like it was dismissed or ran out in the last 14 days, or its kind has a learned score of -3 or below | row status `held` until the next Daily or Evening Brief |
+| `quiet` | the same thing was dismissed in the last `proactivity.dismissed_quiet_days` (14) days and nothing real about it changed, or the confidence is below the threshold | row status `dropped`: only Activity shows it |
+
+What the facts can't settle is stored as `held` first, then the `fast` model gets one short question and answers `NOW` or
+`WAIT`; no usable answer means the brief. A brief that is overdue (the computer slept) or running counts as the next one; when
+no brief is set up, they are paused, or the next one is a week or more away, everything that isn't `quiet` is sent
+right away, as before, and suggestions already held are listed in Notifications without an alert.
+"Changed" is a fingerprint: name, start, end and place for a calendar event; sender, subject and text for a message (of a
+link only the site counts, because tracking codes differ in every copy). An event that moves back to a time the user
+dismissed has changed too. Events the user declined are left out.
+An event that moved to, from or within today or the next 12 hours, or was cancelled then, becomes a `calendar_change` suggestion written by
+code, and suggestions about how it was before expire (also when it is cancelled on a later day, which says nothing, or moved and nothing new is suggested). Only code gives the
+types `calendar_change` and `dismissed_item_changed`; the model is never offered them.
+When a dismissed item really changed (the same event, email conversation, or sender and subject, with another
+fingerprint), code lets it back in: the reasoner's prompt leaves the dismissed suggestion out of what was already suggested
+and says in one line that it changed, the dismissal counts neither as a repeat nor against the confidence, and when the
+model has no suggestion code writes one (`dismissed_item_changed`, "... has changed since you dismissed it. Take another
+look?"). Dismissing that one too leaves later versions to the model, and after three dismissals the next version is judged
+like anything else and waits for the brief, so a busy thread doesn't nag. A kept suggestion the user hasn't seen never blocks
+a newer message that says the same: the newer one takes its place. A newsletter's next issue is not a
+new version of the last one.
+
+Held suggestions show in the next brief under **Kept for this brief** (below). Each one's notification is made silently when
+the brief shows it: already read, no toast, not sent to paired chats on its own, and announced as `notification.updated`
+(a window adds a notification it doesn't know). A held suggestion is dropped after 7 days, or when its event starts; one
+that can no longer wait, because the brief was moved, is sent now.
+
+Power cuts: the notification id is reserved with the row, and the brief's id is written on the rows it shows before the
+brief is posted. The check that runs every minute finishes or takes back a half-done one, so nothing is lost or sent twice.
+
 Pending suggestions nobody acted on expire after `proactivity.suggestion_ttl_hours` (check-ins after 12 h at most; calendar
 suggestions as soon as the event starts): `payload.status` becomes `expired` (`notification.updated`) and the notification is marked read.
 The heartbeat (`heartbeat_minutes > 0`) looks at upcoming calendar events, tasks needing attention, expiring short-term
@@ -1757,7 +1891,7 @@ nothing is sent.
 - `POST /api/notifications/{id}/read`, `POST /api/notifications/read-all`
 - `DELETE /api/notifications/{id}`, `DELETE /api/notifications`
 - `POST /api/proactivity/suggestions/{notification_id}` `{action: "approve"|"dismiss"}` → `{ok, task_id?}` (approve creates a task from `action_details` with `original_context.source = "proactive"`; for a follow-up it creates the already approved send task described above; both update the learned per-type threshold, mark the notification read and set `payload.status`/`payload.task_id`). Errors: 400 bad action, 404 not a suggestion, 409 already actioned or expired, 503 tasks unavailable. v2 spellings `approved`/`dismissed` are accepted.
-- `GET /api/proactivity/status` → `{enabled, last_poll_at: {gmail, gcalendar}, sources: [{source, connected, last_poll_at, last_error, feed_active}], suggestions_today, quiet_now, heartbeat_minutes, followups: {enabled, last_run_at}}`. `sources[].last_error` is the message the integrations package recorded when `poll_source` raised `IntegrationError` (other sources keep polling); `null` after the next successful poll. `feed_active: true` means a change feed delivers that source's items, so it is not timer-polled.
+- `GET /api/proactivity/status` → `{enabled, last_poll_at: {gmail, gcalendar}, sources: [{source, connected, last_poll_at, last_error, feed_active}], suggestions_today, held_for_brief, quiet_now, heartbeat_minutes, followups: {enabled, last_run_at}}`. `held_for_brief` counts the suggestions waiting for the next brief. `sources[].last_error` is the message the integrations package recorded when `poll_source` raised `IntegrationError` (other sources keep polling); `null` after the next successful poll. `feed_active: true` means a change feed delivers that source's items, so it is not timer-polled.
 - `POST /api/proactivity/poll-now` → `{ok, events}` (`events` = new items seen; polls every connected source, including ones with an active change feed, then starts a follow-up check in the background when follow-ups are on. Triggered tasks are fired by the tasks package from `source.items`, section 16)
 - `GET /api/proactivity/preferences` → `[{suggestion_type, score, threshold, approvals, dismissals}]`
 - `DELETE /api/proactivity/preferences/{suggestion_type}` → `{ok}` (`ok: false` when there was nothing to reset)
@@ -1810,6 +1944,11 @@ Sections come from `proactivity.brief.sections` (default `calendar, email, tasks
 (`daily_brief_<section>` in the proactivity preferences), best liked first. A section may show 3 lines (weather 1, news,
 sent and files 2), one more with a score of 3 or above and one fewer with -3 or below (never fewer than 1). The brief takes
 one line from every section first, then fills up in section order, up to `proactivity.brief.max_items` (7) lines.
+After them comes `held`, "Kept for this brief" (#574): up to 5 suggestions that waited for this brief, on top of
+`max_items`, soonest due first; the rest wait for the next one. It is not in `sections`, so it can't be turned off, and it is
+left out when nothing waits. Its lines carry `suggestion_id` and `notification_id`, `why` is the reason it waited, and
+the desktop shows each as the suggestion card with its Approve and Dismiss buttons. A suggestion shown there isn't
+listed again under `email` or `waiting`; "Make one now" keeps the ones not answered yet.
 Delivery is a `brief` notification. One brief shows at a time: a new one (of either kind) expires the brief still showing.
 
 `brief` notification payload: `{"brief": Brief, "status": "active|expired", "task_id": "..."}`; `message` is the brief as
@@ -2625,6 +2764,30 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   Messaging-app approval messages add `**Check this:** <warning>`, and voice reads it out. A second look only ever
   adds a question; nothing it finds lowers a risk or skips another check.
 
+### Card, bank and ID numbers in outgoing calls (#575, ADR 0036)
+- `sentient.tools.sensitive.check(tool, risk, arguments, ctx) -> Check{refusal, warning}` reads every text and whole
+  number in the arguments of a call where `rules.sends_out` is true, nested ones and attachment names included, in
+  code only. It finds card numbers (issuer prefix, length and Luhn), IBANs (country length and mod 97), Aadhaar
+  (Verhoeff), PAN, US Social Security and passport numbers. The words
+  around a number, a prefix or the argument's name can add a finding but never remove one.
+- A match works like a second look's warning (above), whatever the mode, rules, "Allow for this chat" or grants say:
+  the call is raised to at least `send` and asks with `choices: ["allow", "deny"]` and `warning: "This includes a card
+  number ending 4242. Sentient always asks before sending that."` (`"This looks like a card number ..."` when only the
+  number's own look says so, as for an order number that passes the card check), followed by the second look's own warning when
+  there is one. A single task run pauses and asks; a one-call task (`fixed_call`) does too, before its call; helpers
+  and swarm workers hold the call; a script's call is refused. A try run notes it with `asks: true`.
+- `approval_request.arguments` holds the original text and `preview` a shortened selection of it, unmasked, except in a
+  voice session, where both (and `tool_call.arguments`) are masked. `undo_window.preview` is masked. So are, as
+  `[card number ending 4242]`: `messages.approval.target`, a task's `pending_question` (question and preview), the
+  approval notification, messaging-app approval and undo messages, and any notification delivered to a paired chat. The
+  transcript's tool call keeps the original arguments, as for every call.
+- A yes belongs to the run it was given in: retrying a run asks again.
+- `refusal` (a value Sentient keeps in the keychain) is the call's `{error}`; it never becomes a question.
+  `sensitive.holds_saved_secret(arguments)` decides it, and is always false until the register of known secrets
+  (#178) is there.
+- Browser tools keep their own rules for typing into a page; a browser action that sends (effective risk `send`) is
+  also checked. A card number the browser refuses by itself isn't asked about first.
+
 ### Previews, undo windows and the trash (#142, ADR 0026)
 - **Preview.** `approval_request.preview`, `undo_window.preview` and a task's approval question
   (`pending_question.preview`, section 4) carry an `ActionPreview`, built in code from the call's tool name and
@@ -2722,13 +2885,15 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
 - Subagents cannot spawn subagents, use the voice role, or run tools of effective risk `send` or `exec`; those calls are
   denied with an explanation the parent can relay.
 - **Turns without memory** (#525). Each chat turn decides once whether it may use what Sentient knows about the user
-  (`Agent.memory_allowed(session, channel)`: false in an incognito chat while `chat.incognito_uses_memory` is off)
+  (`Agent.memory_allowed(session, channel)`: false in an incognito chat while `chat.incognito_uses_memory` is off,
+  and in a `/v1` turn while `openai_api.allow_memory` is off)
   and carries the answer in `ToolContext.memory_allowed`. Everything the turn starts copies it: helpers
   (`delegate_task`, `delegate_tasks`, background ones too), the reader and `execute_code` scripts. Without memory,
   the memory tools (`memory_recall`, `memory_search_by_source`, `memory_search_history`, `history_semantic_search`,
   `history_time_search`, `user_model_ask`, `memory_forget`) are not offered by `run_loop` whoever built the list,
   are not listed to scripts, and refuse to run (`{error}`) however they are called. A helper's prompt then leaves out
-  the user's name too.
+  the user's name too, and so does the turn's own: SOUL.md stays, with the configured name written as "the user"
+  (#552).
 - Limits: `subagents.max_rounds` steps (default 24), `subagents.timeout_minutes` (20), and on cloud models
   `subagents.max_tokens` (1000000) and `subagents.max_cost_usd` (2.0, when the price is known; `0` = no limit). The
   repeated-call breaker applies too. Reaching one ends the subagent with `status: "error"` and a plain `error`
@@ -2737,6 +2902,9 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
 ### Hooks other packages rely on
 - Before compressing old turns, `run_turn` calls the memory package's
   `FactMemory.flush_conversation(transcript: str, user_name: str) -> list[dict]` so durable facts survive compression.
+- The summary (`sessions.context_summary`, `agent/chat_summary.py`) starts with the user's own standing instructions, copied
+  word for word by code (#576), then the model's part under fixed headings. A failed or empty summary leaves it and
+  `context_upto` as they are: the older turns stay in what the model reads and the next reply tries again.
 - The system prompt includes `await app.user_model.context_for(user_text)` (a short markdown block, may be empty).
 - `chat.turn_completed` data: `{session_id, turn_id, tool_calls, tool_errors, skills_viewed: [name], user_text, reply}`.
   Task runs publish `task.run_finished` `{task_id, run_id, status, tool_errors, skills_viewed}`.
@@ -2783,7 +2951,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   snapshots") say where it ran and what it was for.
   `allowed_tools`: tool names or plugin ids the script may call (`None` = every tool the policy allows).
   `on_output(kind, text)`: sync or async callback per output chunk. `read_only`: only effective risk `read` tool calls run.
-- Backends: `process` runs the engine's Python (`-I`, one process per run, killed as a whole tree on timeout) in an
+- Backends: `process` runs the engine's Python (`-I`; in an installed app the bundled `sentient-script`, isolated the
+  same way, with the standard library only; one process per run, killed as a whole tree on timeout) in an
   isolated working folder `~/.sentient/sandbox/<run_id>` (removed afterwards) with a scrubbed environment; tools are
   reached over a loopback-only HTTP endpoint with a one-time token. `docker` runs `sandbox.docker_image` (default
   `python:3.12-slim`) with the folder mounted, memory/CPU/pids limits and no capabilities; with
@@ -2916,7 +3085,7 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   certificate, SHA-256 fingerprint pinned by devices) devices authenticate with `token` or `pair_code` in `hello`; the gateway
   token is refused there. The LAN listener serves only `/ws/node`, `/ws/voice`, `/node/` and `POST /api/nodes/upload`, and is
   announced over mDNS as `_sentient._tcp.local.` (TXT `version`, `protocol`, `fingerprint`, `port`, `path`, `tls`) when `nodes.mdns_enabled`.
-- node → server `hello` `{protocol: 1, name, kind: "phone"|"glasses"|"desktop"|"watch"|"custom", platform, app_version, capabilities: [string], token?, pair_code?, state?}`;
+- node → server `hello` `{protocol: 1, name, kind: "phone"|"glasses"|"desktop"|"watch"|"custom", platform, app_version, capabilities: [string], token?, pair_code?, state?, subscribe?}`;
   server → node `welcome` `{protocol: 1, node_id, name, assistant, server_version, keepalive_s, idle_timeout_s, token?}` (`token` only on first
   pairing; the node stores it; `stopped` is true while Stop everything is on, section 17) or `error` `{code, message}` then close. Codes (close code): `pairing_required`, `bad_token`, `bad_code`,
   `revoked` (4401), `rate_limited` (4429, 5 wrong codes per minute per address), `disabled` (4403), `protocol` (4400), `replaced` (4409, the
@@ -2936,6 +3105,10 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
 - node → server `stop_all` and `resume` (no fields): Stop everything and Resume from a paired device (section 17).
   server → node `stop_state` `{stopped, stopped_at, source}` goes to every connected device whenever the state changes
   (and to the sender when it did not change). Devices that do not show it can ignore it.
+- A device whose `hello` carries `subscribe: ["tasks"]` gets server → node `tasks` `{running: [{id, name, status,
+  activity}]}` after `welcome` and after task changes (coalesced over 0.5 s): the tasks that are `processing` or
+  `waiting_for_user`, with their latest step in plain words (#182, docs/NODES.md §4.7). The web device app and the
+  desktop tray use it.
 - Voice from a device: `WS /ws/voice?node_token=<token>` with `start` `{channel: "glasses"|"phone", sample_rate, audio_format?: "wav"|"pcm16"}`.
   On the LAN listener the node token is verified before the voice socket runs.
 - Pairing: `POST /api/nodes/pairing` `{replaces?: string}` → `{code, expires_at, lan_enabled, urls: [string], web_url, fingerprint, qr: "sentient://pair?url=...&code=...&fp=...", qr_svg}`
@@ -3078,6 +3251,11 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   that delivered it to that chat (`channel_questions`); `tq:` buttons never answer an approval. A reply with a word or
   an option number answers it like any task question. Unpaired chats are refused as always. A request past its time
   can't be approved (the toast and the message say it expired).
+- Approval requests of chat turns another app steers (an MCP app's turn, #443, and the OpenAI-compatible API,
+  section 2, #211) arrive as `kind: "approval"` notifications (section 6) and are held and sent the same way, as one
+  message with **Allow** and **Deny** (`na:<a|d>:<approval_id>`), answering through `app.approvals`; a button only
+  answers from a message that delivered it to that chat. When the request is answered anywhere, expires or is
+  stopped, the message's buttons settle.
 - Delivery (chats with `deliver: true`, from `notification.new`; a task's `deliver_to` can keep its notifications on
   the desktop or send them only to chosen chats instead, section 4 "Where results go"): task results and failures
   (`payload.event` in `run_completed`, `run_failed`, `planning_failed`, `clarification_needed`, `disabled`,
@@ -3100,10 +3278,16 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   message or voice note (its transcript) without attachments that replies to one of them (Telegram
   `reply_to_message.message_id`, Discord `message_reference.message_id`) is the answer to that question: it goes to
   `app.tasks.answer_question`, the chat gets "Thanks! I passed your answer to '<task>'. It's carrying on now." and no chat
-  turn starts. A reply to a question that was already answered or cancelled gets "That question has already been
-  handled, so I didn't pass this on." Every other message, including replies to other messages, is normal chat, however
-  many questions are waiting. Question buttons settle to "Answered: <answer>" or "Cancelled" when the question is
-  handled anywhere. `Incoming.reply_to` carries the replied-to message id for every channel.
+  turn starts. A reply to any other message in a task's thread (below) also answers the question that task is waiting
+  on. Approvals are still answered only from the message that carried them. A reply to a question that was already
+  answered or cancelled gets "That question has already been handled, so I didn't pass this on." Every other message,
+  including a reply to a message outside a task's thread, is normal chat, however many questions are waiting.
+  Question buttons settle to "Answered: <answer>" or "Cancelled" when the question is handled anywhere.
+  `Incoming.reply_to` carries the replied-to message id for every channel.
+- Task threads (#182): a task's notifications in a chat reply to the first one it sent there (Telegram
+  `reply_parameters`, Discord `message_reference`; the reply still goes out if that first message was deleted), so each
+  task reads as its own thread. The ids of a task's messages are stored per chat in SQLite (`channel_task_messages`,
+  kept 90 days). WhatsApp messages are not threaded.
 - **WhatsApp** (ADR 0020): Sentient is a linked device on the user's own account, through a WhatsApp Web bridge in
   the engine (neonize, the optional `whatsapp` extra, included in installers). There is no token and no setup field.
   - `POST /api/channels/whatsapp/connect` `{fields: {}}` → `Channel` with `status: "linking"` (or `connecting` when a
@@ -3194,13 +3378,20 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   message for `dreaming.require_idle_minutes`. Steps: merge near-duplicates (similarity ≥ `merge_similarity` and word
   overlap ≥ `merge_min_overlap`, never facts whose names/places/numbers conflict; the kept fact keeps its id), settle
   contradictions: facts are paired when they are about the same subject (name, possessive relation like "Maya's sister
-  Riya", or the user as "I"/"the user") and share an attribute family or differ in names/places/numbers or negation;
-  place, job, relationship and diet pairs are always checked, broader families (routine, ownership, health) need
-  similarity ≥ `contradiction_similarity`; the model confirms and names the current fact (the newer one wins unless the
-  model picks the older and only the older has explicit recent wording such as "now" or "this month"); the loser is
-  deleted and its text kept as the winner's `previous_content`; pairs the model cleared are not asked again until either
-  fact changes. Between the two (`dreaming.merge_languages`, default on, #353), the same memory saved in two languages
-  is kept once: a fact led by Devanagari is paired with up to 3 facts without Devanagari that are clearly about the same
+  Riya", or the user as "I"/"the user" - a fact led by Devanagari gets its subject from `scripts.devanagari_subjects`
+  instead, since it has no capital letters to read, #95; "Maya's office" is about the office, so it is never paired
+  with where Maya lives, #584) and share an attribute family or differ in names/places/numbers
+  or negation; families come from English keywords, and a fact they miss (often one that isn't in English) gets
+  whichever family's short description its embedding is closest to, as long as it's ahead of the runner-up by at least
+  `memory.family_margin` (default 0.02) - a fixed similarity floor doesn't travel between embedding models, so this
+  compares the best match against the next-best instead of an absolute score, and reuses the fact's own stored
+  embedding rather than computing a new one; place, job, relationship and diet pairs are always checked, broader
+  families (routine, ownership, health) need similarity ≥ `contradiction_similarity`; the model confirms and names the
+  current fact (the newer one wins unless the model picks the older and only the older has explicit recent wording
+  such as "now" or "this month"); the loser is deleted and its text kept as the winner's `previous_content`; pairs the
+  model cleared are not asked again until either fact changes. Between the two (`dreaming.merge_languages`, default on,
+  #353), the same memory saved in two languages is kept once: a fact led by Devanagari is paired with up to 3 facts
+  without Devanagari that are clearly about the same
   person (both have a subject and the names match across scripts, #351), have the same numbers, and have no name or
   place the Hindi one lacks; with a multilingual embedding model (bge-m3) also similarity ≥
   `dreaming.language_merge_similarity` (0.7), otherwise the similarity only orders them. The `fast`-role model (the
@@ -3245,7 +3436,10 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   - Gmail: the first sync takes the mailbox `historyId` (nothing emitted); later syncs emit messages added to INBOX
     (not SENT/DRAFT/SPAM/TRASH, at most 50 per sync; SENT ones only when they went to the Sentient address, #159). Expired history (HTTP 404) re-baselines from now without emitting.
   - Calendar: the first sync is a full sync for a sync token (nothing emitted); later syncs emit `new_event` (created
-    within 2 minutes of its last update) or `updated_event`, skipping cancelled and already-ended events. HTTP 410
+    within 2 minutes of its last update) or `updated_event`, skipping already-ended events. A cancelled event comes as `cancelled_event` with
+    `status: "cancelled"` (#574; also from polling), unless the user organized or declined it. Google may send no more than
+    its id, so missing details are looked up once. It is meant for proactivity: it isn't offered as a trigger, and a
+    triggered task that takes any event doesn't run for it. HTTP 410
     triggers a full resync without re-emitting.
   - IMAP: each watched folder (`folders`, default `INBOX` alone) has its own cursor; the first check of a folder
     records its highest UID, and a changed UIDVALIDITY re-baselines that folder. IDLE push only works for the
@@ -3818,6 +4012,7 @@ What each source gives (past):
 | `file_snapshots` (#142) | "A command changed 2 files", "Code changed 1 file", "Wrote over notes.txt", "Put back 2 files"; `kind` `tasks` when a task run did it, else `chat`; `app` `terminal`, `code` or `files`; `detail` the command or script and the file names; `undo` Restore while the copies are kept and not put back yet; `status: "restored"` after |
 | `tasks.script.checks` | "Checked X: nothing new (3 checks)", "X changed. You were told" |
 | `notifications` | questions and approvals from tasks (with the answer), plans waiting, suggestions, routines paused, backup and budget notices. Not shown again: `run_completed`, `run_failed`, `dry_run_finished` and `script_alert` (the run or check is shown), `brief` (the run), `skill` (the skills log) and dream notices (the dream) |
+| `proactive_suggestions` (#574) | `sug:<id>`: "Kept for your brief: ..." (`status: "waiting"` until a brief shows it) and "Stayed quiet about: ..." (`status: "stopped"`), `why` the reason. A suggestion sent right away is its notification, with the reason in `why` |
 | `reminders` (section 23) | "Your 10 minute timer went off", "Reminded you: call Ravi", "Cancelled your pasta timer" (`status: "stopped"`); `why` where it was set ("You set it by voice", "You set it on Telegram"); a reminder that went off late says when it was due. The `reminder` notification is not listed again |
 | `facts` | "Remembered something about you" (or "Saved a memory for your review"), `why` from its source |
 | `memory_forgets` (#153) | "Forgot what Sentient learned from Telegram", `why` "You asked for it when you disconnected it", `detail` "12 memories, 1 chat (40 messages) and 2 chat summaries. 3 memories you also shared elsewhere stayed"; `kind` `memory`, `app` the app or messaging app |

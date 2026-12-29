@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 
+from sentient.tools import sensitive
 from sentient.tools.base import (
     MEMORY_OFF_ERROR,
     MEMORY_TOOLS,
@@ -147,6 +148,13 @@ class BridgePolicy:
             )
         if read_only_blocks(self.read_only_apps(), tool, risk):
             raise Refused(read_only_message(tool, (getattr(ctx, "extra", None) or {}).get("registry")))
+        numbers = sensitive.check(tool, risk, arguments, ctx)  # a card, bank or ID number, or a saved secret (#575)
+        if numbers.refusal:
+            raise Refused(numbers.refusal)
+        if numbers.warning:
+            raise Refused(
+                f"{numbers.warning} A script cannot stop to ask. Call '{name}' directly as a normal tool call instead."
+            )
         if self.read_only:
             if risk > Risk.read:
                 raise Refused(

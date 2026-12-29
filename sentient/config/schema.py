@@ -284,6 +284,19 @@ class GatewayConfig(BaseModel):
     port: int = Field(7777, ge=0, le=65535, description="0 lets the desktop app pick a free port.")
 
 
+class OpenAIApiConfig(BaseModel):
+    enabled: bool = Field(
+        False,
+        description="Let apps on this computer (editors, scripts, shortcuts) chat with Sentient and use its tools "
+        "through an OpenAI-compatible API at /v1/chat/completions. Each app needs Sentient's API key.",
+    )
+    allow_memory: bool = Field(
+        False,
+        description="Let connected apps use my memories. Apps with the key can then ask about anything Sentient "
+        "remembers, including past chats.",
+    )
+
+
 class ChatConfig(BaseModel):
     history_window: int = Field(30, ge=2, description="Recent messages sent to the model per turn.")
     compress_after_messages: int = Field(
@@ -329,7 +342,8 @@ class ChatConfig(BaseModel):
     incognito_uses_memory: bool = Field(
         True,
         description="Incognito chats can use what Sentient already knows about you. Nothing from an incognito chat "
-        "is ever remembered either way.",
+        "is ever remembered either way. With Claude through your Claude Code, Claude Code itself still tells Claude "
+        "your Claude account's email; when this is off, Sentient keeps that email out of replies and actions.",
     )
     incognito_delete_after_minutes: int = Field(
         30,
@@ -405,7 +419,7 @@ class ApprovalsConfig(BaseModel):
         default_factory=dict,
         description="Lasting rules for apps and tools. The key is a tool name (gmail_send_email) or an app id "
         "(gmail, meaning all of its tools); a tool's own rule beats its app's rule. allow: go ahead without asking "
-        "(purchases still ask). if_asked: go ahead without asking only when your own message in a chat asks for it; "
+        "(purchases and sending card or ID numbers still ask). if_asked: go ahead without asking only when your own message in a chat asks for it; "
         "ask everywhere else, tasks included. ask: always ask first, whatever the setting above says. hand_off: "
         "Sentient prepares it (a draft, a filled form) and hands it to you to do yourself; it never does it. "
         "never: Sentient can't use it.",
@@ -518,6 +532,14 @@ class MemoryConfig(BaseModel):
         6000, ge=500, description="Max characters injected from each workspace markdown file."
     )
     graph_link_similarity: float = Field(0.80, ge=0.0, le=1.0, description="Memory graph edge threshold.")
+    family_margin: float = Field(
+        0.02, ge=0.0, le=1.0,
+        description="When the English keyword attribute families (residence, job, ...) find nothing in a fact - "
+        "often because it isn't English - a family is assigned instead, whichever embeds closest to a short "
+        "description of it, as long as it's ahead of the next closest by at least this much. A fixed similarity "
+        "floor doesn't travel between embedding models (one scored an unrelated Hindi fact 0.44-0.49 against "
+        "every family alike), so this compares the best match against the runner-up instead of an absolute score.",
+    )
     summarize_after_minutes: int = Field(
         60, ge=5, description="Conversation chunks older than this are summarized into episodic memory."
     )
@@ -665,8 +687,8 @@ class IntegrationsConfig(BaseModel):
     oauth_redirect_port: int = Field(
         0, ge=0, le=65535, description="Loopback port for OAuth callbacks (0 = pick a free port)."
     )
-    search_provider: Literal["duckduckgo", "brave", "google_cse", "searxng"] = Field(
-        "duckduckgo", description="Web search backend. DuckDuckGo needs no key."
+    search_provider: Literal["duckduckgo", "youcom", "brave", "google_cse", "searxng"] = Field(
+        "duckduckgo", description="Web search backend. DuckDuckGo and You.com need no key."
     )
     searxng_url: str = Field("", description="Base URL of a SearXNG instance when search_provider is searxng.")
     weather_provider: Literal["open_meteo", "accuweather"] = Field(
@@ -795,7 +817,7 @@ class DailyBriefConfig(BaseModel):
         description="What the Evening Brief includes: done (tasks finished or failed today), sent (emails sent today), "
         "files (files made today), waiting (still waiting for you), tomorrow (tomorrow's first events).",
     )
-    max_items: int = Field(7, ge=1, le=20, description="At most this many lines in one brief.")
+    max_items: int = Field(7, ge=1, le=20, description="At most this many lines in one brief (suggestions kept for it are extra).")
     news_topics: list[str] = Field(
         default_factory=list,
         description="Topics for the news section, for example 'climate' or 'cricket'. No topics means no news.",
@@ -836,6 +858,10 @@ class ProactivityConfig(BaseModel):
     suggestion_ttl_hours: int = Field(
         48, ge=1, le=720,
         description="Suggestions you have not acted on expire after this long (calendar ones when the event starts).",
+    )
+    dismissed_quiet_days: int = Field(
+        14, ge=1, le=365,
+        description="Something you dismissed stays quiet for this many days, unless it really changes.",
     )
     webhook_suggestions: bool = Field(
         True, description="Also suggest actions for webhook calls that no triggered task handles."
@@ -1352,6 +1378,7 @@ class SentientConfig(BaseModel):
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
+    openai_api: OpenAIApiConfig = Field(default_factory=OpenAIApiConfig)
     chat: ChatConfig = Field(default_factory=ChatConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)

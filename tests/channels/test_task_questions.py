@@ -7,8 +7,14 @@ import json
 
 import pytest
 
-from sentient.channels.service import OLDER_REQUEST, OLDER_REQUEST_REPLY, request_tag
-from tests.channels.conftest import callback, until
+from sentient.channels.service import (
+    OLDER_REQUEST,
+    OLDER_REQUEST_REPLY,
+    masked_note,
+    request_tag,
+    shown_answer,
+)
+from tests.channels.conftest import callback, eventually, until
 from tests.conftest import FakeProvider, tool_call
 
 FLIGHTS = ["IndiGo 6E 123", "Air India AI 456"]
@@ -113,7 +119,7 @@ async def test_reply_to_the_question_answers_it(tg, llm):
     msg = await _question_message(tg, "Which flight should I book?")
     assert msg["text"].endswith("<i>Tap an option, or reply to this message with your answer.</i>")
     # remembered in SQLite, so a reply still matches after a restart
-    sent = await tg.app.channels.store.question_for("telegram", "42", str(msg["_id"]))
+    sent = await eventually(lambda: tg.app.channels.store.question_for("telegram", "42", str(msg["_id"])))
     request_id = (await tg.app.tasks.repo.get_run(run_id))["pending_question"]["request_id"]
     assert sent == {"task_id": task_id, "run_id": run_id, "request": request_id}
     calls = len(llm.calls)
@@ -204,3 +210,37 @@ async def test_an_older_question_of_the_same_run_cant_answer_a_newer_one(tg, llm
     await tg.app.tasks.drain()
     assert (await tg.app.tasks.get(task_id))["status"] == "completed"
     assert _executor_answer(llm, 2) == "Aisle"
+
+
+def test_an_id_that_looks_like_a_card_number_keeps_its_buttons_working():
+    stamp = "abcdefabcdef4abc8242424242424243"  # a valid uuid4 hex
+    note = {"id": stamp, "message": "4242 4242 4242 4242", "payload": {"run_id": stamp, "request_id": stamp, "options": ["4242424242424242"]}}
+    out = masked_note(note)
+    assert out["id"] == stamp and out["payload"]["run_id"] == out["payload"]["request_id"] == stamp
+    assert out["message"] == out["payload"]["options"][0] == "[card number ending 4242]"
+    assert note["message"] == "4242 4242 4242 4242"
+
+
+def test_an_answer_only_its_question_names_is_masked_too():
+    asked = {"question": "Is it passport 123456789?", "options": ["123456789", "No"]}
+    assert shown_answer(asked, "123456789") == "[passport number ending 6789]"
+    assert shown_answer(asked, "No") == "No"
+
+
+async def test_a_card_number_never_reaches_the_chat_and_the_task_still_gets_it(tg, llm):
+    """An option, the answer shown after a tap and the finished task's summary are masked (#575)."""
+    number = "4242 4242 4242 4242"
+    llm.replies = [[tool_call("ask_user", question="Which card?", options=[number, "None"])], "Done."]
+    llm.json_replies = [{**RESULT, "summary": f"Paid with {number}. " + "x" * 850 + f" {number} and more"}]
+    await tg.pair(42)
+    await _waiting_task(tg.app, "Pay the bill")
+    await until(lambda: bool(tg.api.button_messages()))
+    msg = tg.api.button_messages()[-1]
+    tg.ch.dispatch(callback(42, msg["_id"], msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"]))
+    await tg.ch.wait_idle()
+    await tg.app.tasks.drain()
+    await until(lambda: any("Paid with" in t for t in tg.api.screen()))
+    said = json.dumps(tg.api.calls, default=str)
+    assert "Answered: [card number ending 4242]" in said and "Paid with [card number ending 4242]" in said
+    assert "4242 4242" not in said  # not even a part of it, where the long summary was cut
+    assert _executor_answer(llm, 1) == number

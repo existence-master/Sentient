@@ -3,7 +3,8 @@
 - **Status:** Accepted
 - **Date:** 2026-10-13
 - **Amended by:** [ADR 0029](0029-group-chats-and-trusting-a-chat-again.md) (marked text inside a user turn is outside content),
-  [ADR 0031](0031-recipients-first-and-a-tool-less-reader.md) (a name never vouches for an address outside content wrote; reply destinations come from the headers and are checked)
+  [ADR 0031](0031-recipients-first-and-a-tool-less-reader.md) (a name never vouches for an address outside content wrote; reply destinations come from the headers and are checked),
+  [ADR 0036](0036-card-and-id-numbers-always-ask.md) (a card, bank or ID number in the call is a warning too)
 
 ## Context
 

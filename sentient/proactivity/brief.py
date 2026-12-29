@@ -12,9 +12,10 @@ schedule). Each run:
        Only ``read`` tools are called, never ones behind an Ask or Never rule; nothing is sent or changed.
     2. ranks sections by the learned per-type scores (``daily_brief_<section>``) and caps the brief at
        ``proactivity.brief.max_items`` lines, taking one line from each section in turn.
-    3. lets the ``fast`` model shorten unread emails to one line each (tolerant parsing; the sender and subject are
+    3. adds the suggestions kept for this brief under one heading (#574), on top of ``max_items``.
+    4. lets the ``fast`` model shorten unread emails to one line each (tolerant parsing; the sender and subject are
        used when the answer is unusable). The model never adds or removes items.
-    4. delivers it as a ``brief`` notification (paired chats get it too, ``channels.deliver_briefs``) that expires at
+    5. delivers it as a ``brief`` notification (paired chats get it too, ``channels.deliver_briefs``) that expires at
        the end of the user's day.
 
 Thumbs up and down on an item or a section feed ``ProactiveEngine.record_feedback`` with the section's type, so later
@@ -31,6 +32,7 @@ import re
 from datetime import UTC, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 
+from sentient.store.db import new_id
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from sentient.tools.builtin.time_tool import resolve_tz
 
@@ -46,7 +48,9 @@ EVENING_SECTIONS = ("done", "sent", "files", "waiting", "tomorrow")
 KIND_SECTIONS = {MORNING: SECTIONS, EVENING: EVENING_SECTIONS}
 SECTION_LABELS = {"calendar": "Calendar", "email": "Email", "tasks": "Tasks", "weather": "Weather", "news": "News",
                   "done": "Done today", "sent": "Sent today", "files": "New files", "waiting": "Still waiting for you",
-                  "tomorrow": "Tomorrow"}
+                  "tomorrow": "Tomorrow", "held": "Kept for this brief"}
+HELD = "held"  # not a section the user picks: suggestions that waited for this brief always show (#574)
+HELD_LIMIT = 5  # the rest wait for the next brief
 BASE_LIMITS = {"calendar": 3, "email": 3, "tasks": 3, "weather": 1, "news": 2,
                "done": 3, "sent": 2, "files": 2, "waiting": 3, "tomorrow": 3}
 TYPE_PREFIX = "daily_brief_"  # learned preference type per section: daily_brief_calendar, ...
@@ -410,6 +414,20 @@ class DailyBrief:
     async def _tomorrow(self, local: datetime) -> tuple[list[dict], str | None]:
         return await self._events(local, "tomorrow", tomorrow=True)
 
+    async def _held(self, kind: str, day: str) -> list[dict]:
+        """Suggestions kept for the next brief, and the ones an earlier copy of this brief showed ("Make one now")
+        that still wait for an answer. Reads only: ``deliver`` marks them as shown."""
+        shown = {
+            str(i.get("suggestion_id")) for note in await self._notes(5) for i in note["payload"]["brief"].get("items") or []
+            if note["payload"]["brief"].get("kind") == kind and note["payload"]["brief"].get("day") == day and i.get("suggestion_id")
+        }
+        return [
+            {"id": item_id(HELD, r["id"]), "section": HELD, "text": one_line(r["suggestion"].get("description")),
+             "link": (r["suggestion"].get("source_event") or {}).get("url"), "why": r["reason"] or "Kept for your brief",
+             "notification_id": r["notification_id"], "suggestion_id": r["id"], "_item": str(r["item_id"] or "")}
+            for r in await self.engine.held(HELD_LIMIT, also=shown)
+        ]
+
     async def _pending_email_suggestions(self, now: datetime) -> list[dict]:
         rows = await self.app.store.fetchall(
             "SELECT notification_id, payload, item_id FROM proactive_suggestions WHERE status = 'pending'"
@@ -450,6 +468,7 @@ class DailyBrief:
                     "id": item_id("email", f"m:{m.get('thread_id') or m.get('id')}"), "section": "email",
                     "text": one_line(f"{name}: {m.get('subject') or '(no subject)'}"), "link": m.get("url"),
                     "why": "Unread and marked important in Gmail",
+                    "_message": str(m.get("id")),
                     "_mail": {"from": name, "subject": m.get("subject") or "", "snippet": one_line(m.get("snippet"), 300)},
                 })
         return items, None
@@ -691,9 +710,13 @@ class DailyBrief:
                    "files": self._files, "waiting": self._waiting, "tomorrow": self._tomorrow}
         found: dict[str, list[dict]] = {}
         skipped: list[dict] = []
+        held = await self._held(kind, local.date().isoformat())
+        held_notes = {i["notification_id"] for i in held}
+        held_items = {part for i in held for part in i.pop("_item").split(":")}  # a follow-up's is thread:message
         for s in order:
             try:
                 items, reason = await readers[s](local)
+                items = [i for i in items if i.get("notification_id") not in held_notes and i.pop("_message", None) not in held_items]
             except Exception:
                 log.exception("brief: the %s section failed", s)
                 items, reason = [], "Couldn't read this one this time."
@@ -702,11 +725,12 @@ class DailyBrief:
                 skipped.append({"section": s, "label": SECTION_LABELS[s], "reason": reason})
         items = cap_items(found, order, scores, self.cfg.max_items)
         await self._summarize(items)
+        items += held
         for i in items:
             i.pop("_mail", None)
             i.setdefault("link", None)
             i["feedback"] = None
-        shown = [s for s in order if any(i["section"] == s for i in items)]
+        shown = [s for s in [*order, HELD] if any(i["section"] == s for i in items)]
         return {
             "kind": kind,
             "day": local.date().isoformat(),
@@ -743,13 +767,21 @@ class DailyBrief:
         """Build today's brief of ``kind`` and post it as a ``brief`` notification. One brief shows at a time, so
         earlier briefs still showing (of either kind) expire."""
         now = now or datetime.now(UTC)
-        brief = await self.build(now, kind)
-        brief["expires_at"] = self._expires_at(now)
         task = await self.task(kind)
         task_id = (task or {}).get("task_id")
-        await self.expire(now, everything=True)
-        payload = {"brief": brief, "status": "active", "task_id": task_id}
-        note = await self.app.notify("brief", self.as_text(brief), title=brief["title"], payload=payload)
+        async with self.engine.held_lock:
+            brief = await self.build(now, kind)
+            brief["expires_at"] = self._expires_at(now)
+            # A power cut must not lose or repeat a kept suggestion (#574): write down which brief shows it, post the
+            # brief, then mark it shown. ``ProactiveEngine.check_held`` finishes or takes back a half-done one.
+            note_id = new_id()
+            await self.engine.claim_held([i["suggestion_id"] for i in brief["items"] if i["section"] == HELD], note_id)
+            await self.expire(now, everything=True)
+            payload = {"brief": brief, "status": "active", "task_id": task_id}
+            note = await self.app.notify(
+                "brief", self.as_text(brief), title=brief["title"], payload=payload, notification_id=note_id
+            )
+            await self.engine.settle_held(note_id)
         return self._public(note)
 
     @staticmethod

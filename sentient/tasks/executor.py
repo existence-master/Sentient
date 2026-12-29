@@ -27,8 +27,15 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
-from sentient.agent import dry_run, outcomes, preview, rule_levels
-from sentient.agent.loop import ASK_FIRST_KEY, CAN_PAUSE_KEY, Budget, LoopResult, history_to_openai
+from sentient.agent import dry_run, outcomes, preview, rule_levels, second_look
+from sentient.agent.loop import (
+    ASK_FIRST_KEY,
+    CAN_PAUSE_KEY,
+    Budget,
+    LoopResult,
+    action_call_history,
+    history_to_openai,
+)
 from sentient.agent.second_look import BRIEF_FROM_KEY, TASK_REQUEST_KEY
 from sentient.agent.sources import AnswerSources
 from sentient.llm.events import TextDelta, ThinkingDelta, ToolCallEvent, ToolResultEvent, Usage
@@ -47,7 +54,8 @@ from sentient.tasks.prompts import (
     build_second_look_request,
 )
 from sentient.tasks.schedule import get_tz
-from sentient.tools.base import Risk, effective_risk
+from sentient.tools import sensitive
+from sentient.tools.base import Risk, Tool, effective_risk
 from sentient.tools.rules import hands_off, is_purchase, never_message, sends_out, untrusted_in
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -65,6 +73,7 @@ HEARTBEAT_S = 10.0
 # Writing skills is the evolution reviewer's job; inside a run it only distracts small models.
 EXECUTOR_EXCLUDED_TOOLS = {"skill_save"}
 MAX_CONTINUE_NUDGES = 2
+MISSING_TOOLS_NOTE = "This plan needs something Sentient can't do yet. Open the task to change it."
 CONTINUE_NUDGE = (
     "You described what you will do next but did not do it. Carry out the remaining plan steps now by calling "
     "the tools. When everything is done, reply with a short summary of what you actually did."
@@ -314,17 +323,21 @@ def _trigger_source(app: Any, task: dict, run: dict) -> str:
 
 async def _run_approved_call(
     svc: TaskService, task_id: str, run_id: str, ctx: Any, checkpoint: list[dict], model: str | None = None
-) -> list[dict]:
+) -> tuple[list[dict], dict | None]:
     """Run the held call the user said yes to (ADR 0018), once: the mark is saved away before the call starts, so a
     restart in the middle never repeats it, and the saved placeholder then says the outcome is unknown
-    (``ask.INTERRUPTED_NOTE``). The call's result replaces that placeholder."""
+    (``ask.INTERRUPTED_NOTE``). The call's result replaces that placeholder.
+
+    Returns ``(messages, action)``: ``action`` is the code-recorded evidence for the call (#492), or None when the
+    tool has no clear outcome. A resumed segment gets it as history, so a summary ("I sent the email") is never
+    "corrected" for an action the run really took."""
     taken = ask.take_approved(checkpoint)
     if taken is None:
-        return checkpoint
+        return checkpoint, None
     messages, call = taken
     await svc.repo.update_run(run_id, {"messages": messages})
     if call is None:
-        return messages
+        return messages, None
     await svc.progress(task_id, run_id, {"type": "tool_call", "tool_name": call["name"], "parameters": call["arguments"]})
     res, is_error, content = await svc.app.agent.run_tool(ToolCall(**call), ctx, role="executor", model=model)
     handed = rule_levels.is_handed_off(res)  # set to "Hand it to me" while the run waited (#140): handed over
@@ -340,9 +353,12 @@ async def _run_approved_call(
         task = await svc.repo.get_task(task_id)
         if task is not None:
             await notify_handed_off(svc, task, [res])
+    action = outcomes.action_call(
+        tool, call["arguments"], res, ran=True, declined=False, is_error=is_error, err=None, check=check
+    )
     messages = ask.fill_result(messages, call["id"], content)
     await svc.repo.update_run(run_id, {"messages": messages})
-    return messages
+    return messages, action
 
 
 def _spent(state: dict, budget: Budget, started: float) -> dict:
@@ -408,10 +424,15 @@ async def execute_single(
             requested = [str(s.get("tool", "")) for s in plan if isinstance(s, dict)]
             tool_names, tool_map, missing = select_tools(app.registry, requested)
             if missing:
+                detail = (
+                    f"The plan mentions tools that are not available: {', '.join(missing)}. "
+                    "The executor will work around them."
+                )
+                log.warning("Task %s run %s: %s", task_id, run_id, detail)
                 await svc.progress(task_id, run_id, {
                     "type": "info",
-                    "content": f"The plan mentions tools that are not available: {', '.join(missing)}. "
-                    "The executor will work around them.",
+                    "content": MISSING_TOOLS_NOTE,
+                    "detail": detail,
                 })
 
             ctx = app.agent.tool_context(None, "task")
@@ -439,9 +460,13 @@ async def execute_single(
             if isinstance(checkpoint, list) and checkpoint:
                 if svc.holding(run_id):  # paused before an approved call ran: it runs once the task is resumed
                     raise RunHeld()
-                checkpoint = await _run_approved_call(
+                checkpoint, _ = await _run_approved_call(
                     svc, task_id, run_id, ctx, checkpoint, model=task.get("model") or None
                 )
+                # The resumed checkpoint holds this segment's whole action history: the approved call ran before
+                # it (its result is already recorded in the checkpoint), and so did every earlier action call.
+                # Rebuild it all, so a true summary of any of them is never "corrected" (#492 review).
+                result.action_call_history.extend(action_call_history(checkpoint, app.registry))
                 messages = app.agent.mark_outside_messages(history_to_openai(checkpoint))
                 if not answered and not is_first_retry_attempt(run):  # a retry's checkpoint already has its note
                     messages.append({"role": "user", "content": RESUME_NOTE})
@@ -611,6 +636,36 @@ def fixed_call_of(task: dict) -> dict | None:
     return call if isinstance(call, dict) and call.get("tool") else None
 
 
+async def _ask_about_numbers(svc: TaskService, run: dict, tool: Tool, arguments: dict, ctx: Any) -> bool:
+    """Pause a fixed call that would send a card, bank or ID number until the user says yes to exactly that (#575).
+    The yes to the call itself came from a card that didn't point the number out. A saved secret fails the run. True when it wasn't asked about because a "Hand it
+    to me" rule gives the call to the user: it must then be handed over, even if the rule changes meanwhile."""
+    risk = await effective_risk(tool, arguments, ctx)
+    numbers = sensitive.check(tool, risk, arguments, ctx)
+    if numbers.refusal:
+        raise RunFailed(numbers.refusal)
+    if not numbers.warning:
+        return False
+    if hands_off(svc.app.approvals.rule(tool), risk):
+        return True
+    # the call and a placeholder result, the shape an answered question marks as approved (``ask.approve_call``). The
+    # id names this run, so a yes given to an earlier run never counts for its retry; the arguments are the task's own
+    call_id = f"fixed-{run['id']}"
+    _, approved = ask.take_approved(run.get("messages") or []) or (None, None)
+    if (approved or {}).get("id") == call_id:
+        return False
+    await svc.repo.update_run(run["id"], {"messages": [
+        {"role": "assistant", "content": "", "tool_calls": [ToolCall(id=call_id, name=tool.name, arguments={}).to_openai()]},
+        {"role": "tool", "tool_call_id": call_id, "name": tool.name, "content": ask.paused_content()},
+    ]})
+    shown = sensitive.mask_in(arguments)
+    label = svc.app.approvals.label(tool, svc.app.registry)
+    raise RunPaused(ask.held_pending({
+        "call_id": call_id, "question": second_look.question(label, numbers.warning, shown),
+        "preview": preview.build(tool.name, shown),
+    }, svc.app.config.tools.approvals))
+
+
 async def execute_fixed_call(svc: TaskService, task: dict, run: dict, *, resume: bool = False) -> LoopResult:
     """Run the one tool call the user approved, with exactly the stored arguments: no planner, no executor model,
     so nothing can change them. Lasting "never" rules still apply (ADR 0016): the run fails with the rule's
@@ -637,6 +692,7 @@ async def execute_fixed_call(svc: TaskService, task: dict, run: dict, *, resume:
         refusal = app.approvals.read_only_refusal(tool, await effective_risk(tool, arguments, ctx), app.registry)
         if refusal:
             raise RunFailed(refusal)
+    hand_over = not run.get("dry_run") and await _ask_about_numbers(svc, run, tool, arguments, ctx)
     if svc.holding(run_id):  # paused before its one call started (#408); once it has started, it runs to the end
         raise RunHeld()
     await svc.progress(task_id, run_id, {"type": "tool_call", "tool_name": name, "parameters": arguments})
@@ -648,14 +704,15 @@ async def execute_fixed_call(svc: TaskService, task: dict, run: dict, *, resume:
         plugin = app.registry.plugin(tool.plugin)
         result = await trying(svc, run).record(
             tool, name, arguments, risk, purchase=await is_purchase(tool, arguments, ctx, risk),
-            asks=app.approvals.rule(tool) in {"ask", "if_asked"} and not await app.approvals.granted(tool, risk, arguments, ctx),
+            asks=bool(sensitive.check(tool, risk, arguments, ctx).warning) or (
+                app.approvals.rule(tool) in {"ask", "if_asked"} and not await app.approvals.granted(tool, risk, arguments, ctx)),
             app=getattr(plugin, "display_name", None) or tool.plugin,
             at=svc.now_iso(),
         )
         await svc.progress(task_id, run_id, {"type": "tool_result", "tool_name": name, "result": result, "is_error": False})
         return LoopResult(text=dry_run.NOTED, tool_calls=1, tools_used=[tool.plugin])
     risk = risk if risk is not None else await effective_risk(tool, arguments, ctx)
-    if hands_off(app.approvals.rule(tool), risk) and app.agent is not None and ctx is not None:
+    if (hand_over or hands_off(app.approvals.rule(tool), risk)) and app.agent is not None and ctx is not None:
         # "Hand it to me" (#140): the approved call is prepared for the user, never run
         handed = await app.agent.hand_off(tool, arguments, ctx, risk)
         await svc.progress(task_id, run_id, {"type": "tool_result", "tool_name": name, "result": handed, "is_error": False})

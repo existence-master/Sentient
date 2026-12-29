@@ -6,7 +6,9 @@ WhatsApp linked to the user's own account (their "Message yourself" chat).
 - A paired chat is a normal Sentient chat whose session has ``channel`` = the channel id.
 - Delivery: ``notification.new`` events (task results, plans awaiting approval, questions from running
   tasks, proactive suggestions, subagent completions) are forwarded to paired chats with ``deliver`` on,
-  with action buttons. A reply to a delivered task question message is the answer to that question. A task's
+  with action buttons. A task's messages reply to its first one in each chat, so each task reads as its own thread
+  (#182). A reply to a delivered task question message, or to any message of that task's thread while it waits on a
+  question, is the answer to that question. A task's
   own ``deliver_to`` (``tasks/delivery.py``) can keep its notifications on the desktop or send them only to
   chosen chats instead.
 - Rules from chat (#130): a "Make this a rule?" proposal made in a paired chat is sent back to that chat with
@@ -41,6 +43,7 @@ from sentient.proactivity.brief import DailyBrief
 from sentient.services import Service
 from sentient.tasks.delivery import WHATSAPP_SELF
 from sentient.tools.rules import RULE_TITLES
+from sentient.tools.sensitive import mask, mask_in
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +54,7 @@ TASK_RESULT_EVENTS = {
 }
 STATUS_LABELS = {
     "approved": "Approved", "declined": "Declined", "dismissed": "Dismissed", "answered": "Answered", "cancelled": "Cancelled",
-    "expired": "Expired",
+    "expired": "Expired", "allow": "Allowed", "deny": "Denied",
     "kept": "Keeping them running", "paused": "Paused", "resumed": "Resumed",  # routines while away (#163)
 }
 APPROVAL_HINT = "Tap a button, or reply to this message with {words}."
@@ -95,6 +98,23 @@ def request_stamp(item: dict) -> str:
     ``asked_at``, for one asked before request ids). A notification payload, a ``waiting_questions`` entry and a run's
     ``pending_question`` all carry them."""
     return str(item.get("expires_at") or item.get("request_id") or item.get("asked_at") or "")
+
+
+def masked_note(note: dict) -> dict:
+    """A notification as it may leave this computer (#575). What names the note, its run and its request stays as it is:
+    a random id can look like a card number, and its buttons carry a tag made from it."""
+    out = mask_in(note)
+    names = ("id", "task_id", "run_id", "approval_id", "subagent_id", "session_id", "request_id", "expires_at", "asked_at")
+    for original, copy in ((note, out), (note.get("payload"), out.get("payload"))):
+        if isinstance(original, dict) and isinstance(copy, dict):
+            copy.update({k: original[k] for k in names if k in original})
+    return out
+
+
+def shown_answer(question: dict, answer: str) -> str:
+    """An answer as its chat shows it: masked together with the question, which may be what names the number (#575)."""
+    said = {"question": question.get("question"), "options": question.get("options"), "answer": str(answer or "")}
+    return summary_text(mask_in(said)["answer"], 80)
 
 
 def request_tag(stamp: str) -> str:
@@ -435,7 +455,7 @@ class ChannelService(Service):
             if event in TASK_RESULT_EVENTS and cfg.deliver_task_results:
                 md = f"**{title or 'Task update'}**\n{message}"
                 if event == "run_completed":
-                    summary = summary_text(await self._task_result(task_id), 900)
+                    summary = summary_text(mask(await self._task_result(task_id) or ""), 900)  # before the cut (#575)
                     if summary:
                         md += f"\n\n{summary}"
                 return md, None
@@ -457,7 +477,7 @@ class ChannelService(Service):
             return f"**{title or 'Reminder'}**\n{message}", None
         if kind == "approval":
             # a chat turn's approval, raised where no chat surface could show it (an MCP app's turn,
-            # #443): Allow and Deny answer the same approval the app would have shown
+            # #443, or an API turn, #211): Allow and Deny answer the same approval the app would have shown
             approval_id = payload.get("approval_id")
             if not approval_id or payload.get("status"):
                 return None
@@ -595,6 +615,17 @@ class ChannelService(Service):
         said = str(getattr(exc, "description", "") or exc)  # Telegram's own words, without the error code
         return f"{ch.display_name} didn't take the message ({ch.redact(said)[:160] or type(exc).__name__})"
 
+    async def _remember_question(self, ch: Any, chat: dict, note: dict, ids: list) -> None:
+        """Which question these messages asked, so a reply to an old one never answers a newer one (#337)."""
+        payload = note.get("payload") or {}
+        if note.get("kind") != "task" or payload.get("event") != "question":
+            return
+        await self.store.add_question(
+            ch.id, chat["chat_id"], [str(i) for i in ids],
+            task_id=str(payload.get("task_id") or note.get("task_id") or ""), run_id=str(payload.get("run_id")),
+            request=request_stamp(payload),
+        )
+
     async def deliver_notification(self, note: dict) -> int:
         if self.is_approval(note) and getattr(self.app, "presence", None) is not None and self.app.presence.in_app():
             if note.get("id") and not (note.get("payload") or {}).get("status"):
@@ -607,10 +638,13 @@ class ChannelService(Service):
         if where == "desktop":
             return 0
         chosen = isinstance(where, list)
-        formatted = await self.format_notification(note, chosen=chosen)
+        # nobody is asked before a delivery, so a card, bank or ID number in it stays in the app (#575): masked before it
+        # is formatted (buttons, names of fields) and after (a task's summary is looked up while formatting)
+        formatted = await self.format_notification(masked_note(note), chosen=chosen)
         if formatted is None:
             return 0
         md, buttons = formatted
+        md = mask(md)
         subagent_id = (note.get("payload") or {}).get("subagent_id")
         sent = 0
         targets = await self._chosen_targets(where) if isinstance(where, list) else await self._delivery_targets()
@@ -619,31 +653,43 @@ class ChannelService(Service):
             reason = "reminder" if chosen else "reminder_copy"  # its own chat, or a copy for the delivery chats
         else:
             reason = "chosen" if chosen else "default"
+        payload = note.get("payload") or {}
+        # a task's messages reply to its first one in each chat, so every task reads as its own thread (#182)
+        thread_task = str(payload.get("task_id") or note.get("task_id") or "") if note.get("kind") == "task" else ""
         for ch, chat in targets:
             if subagent_id:
                 key = (str(subagent_id), ch.id, chat["chat_id"])
                 if key in self._subagents_sent:
                     continue
                 self._subagents_sent.add(key)
+            root = None
+            if thread_task:
+                with contextlib.suppress(Exception):  # without its thread the message still goes out
+                    root = await self.store.task_thread(ch.id, chat["chat_id"], thread_task)
             try:
-                ids = await ch.send_markdown(chat["chat_id"], md, buttons)
+                ids = await ch.send_markdown(chat["chat_id"], md, buttons, reply_to=root, thread=bool(thread_task))
             except Exception as exc:
                 log.warning("delivering to %s failed: %s", ch.id, ch.redact(str(exc)))
+                if thread_task and (arrived := getattr(exc, "sent_ids", None)):  # the thread starts at what did arrive
+                    with contextlib.suppress(Exception):
+                        await self.store.add_task_messages(
+                            ch.id, chat["chat_id"], [str(i) for i in arrived], task_id=thread_task)
+                        await self._remember_question(ch, chat, note, arrived)
                 await self.record_delivery(ch, chat, md, what=what, reason=reason, ref=ref,
                                            error=self._delivery_error(ch, exc))
                 continue
             sent += 1
             ch.publish_message(chat["chat_id"], None, "out", md)
-            payload = note.get("payload") or {}
             if note.get("kind") == "task" and payload.get("event") == "question" and ids:
                 try:  # persisted, so a reply still answers the question after a restart
-                    await self.store.add_question(
-                        ch.id, chat["chat_id"], [str(i) for i in ids],
-                        task_id=str(payload.get("task_id") or note.get("task_id") or ""), run_id=str(payload.get("run_id")),
-                        request=request_stamp(payload),
-                    )
+                    await self._remember_question(ch, chat, note, ids)
                 except Exception:
                     log.exception("could not remember the delivered question")
+            if thread_task and ids:
+                try:
+                    await self.store.add_task_messages(ch.id, chat["chat_id"], [str(i) for i in ids], task_id=thread_task)
+                except Exception:
+                    log.exception("could not remember the task's message")
             if buttons and ids and note.get("id"):
                 self._delivered.setdefault(str(note["id"]), []).append((ch.id, chat["chat_id"], ids[-1]))
                 if note.get("kind") == "approval" and payload.get("approval_id"):
@@ -661,7 +707,7 @@ class ChannelService(Service):
         label = STATUS_LABELS[status]
         payload = note.get("payload") or {}
         if note.get("kind") == "task" and payload.get("event") == "question":
-            answer = summary_text(str(payload.get("answer") or ""), 80)
+            answer = shown_answer(payload, payload.get("answer") or "")
             label = f"Answered: {answer}" if status == "answered" and answer else label
         elif note.get("kind") == "task" and str(payload.get("event") or "").startswith("away_"):
             pass  # the label as it is
@@ -689,6 +735,7 @@ class ChannelService(Service):
         if ch is None or key in self._subagents_sent or not await self.is_connected(channel_id):
             return False
         self._subagents_sent.add(key)
+        data = mask_in(data)  # like any delivery: a card, bank or ID number in it stays in the app (#575)
         goal = summary_text(str(data.get("goal") or ""), 200)
         if data.get("status") == "completed":
             md = f"**Background work finished**\n{goal}\n\n{summary_text(str(data.get('summary') or ''), 1500)}".strip()
@@ -847,30 +894,37 @@ class ChannelService(Service):
             text = str(exc) or "That didn't work."
             await ch.settle_buttons(chat_id, message_id, text[:120])
             return text[:190]
-        outcome = f"Answered: {summary_text(answer, 80)}"
+        outcome = f"Answered: {shown_answer(found, answer)}"
         await ch.settle_buttons(chat_id, message_id, outcome)
         return outcome
 
-    async def _waiting_question(self, run_id: str) -> dict | None:
+    async def _waiting_question(self, run_id: str | None = None, *, task_id: str | None = None) -> dict | None:
+        """The question a run is waiting on, or with ``task_id`` the one its task is waiting on (#182). By task,
+        approvals stay out: they're answered only from the message that carried them (#139)."""
         fn = getattr(self.app.tasks, "waiting_questions", None)
         if fn is None:
             return None
         with contextlib.suppress(Exception):
             for q in await fn():
-                if q.get("run_id") == run_id:
+                if (q.get("run_id") == run_id) if task_id is None else (q.get("task_id") == task_id and q.get("kind") != "approval"):
                     return q
         return None
 
     async def answer_reply(self, ch: Channel, chat: dict, reply_to: str, text: str) -> bool:
-        """A message that replies to a delivered task question is the answer to that question.
+        """A message that replies to a delivered task question is the answer to that question, and so is a reply
+        to any other message of that task's thread while the task waits on a question (#182).
 
-        Returns True when ``reply_to`` is one of this chat's question messages (answered now, or already
-        handled); False for a reply to anything else, which is then normal chat.
+        Returns True when the reply answered (or was matched to an already handled) question; False for a reply
+        to anything else, which is then normal chat.
         """
         chat_id = str(chat["chat_id"])
         found = await self.store.question_for(ch.id, chat_id, str(reply_to))
         if found is None:
-            return False
+            task_id = await self.store.task_for_message(ch.id, chat_id, str(reply_to))
+            waiting = await self._waiting_question(task_id=task_id) if task_id else None
+            if waiting is None:
+                return False
+            found = {"task_id": task_id, "run_id": waiting["run_id"], "request": request_stamp(waiting)}
         ch.publish_message(chat_id, chat.get("session_id"), "in", text)
         waiting = await self._waiting_question(found["run_id"])
         if waiting is None:

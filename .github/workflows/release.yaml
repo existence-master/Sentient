@@ -18,13 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -32,11 +32,18 @@ jobs:
       - name: Engine environment
         shell: bash
         run: |
-          uv venv .venv --python 3.12
-          if [ "$RUNNER_OS" = "Windows" ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
+          # exactly the versions in uv.lock, which CI tested, into .venv
           # voice brings numpy, which the engine imports on start (sentient.voice); the heavy voice runtimes stay
           # out of the frozen engine through the EXCLUDES in packaging/sentient-engine.spec
-          uv pip install --python "$PY" -e ".[dev,voice,whatsapp]"
+          extra=()
+          if [ "$RUNNER_OS-$RUNNER_ARCH" = macOS-X64 ]; then
+            # onnxruntime has no Intel Mac wheels any more; it stays out of the frozen engine anyway (EXCLUDES).
+            # cryptography has none either: build it, with OpenSSL inside instead of linked to Homebrew's.
+            extra=(--no-install-package onnxruntime)
+            export OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1
+          fi
+          uv sync --locked --python 3.12 --extra dev --extra voice --extra whatsapp ${extra[@]+"${extra[@]}"}
+          uv pip freeze
       - name: Build installer
         working-directory: desktop
         env:
@@ -44,7 +51,7 @@ jobs:
         run: |
           npm ci
           npm run package
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: sentient-${{ matrix.os }}
           path: |
@@ -60,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
