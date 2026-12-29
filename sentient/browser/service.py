@@ -1724,9 +1724,8 @@ class BrowserService(Service):
     async def type(self, ctx: Any, ref: str, text: str, submit: bool = False) -> dict:
         async with self._lock:
             downloads_before = self._download_tasks.copy()
-            decided = (_clean_ref(ref) or "", hash(text))
-            unasked = decided in self._unasked
-            self._unasked.discard(decided)
+            # kept until the call is decided again: two equal calls in one round are both refused
+            unasked = (_clean_ref(ref) or "", hash(text)) in self._unasked
             page, loc, info = await self._locate(ctx, ref)
             kind = safety.sensitive_field(info) or safety.sensitive_field(info.get("live"))
             if kind:

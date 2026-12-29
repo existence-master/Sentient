@@ -122,7 +122,8 @@ async def test_an_id_number_asks_before_it_is_typed(browser, site):
         old.removeAttribute('data-sentient-ref'); plain.setAttribute('data-sentient-ref', ref)
     }""", passport)
     browser._snap["refs"][passport] = {"name": "Details", "role": "textbox"}
-    assert "page changed" in (await bt.browser_type.call(ctx, {"ref": passport, "text": ssn}))["error"]
+    for _ in range(2):  # two equal calls planned together are both refused
+        assert "page changed" in (await bt.browser_type.call(ctx, {"ref": passport, "text": ssn}))["error"]
     assert await page.input_value("#details") == ""
     assert asks(passport, ssn)  # and the next try asks
     assert (await bt.browser_type.call(ctx, {"ref": passport, "text": ssn}))["ok"]  # after a yes
