@@ -432,6 +432,11 @@ def _metadata_of(context: Any) -> dict:
     }
 
 
+def _temporary(status: int) -> bool:
+    """An answer that says nothing about what the server publishes: it is broken or busy right now."""
+    return status >= 500 or status == 429
+
+
 class SentientOAuthProvider(OAuthClientProvider):
     """The SDK provider, plus what the keychain record remembers, so tokens loaded at startup refresh on time
     and at the right address."""
@@ -504,13 +509,13 @@ class SentientOAuthProvider(OAuthClientProvider):
         prm: ProtectedResourceMetadata | None = None
         auth_server_url: str | None = None
         meta: OAuthMetadata | None = None
-        failed = False  # a server error: the details may well be there
+        failed = False  # a server error or "too many requests": the details may well be there
         try:
             with anyio.fail_after(DISCOVERY_TIMEOUT_S):
                 async with httpx2.AsyncClient(timeout=DISCOVERY_TIMEOUT_S, transport=self._discovery_transport) as http:
                     for url in build_protected_resource_metadata_discovery_urls(None, server_url):
                         response = await http.send(create_oauth_metadata_request(url))
-                        failed = failed or response.status_code >= 500
+                        failed = failed or _temporary(response.status_code)
                         found = await handle_protected_resource_response(response)
                         if found is not None:
                             await self._validate_resource_match(found)
@@ -520,10 +525,12 @@ class SentientOAuthProvider(OAuthClientProvider):
                             break
                     expected = auth_server_url or _origin_issuer(server_url)
                     if not self._issuer_usable(expected):
-                        return NOT_USABLE
+                        # only a guess when the server couldn't say which authorization server it uses
+                        return LOOKUP_FAILED if failed and auth_server_url is None else NOT_USABLE
                     for url in build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url):
-                        ok, asm = await handle_auth_metadata_response(
-                            await http.send(create_oauth_metadata_request(url)))
+                        response = await http.send(create_oauth_metadata_request(url))
+                        failed = failed or _temporary(response.status_code)
+                        ok, asm = await handle_auth_metadata_response(response)
                         if not ok:
                             failed = True
                             break

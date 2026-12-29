@@ -525,6 +525,36 @@ async def test_a_vanished_sign_in_server_elsewhere_is_never_replaced_by_a_guess(
     assert provider.context.current_tokens.bound_issuer is None and not provider._may_refresh()
 
 
+@pytest.mark.parametrize("busy, status, issuer", [
+    ("oauth-protected-resource", 429, None),    # asked too often: the details may well be there
+    ("oauth-authorization-server", 429, None),
+    ("oauth-protected-resource", 503, "https://login.example.org"),  # it couldn't say it uses that sign-in server
+])
+async def test_a_busy_server_is_asked_again_instead_of_guessing(keychain, busy, status, issuer):
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(status if busy in request.url.path else 404)
+
+    async def look_up(target) -> mcp_auth.SentientOAuthProvider:
+        mcp_auth.save_json(mcp_auth.tokens_secret("T", URL), {
+            "tokens": {"access_token": "at", "token_type": "Bearer", "refresh_token": "rt"}, "expires_at": 1.0,
+            "server_url": URL})
+        mcp_auth.save_json(mcp_auth.client_secret("T", URL), {
+            "client_id": "c1", "redirect_uris": ["http://127.0.0.1:1/cb"], "server_url": URL,
+            **({"issuer": issuer} if issuer else {})})
+        return mcp_auth.SentientOAuthProvider(
+            URL, mcp_auth.client_metadata("http://127.0.0.1:1/cb"), mcp_auth.KeychainTokenStorage("T", url=URL),
+            discovery_transport=httpx2.MockTransport(target))
+
+    provider = await look_up(answer)
+    with pytest.raises(mcp_auth.SignInDetailsUnavailable):
+        await provider._initialize()
+    assert provider.context.current_tokens.bound_issuer is None
+    # a plain "not found" everywhere still means it publishes nothing
+    provider = await look_up(lambda request: httpx2.Response(404))
+    await provider._initialize()
+    assert (provider.context.current_tokens.bound_issuer is None) is bool(issuer)
+
+
 async def test_saved_details_are_only_used_for_the_same_server_and_client(keychain):
     meta = {"issuer": BASE, "authorization_endpoint": f"{BASE}/authorize", "token_endpoint": f"{BASE}/oauth2/token",
             "response_types_supported": ["code"]}
