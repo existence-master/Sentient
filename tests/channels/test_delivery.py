@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from sentient.channels.base import ChannelError
+from sentient.proactivity import followups
 from tests.channels.conftest import callback, until
 
 
@@ -144,6 +146,157 @@ async def test_daily_brief_is_delivered_when_enabled(tg, monkeypatch):
     text = tg.api.sent("sendMessage")[-1]["text"]
     assert text.startswith("<b>Your Daily Brief for Monday</b>") and "<b>Calendar</b>" in text
     assert '<a href="https://calendar.google.com/event?eid=ev1">09:30 Design review</a>' in text
+
+
+# ---------------------------------------------------------------------------- suggestions kept for the brief (#596)
+async def _brief_with_kept(app, *suggestions: dict) -> list[dict]:
+    """A brief that lists these suggestions, whose own notifications were made silently, as the engine does it."""
+    kept = [
+        await app.notifications.create("proactive", s["description"], title=f"Suggestion {n}", silent=True,
+                                       payload={"suggestion": s, "status": "pending", "task_id": None})
+        for n, s in enumerate(suggestions, 1)
+    ]
+    items = [{"id": "c1", "section": "calendar", "text": "09:30 Design review", "feedback": None}]
+    items += [{"id": f"h{n}", "section": "held", "text": s["description"], "notification_id": note["id"], "feedback": None}
+              for n, (s, note) in enumerate(zip(suggestions, kept, strict=True), 1)]
+    brief = {"day": "2026-12-29", "title": "Your Evening Brief", "kind": "evening", "items": items, "skipped": [],
+             "sections": [{"id": "calendar", "label": "Calendar"}, {"id": "held", "label": "Kept for this brief"}]}
+    await app.notify("brief", "x", title=brief["title"], payload={"brief": brief, "status": "active"})
+    return kept
+
+
+def _kept(description: str, **extra) -> dict:
+    return {"suggestion_type": "save_reading", "description": description, "action_details": {}, "confidence": 0.8,
+            "source_event": {"source": "gmail", "event_type": "new_email", "summary": description}, **extra}
+
+
+async def test_kept_suggestions_follow_the_brief_and_each_is_answered_once(tg, monkeypatch):
+    acted = []
+
+    async def act(notification_id, action):
+        acted.append((notification_id, action))
+        note = await tg.app.notifications.get(notification_id)
+        status = "approved" if action == "approve" else "dismissed"
+        await tg.app.notifications.update_payload(notification_id, {**note["payload"], "status": status})
+        return {"task_id": "t1"} if action == "approve" else {}
+
+    monkeypatch.setattr(tg.app.proactivity, "act_on_suggestion", act)
+    await tg.pair(42)
+    first, second, third = await _brief_with_kept(
+        tg.app, _kept("Save the plant ideas"), _kept("File the receipt"), _kept("Book the room"))
+    await until(lambda: len(tg.api.button_messages()) == 3)
+    brief = next(p["text"] for p in tg.api.sent("sendMessage") if "Your Evening Brief" in p["text"])
+    assert "09:30 Design review" in brief and "What's still open follows below." in brief and "plant ideas" not in brief
+    one, two, three = tg.api.button_messages()
+    assert "Save the plant ideas" in one["text"] and "File the receipt" in two["text"]
+    assert [b["callback_data"] for b in one["reply_markup"]["inline_keyboard"][0]] == [f"sg:a:{first['id']}", f"sg:d:{first['id']}"]
+    tg.ch.dispatch(callback(42, one["_id"], f"sg:a:{first['id']}"))
+    tg.ch.dispatch(callback(42, two["_id"], f"sg:d:{second['id']}"))
+    await tg.ch.wait_idle()
+    assert sorted(acted) == sorted([(first["id"], "approve"), (second["id"], "dismiss")])
+    # answered in the app: the chat's buttons give way to the outcome
+    await act(third["id"], "dismiss")
+    await until(lambda: any(p["message_id"] == three["_id"] for p in tg.api.sent("editMessageText")))
+    edits = {p["message_id"]: p["text"] for p in tg.api.sent("editMessageText")}
+    assert "Approved" in edits[one["_id"]] and "Dismissed" in edits[two["_id"]] and "Dismissed" in edits[three["_id"]]
+
+
+async def test_a_kept_suggestion_that_cannot_be_sent_is_still_told(tg, monkeypatch):
+    await tg.pair(42)
+    real = tg.ch.send_markdown
+
+    async def flaky(chat_id, md, buttons=None, **kw):
+        if buttons and "File the receipt" in md:
+            raise ChannelError("Telegram is busy")
+        return await real(chat_id, md, buttons, **kw)
+
+    monkeypatch.setattr(tg.ch, "send_markdown", flaky)
+    await _brief_with_kept(tg.app, _kept("Save the plant ideas"), _kept("File the receipt"))
+    await until(lambda: any("Answer these in Sentient" in p["text"] for p in tg.api.sent("sendMessage")))
+    [button] = tg.api.button_messages()
+    last = tg.api.sent("sendMessage")[-1]["text"]
+    assert "Save the plant ideas" in button["text"] and "File the receipt" in last and "plant ideas" not in last
+
+
+async def test_a_number_named_in_another_field_stays_hidden_when_the_buttons_cannot_be_sent(tg, monkeypatch):
+    await tg.pair(42)
+    real = tg.ch.send_markdown
+
+    async def flaky(chat_id, md, buttons=None, **kw):
+        if buttons:
+            raise ChannelError("Telegram is busy")
+        return await real(chat_id, md, buttons, **kw)
+
+    monkeypatch.setattr(tg.ch, "send_markdown", flaky)
+    await _brief_with_kept(tg.app, _kept("Archive 123456789", source_event={
+        "source": "gmail", "event_type": "new_email", "summary": "Passport number: 123456789"}))
+    await until(lambda: any("Answer these in Sentient" in p["text"] for p in tg.api.sent("sendMessage")))
+    last = tg.api.sent("sendMessage")[-1]["text"]
+    assert "Archive" in last and "123456789" not in last
+
+
+async def test_a_suggestion_answered_while_the_brief_is_sent_is_not_asked_again(tg, monkeypatch):
+    await tg.pair(42)
+    real, kept = tg.ch.send_markdown, []
+
+    async def slow(chat_id, md, buttons=None, **kw):
+        if "still open" in md:
+            note = await tg.app.notifications.get(kept[0]["id"])
+            await tg.app.notifications.update_payload(note["id"], {**note["payload"], "status": "dismissed"})
+        return await real(chat_id, md, buttons, **kw)
+
+    async def find(note):
+        kept[:] = await found(note)
+        return kept
+
+    found = tg.app.channels._kept_suggestions
+    monkeypatch.setattr(tg.app.channels, "_kept_suggestions", find)
+    monkeypatch.setattr(tg.ch, "send_markdown", slow)
+    handled = handled_notifications(tg.app.channels, monkeypatch)
+    await _brief_with_kept(tg.app, _kept("Save the plant ideas"), _kept("File the receipt"))
+    await until(lambda: handled)
+    assert ["File the receipt" in m["text"] for m in tg.api.button_messages()] == [True]
+
+
+async def test_kept_suggestions_stay_lines_in_the_brief_when_suggestions_are_off(tg, monkeypatch):
+    await tg.pair(42)
+    tg.app.config.channels.deliver_suggestions = False
+    handled = handled_notifications(tg.app.channels, monkeypatch)
+    await _brief_with_kept(tg.app, _kept("Save the plant ideas"))
+    await until(lambda: handled)
+    assert handled == [1] and tg.api.button_messages() == []
+    assert "Kept for this brief" in tg.api.screen()[-1] and "Save the plant ideas" in tg.api.screen()[-1]
+
+
+async def test_only_suggestions_still_open_follow_the_brief(tg, monkeypatch):
+    await tg.pair(42)
+    real = tg.app.channels._kept_suggestions
+
+    async def answered_meanwhile(note):
+        for i in note["payload"]["brief"]["items"]:
+            if i["text"] == "File the receipt":
+                old = await tg.app.notifications.get(i["notification_id"])
+                await tg.app.notifications.update_payload(old["id"], {**old["payload"], "status": "dismissed"})
+        return await real(note)
+
+    monkeypatch.setattr(tg.app.channels, "_kept_suggestions", answered_meanwhile)
+    handled = handled_notifications(tg.app.channels, monkeypatch)
+    await _brief_with_kept(tg.app, _kept("Save the plant ideas"), _kept("File the receipt"))
+    await until(lambda: handled)
+    assert ["Save the plant ideas" in m["text"] for m in tg.api.button_messages()] == [True]
+    assert any("What's still open follows below." in p["text"] for p in tg.api.sent("sendMessage"))
+
+
+async def test_a_follow_up_shows_its_whole_draft_before_approve(tg):
+    """Approve sends the draft as it is, so nothing of it may be cut or left out."""
+    await tg.pair(42)
+    draft = "Hi Jane,\n" + "the plan is ready. " * 60 + "\nIt is at https://example.com/plan\nThe last line."
+    s = _kept("Reply to Jane", follow_up={"draft": draft, "kind": "waiting_on_you"})
+    await tg.app.notify("proactive", followups.notification_message(s), title="Gmail: Jane",
+                        payload={"suggestion": s, "status": "pending", "task_id": None})
+    await until(lambda: bool(tg.api.button_messages()))
+    sent = " ".join(p["text"] for p in tg.api.sent("sendMessage"))
+    assert sent.count("the plan is ready.") == 60 and "https://example.com/plan" in sent and "The last line." in sent
 
 
 # ---------------------------------------------------------------------------- rules from chat (#130)
