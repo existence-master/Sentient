@@ -59,13 +59,10 @@ _STOP = {
 
 # Trigger phrases for capabilities small embedding models match poorly. Keys are tool-name prefixes, so
 # the boost applies to whichever plugin registers those tools.
-_MAIL = (
-    "email", "emails", "emailed", "e-mail", "e-mails", "e-mailed", "mail", "mails", "mailed", "inbox", "unread",
-    "attachment", "attachments", "attached", "sent me", "sent us", "sent over",
-)
+# Other ways to say "email" (#623). They count as that word, not as a trigger: a boost would push out another app the
+# same message names ("never delete my emails and never use Slack").
+_MAIL = re.compile(r"\b(?:e-?mailed|e-mails?|mailed|inbox|unread|attach(?:ed|ments?)|sent (?:me|us|over))\b")
 TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
-    "gmail_": _MAIL,
-    "email_imap_": _MAIL,
     "browser_": (
         "browser", "website", "web site", "webpage", "web page", "site", "log in", "login", "sign in", "signed in",
         "click", "fill in", "fill out", "form", "checkout", "portal", "url", "http", "https", "www", "book a",
@@ -272,7 +269,7 @@ class ToolSelector:
         visible_names = {t.name for t in visible}
         chosen: list[str] = [n for n in ALWAYS_TOOLS if n in visible_names]
         plugins = [p for p in registry.catalog() if p["tools"]]
-        words = _words(text)
+        words = _words(text) | ({"email", "emails"} if _MAIL.search(text.lower()) else set())
         triggers = triggered_prefixes(text) if text.strip() else set()
         qvec: list[float] | None = None
         if text.strip() and await self._ensure_vectors(plugins):

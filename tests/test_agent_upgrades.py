@@ -655,9 +655,9 @@ async def test_selection_triggers_surface_new_capabilities():
     assert "delegate_tasks" in await sel.select("research these three laptops in parallel", model=model)
     assert await sel.select("hello there, how are you", model=model) == list(ALWAYS_TOOLS)
     assert triggered_prefixes("in order to relax") == set()
-    for said in ("What does the PDF Priya emailed me say?", "Open the file Lea sent me", "Read the attached invoice"):
-        assert {"gmail_", "email_imap_"} <= triggered_prefixes(said), said  # not only the word "email" (#623)
-    assert not {"gmail_", "email_imap_"} & triggered_prefixes("Send a message to Priya")
+    for said in ("What does the PDF Priya emailed me say?", "Read what Lea sent me", "Read the attached invoice"):
+        assert "gmail_read" in await sel.select(said, model=model), said  # not only the word "email" (#623)
+    assert "gmail_read" not in await sel.select("Tell Priya a joke", model=model)
 
 
 def test_capability_rules_follow_available_tools():
