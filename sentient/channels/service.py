@@ -650,8 +650,12 @@ class ChannelService(Service):
 
     async def _send_kept(self, ch: Channel, chat: dict, kept: list[dict], *, reason: str) -> None:
         missed: list[str] = []  # the brief only says how many there are, so one that didn't arrive is listed after them
-        for note in kept:
-            formatted = await self.format_notification(masked_note(note))
+        for listed in kept:
+            note = await self.app.notifications.get(str(listed["id"]))
+            if note is None or (note.get("payload") or {}).get("status", "pending") != "pending":
+                continue  # answered in the app while the messages before it were sent
+            masked = masked_note(note)
+            formatted = await self.format_notification(masked)
             if formatted is None:
                 continue
             md, buttons = mask(formatted[0]), formatted[1]
@@ -661,8 +665,8 @@ class ChannelService(Service):
             except Exception as exc:
                 log.warning("delivering to %s failed: %s", ch.id, ch.redact(str(exc)))
                 error = self._delivery_error(ch, exc)
-                suggestion = (note.get("payload") or {}).get("suggestion") or {}
-                missed.append(summary_text(mask(str(suggestion.get("description") or note.get("title") or "")), 200))
+                suggestion = (masked.get("payload") or {}).get("suggestion") or {}  # masked as a whole: another field
+                missed.append(summary_text(mask(str(suggestion.get("description") or masked.get("title") or "")), 200))  # may name the number
             else:
                 ch.publish_message(chat["chat_id"], None, "out", md)
                 if ids:

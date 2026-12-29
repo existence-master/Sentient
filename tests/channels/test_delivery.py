@@ -218,6 +218,46 @@ async def test_a_kept_suggestion_that_cannot_be_sent_is_still_told(tg, monkeypat
     assert "Save the plant ideas" in button["text"] and "File the receipt" in last and "plant ideas" not in last
 
 
+async def test_a_number_named_in_another_field_stays_hidden_when_the_buttons_cannot_be_sent(tg, monkeypatch):
+    await tg.pair(42)
+    real = tg.ch.send_markdown
+
+    async def flaky(chat_id, md, buttons=None, **kw):
+        if buttons:
+            raise ChannelError("Telegram is busy")
+        return await real(chat_id, md, buttons, **kw)
+
+    monkeypatch.setattr(tg.ch, "send_markdown", flaky)
+    await _brief_with_kept(tg.app, _kept("Archive 123456789", source_event={
+        "source": "gmail", "event_type": "new_email", "summary": "Passport number: 123456789"}))
+    await until(lambda: any("Answer these in Sentient" in p["text"] for p in tg.api.sent("sendMessage")))
+    last = tg.api.sent("sendMessage")[-1]["text"]
+    assert "Archive" in last and "123456789" not in last
+
+
+async def test_a_suggestion_answered_while_the_brief_is_sent_is_not_asked_again(tg, monkeypatch):
+    await tg.pair(42)
+    real, kept = tg.ch.send_markdown, []
+
+    async def slow(chat_id, md, buttons=None, **kw):
+        if "just below" in md:
+            note = await tg.app.notifications.get(kept[0]["id"])
+            await tg.app.notifications.update_payload(note["id"], {**note["payload"], "status": "dismissed"})
+        return await real(chat_id, md, buttons, **kw)
+
+    async def find(note):
+        kept[:] = await found(note)
+        return kept
+
+    found = tg.app.channels._kept_suggestions
+    monkeypatch.setattr(tg.app.channels, "_kept_suggestions", find)
+    monkeypatch.setattr(tg.ch, "send_markdown", slow)
+    handled = handled_notifications(tg.app.channels, monkeypatch)
+    await _brief_with_kept(tg.app, _kept("Save the plant ideas"), _kept("File the receipt"))
+    await until(lambda: handled)
+    assert ["File the receipt" in m["text"] for m in tg.api.button_messages()] == [True]
+
+
 async def test_kept_suggestions_stay_lines_in_the_brief_when_suggestions_are_off(tg, monkeypatch):
     await tg.pair(42)
     tg.app.config.channels.deliver_suggestions = False
