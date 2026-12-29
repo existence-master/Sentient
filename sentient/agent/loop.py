@@ -60,7 +60,7 @@ from sentient.agent.approvals import ApprovalBroker
 from sentient.agent.chat_rules import WAIT_S, pending_asks, standing_text
 from sentient.agent.prompt import build_system_prompt, frame_api_request, mark_outside
 from sentient.agent.sources import AnswerSources
-from sentient.agent.toolselect import ToolSelector, is_local_model
+from sentient.agent.toolselect import ToolSelector, is_local_model, tools_of_last_turn
 from sentient.app_names import clean_app_name, framed_app_name
 from sentient.config.schema import SentientConfig
 from sentient.files.extract import extract_text, is_image
@@ -1431,7 +1431,7 @@ class Agent:
             if refusal:
                 return _CallPlan(tc=tc, tool=None, preset=({"error": refusal}, True, 0))
         if tool is None or not (tool_names is None or tc.name in tool_names):
-            return _CallPlan(tc=tc, tool=None, preset=({"error": f"unknown tool {tc.name}"}, True, 0))
+            return _CallPlan(tc=tc, tool=None, preset=({"error": self._unknown_tool(tc.name, tool_names)}, True, 0))
         plan = _CallPlan(tc=tc, tool=tool, risk=tool.risk, level=rule)
         if "_raw" in tc.arguments and len(tc.arguments) == 1:
             plan.preset = self._raw_arguments_error(tool, tc)
@@ -2327,7 +2327,8 @@ class Agent:
                         recent_plugins.add(t.plugin)
             try:
                 tool_names = await self.tool_selector.select(
-                    user_text, model=turn_model or self.llm.model_for(role), recent_plugins=recent_plugins
+                    user_text, model=turn_model or self.llm.model_for(role), recent_plugins=recent_plugins,
+                    last_tools=tools_of_last_turn(history, self.registry),
                 )
             except Exception as exc:  # selection must never break a turn
                 log.warning("tool selection failed, offering all tools: %s", exc)
@@ -2846,6 +2847,13 @@ class Agent:
             True,
             0,
         )
+
+    def _unknown_tool(self, name: str, offered: Any) -> str:
+        """The refusal of a tool that isn't there. Small models call a skill by its name as if it were one."""
+        reads = self.skills is not None and (offered is None or "skill_view" in offered)
+        skill = self.skills.get(name.strip().lower().replace("_", "-")) if reads else None
+        hint = f'. "{skill.name}" is a skill: call skill_view with name "{skill.name}", then do what it says' if skill else ""
+        return f"unknown tool {name}{hint}"  # the start is how others tell it from a tool that was removed (tools/rules.py)
 
     async def _run_tool(self, tc: ToolCall, ctx: ToolContext) -> tuple[Any, bool, int]:
         tool = self.registry.get(tc.name)

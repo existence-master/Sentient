@@ -567,6 +567,43 @@ async def test_user_model_context_in_prompt_with_timeout(config, isolated_home, 
         await s.stop()
 
 
+async def test_the_next_message_knows_the_tools_of_the_last_reply(config, isolated_home, monkeypatch):
+    llm = FakeProvider(replies=[[{"id": "c1", "name": "current_datetime", "arguments": {}}], "It is noon. Again?", "Sure."])
+    s = await start(config, isolated_home, llm, "goes-on")
+    seen = []
+
+    async def select(text, **kwargs):
+        seen.append(kwargs["last_tools"])
+
+    monkeypatch.setattr(s.agent.tool_selector, "select", select)
+    try:
+        sid = await s.store.create_session(channel="cli")
+        for text in ("what time is it", "yes, go ahead"):
+            async for _ in s.agent.run_turn(sid, text, channel="cli"):
+                pass
+        assert seen == [[], ["current_datetime"]]
+    finally:
+        await s.stop()
+
+
+async def test_a_skill_called_like_a_tool_is_explained(config, isolated_home):
+    """Small models do this: qwen3:8b called the skill's name with its inputs, and gave up on "unknown tool" (#166)."""
+    llm = FakeProvider(replies=[[{"id": "c1", "name": "find_trains", "arguments": {"to": "Goa"}}], "Let me read it."])
+    s = await start(config, isolated_home, llm, "explained")
+    try:
+        s.skills.write("find-trains", "Finds trains", "## Procedure\n1. Do it.", author="user", pending=False)
+        s.skills.reload()
+        sid = await s.store.create_session(channel="cli")
+        async for _ in s.agent.run_turn(sid, "trains to Goa", channel="cli"):
+            pass
+        said = next(m["content"] for m in llm.calls[-1]["messages"] if m["role"] == "tool")
+        assert 'unknown tool find_trains. ' in said and "call skill_view with name" in said
+        # where the model can't read skills, it isn't sent to one
+        assert s.agent._unknown_tool("find-trains", {"browser_open"}) == "unknown tool find-trains"
+    finally:
+        await s.stop()
+
+
 async def test_turn_completed_carries_errors_and_skills(config, isolated_home):
     calls = [
         {"id": "c1", "name": "skill_view", "arguments": {"name": "demo-skill"}},

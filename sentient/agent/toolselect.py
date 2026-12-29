@@ -94,6 +94,7 @@ TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
 TRIGGER_BOOST = 0.45
 # A plugin with more tools than the room left keeps at least this many slots when it is offered partially.
 MIN_PARTIAL = 4
+MAX_LAST_TOOLS = 4  # tools of the last reply that stay offered for the next message, whatever it says
 # Words that mark a server's discovery tools and its action tools (search-then-execute MCP servers).
 DISCOVER_WORDS = frozenset({"search", "list", "schema", "find", "discover"})
 ACT_WORDS = frozenset({"execute", "run", "call", "invoke"})
@@ -214,6 +215,26 @@ def _best_tools(tools: list[dict], scored: list[tuple[float, float, str]], k: in
     return [tools[i]["name"] for i in picked]
 
 
+def tools_of_last_turn(history: list[dict], registry: Any) -> list[str]:
+    """``history`` ends with the message now being answered. The tools the reply before it used, latest first, and those of the same plugin that its latest result named ("call
+    browser_click with ref e2 now"). Only names of real tools come out, so a result's text can't add anything else."""
+    used: list[str] = []
+    named: list[str] = []
+    rows = list(reversed(history))
+    while rows and rows[0].get("role") == "user":
+        rows.pop(0)
+    for row in rows:
+        if row.get("role") == "user":
+            break
+        for tc in row.get("tool_calls") or []:
+            used.append((tc.get("function") or {}).get("name", ""))
+        if row.get("role") == "tool" and not named:
+            tool = registry.get(str(row.get("name") or ""))
+            words = re.findall(r"[A-Za-z][A-Za-z0-9_]*_[A-Za-z0-9_]+", str(row.get("content") or "")[:20_000])
+            named = [w for w in words if tool is not None and (t := registry.get(w)) is not None and t.plugin == tool.plugin] or [""]
+    return [n for n in dict.fromkeys([*named, *used]) if n and registry.get(n) is not None][:MAX_LAST_TOOLS]
+
+
 def _cos(a: list[float], b: list[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b, strict=False))
     na = math.sqrt(sum(x * x for x in a)) or 1.0
@@ -253,8 +274,10 @@ class ToolSelector:
         self._vec_key = key
         return True
 
-    async def select(self, text: str, *, model: str, recent_plugins: set[str] | None = None) -> list[str] | None:
-        """Tool names to offer, or None to offer every visible tool."""
+    async def select(
+        self, text: str, *, model: str, recent_plugins: set[str] | None = None, last_tools: list[str] | None = None
+    ) -> list[str] | None:
+        """Tool names to offer, or None to offer every visible tool. ``last_tools``: see ``tools_of_last_turn``."""
         registry = self.owner.registry
         if self.owner.config.chat.tool_selection == "all":
             return None
@@ -279,6 +302,10 @@ class ToolSelector:
         for name in named_tools(text, plugins) if text.strip() else []:
             if name not in chosen and len(chosen) < budget:
                 chosen.append(name)
+        # "yes, go ahead" is about what the last reply was doing, and names none of it (#166)
+        last = [n for n in last_tools or () if n in visible_names]
+        chosen += [n for n in last if n not in chosen][: max(0, budget - len(chosen))]
+        going_on = {t.plugin for n in last if (t := registry.get(n)) is not None}
         # after the tools the user named, so those always fit first
         chosen += [n for n in ALWAYS_WHEN_AVAILABLE if n in visible_names and n not in chosen and len(chosen) < budget]
         scores: dict[str, float] = {}
@@ -317,7 +344,9 @@ class ToolSelector:
             # too big for the room left: offer its best tools when it was named, is the best match, a trigger
             # phrase points at it, or some of its tools match the message by name or description
             scored = _tool_scores({**p, "tools": tools}, stems)
-            if room < 2 or not (p["id"] in named or p["id"] in triggered or i == 0 or any(s[0] > 0 for s in scored)):
+            if room < 2 or not (
+                p["id"] in named or p["id"] in triggered or p["id"] in going_on or i == 0 or any(s[0] > 0 for s in scored)
+            ):
                 continue
             # leave room for the smaller relevant plugins after it; a named plugin only for those also named
             # or matching the message better than it does

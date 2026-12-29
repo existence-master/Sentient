@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from sentient.agent.toolselect import ALWAYS_TOOLS, ToolSelector, is_local_model
+from sentient.agent.toolselect import ALWAYS_TOOLS, ToolSelector, is_local_model, tools_of_last_turn
 from sentient.config.schema import SentientConfig
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from sentient.tools.registry import ToolRegistry
@@ -236,6 +236,28 @@ async def test_link_offers_web_fetch_next_to_the_big_browser_plugin():
     )
     assert "web_fetch" in names and "browser_open" in names
     assert len(names) <= 12
+
+
+async def test_yes_go_ahead_keeps_the_tools_of_the_last_reply():
+    """"Yes, go ahead" says nothing about a browser, and the click it agrees to was not offered (#166)."""
+    o = owner_with_browser(9)
+    o.registry.register(plugin("shown", "repeat a task", "shown_run"))
+    call = {"id": "1", "function": {"name": "browser_type", "arguments": "{}"}}
+    history = [
+        {"role": "user", "content": "check the weather"},
+        {"role": "assistant", "tool_calls": [{"id": "0", "function": {"name": "weather_current", "arguments": "{}"}}]},
+        {"role": "tool", "name": "weather_current", "content": "sunny"},
+        {"role": "user", "content": "order a window seat"},
+        {"role": "assistant", "tool_calls": [call]},
+        {"role": "tool", "name": "browser_type", "content": "Call browser_click with ref e2 now, shown_run or browser_fly."},
+        {"role": "assistant", "content": "Shall I place the order?"},
+        {"role": "user", "content": "Yes, go ahead."},
+    ]
+    last = tools_of_last_turn(history, o.registry)
+    assert last == ["browser_click", "browser_type"]  # not another plugin's, not one that doesn't exist
+    names = await ToolSelector(o).select("Yes, go ahead.", model="ollama_chat/qwen3:8b", recent_plugins={"browser"}, last_tools=last)
+    assert {"browser_click", "browser_type"} <= set(names) and len(names) <= 9
+    assert tools_of_last_turn([{"role": "user", "content": "hi"}], o.registry) == []
 
 
 async def test_a_tool_named_exactly_is_always_offered():
