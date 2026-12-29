@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from sentient.proactivity import timing
 from tests.proactivity.conftest import ACTIONABLE
 from tests.proactivity.test_held import app, notes, rows  # noqa: F401
 
@@ -41,10 +43,14 @@ def series_events(
     return items
 
 
-@pytest.mark.parametrize("model_actionable", [True, False])
-async def test_moving_ten_event_series_gives_one_suggestion_and_at_most_two_model_calls(app, model_actionable):  # noqa: F811
+@pytest.mark.parametrize("replies", [
+    [{**ACTIONABLE, "suggestion_description": "Design sync moved to Thursdays, 10 events — check Thursday conflicts?"}],
+    [{**ACTIONABLE, "confidence_score": 0.6, "suggestion_description": "Low confidence reply"}],
+    [{"actionable": False}],
+    ["not json", {**ACTIONABLE, "suggestion_description": "Design sync moved to Thursdays, 10 events — check conflicts?"}],
+])
+async def test_moving_ten_event_series_gives_one_suggestion_and_at_most_two_model_calls(app, replies):  # noqa: F811
     pro = app.proactivity
-    # Seed 10 Tuesday events in proactive_seen.
     tuesday = datetime.now(UTC).replace(hour=10, minute=0, second=0, microsecond=0)
     days_to_tue = (1 - tuesday.weekday()) % 7 or 7
     first_tue = tuesday + timedelta(days=days_to_tue + 7)
@@ -52,23 +58,14 @@ async def test_moving_ten_event_series_gives_one_suggestion_and_at_most_two_mode
     for ev in original:
         assert await pro._mark_seen("gcalendar", ev)
 
-    # Move all 10 events from Tuesdays to Thursdays (+2 days), keeping the same IDs.
     first_thu = first_tue + timedelta(days=2)
     moved = [
         {**orig, "start": (first_thu + timedelta(weeks=i)).isoformat(), "end": (first_thu + timedelta(weeks=i, minutes=30)).isoformat()}
         for i, orig in enumerate(original)
     ]
 
-    app.config.proactivity.context_agent_rounds = 2  # even with live search enabled, grouped changes stay <= 2 calls
-    if model_actionable:
-        app.fake.json_replies.append({
-            **ACTIONABLE,
-            "suggestion_description": "Design sync moved to Thursdays, 10 events — check Thursday conflicts?",
-            "suggestion_type_description": "calendar_series_change",
-        })
-        app.fake.text_replies.append("calendar_series_change")
-    else:
-        app.fake.json_replies.append({"actionable": False})
+    app.config.proactivity.context_agent_rounds = 2
+    app.fake.json_replies.extend(replies)
 
     count = await pro.on_source_items({"source": "gcalendar", "event": "updated_event", "origin": "feed", "items": moved})
     assert count == 10
@@ -76,63 +73,219 @@ async def test_moving_ten_event_series_gives_one_suggestion_and_at_most_two_mode
     total_model_calls = len(app.fake.calls) + len(app.fake.text_calls)
     assert total_model_calls <= 2
 
-    all_rows = await rows(app, "id, status, description")
+    all_rows = await rows(app, "id, status, description, payload")
     assert len(all_rows) == 1
     assert all_rows[0]["status"] == "held"
     assert "Design sync" in all_rows[0]["description"]
     assert "Thursdays" in all_rows[0]["description"]
     assert "10 events" in all_rows[0]["description"]
+    # All 10 members are persisted on the suggestion for task approval and later invalidation.
+    payload = json.loads(all_rows[0]["payload"])["suggestion"]
+    assert len(payload["action_details"]["events"]) == 10
+    assert len(payload["source_event"]["member_ids"]) == 10
 
 
-async def test_moving_series_touching_today_gives_one_urgent_suggestion_with_zero_model_calls(app):  # noqa: F811
+async def test_today_change_keeps_exact_details_when_distant_meeting_also_changes(app):  # noqa: F811
     pro = app.proactivity
     now = datetime.now(UTC).replace(hour=9, minute=0, second=0, microsecond=0)
-    first_orig = now + timedelta(days=3)
-    original = series_events(count=10, first_day=first_orig)
-    for ev in original:
+    board_orig = {
+        "id": "board-1", "summary": "Board call", "organizer_email": "alice@acme.com",
+        "start": now.replace(hour=15).isoformat(), "end": now.replace(hour=16).isoformat(), "status": "confirmed",
+    }
+    distant_orig = {
+        "id": "far-1", "summary": "Quarterly planning", "organizer_email": "alice@acme.com",
+        "start": (now + timedelta(days=10)).isoformat(), "end": (now + timedelta(days=10, hours=1)).isoformat(),
+        "status": "confirmed",
+    }
+    for ev in (board_orig, distant_orig):
         assert await pro._mark_seen("gcalendar", ev)
 
-    # Move first instance to today at 15:00, rest to subsequent weeks.
-    today_slot = now.replace(hour=15)
-    moved = [
-        {**orig, "start": (today_slot + timedelta(weeks=i)).isoformat(), "end": (today_slot + timedelta(weeks=i, minutes=30)).isoformat()}
-        for i, orig in enumerate(original)
-    ]
+    board_moved = {**board_orig, "start": now.replace(hour=16).isoformat(), "end": now.replace(hour=17).isoformat()}
+    distant_moved = {**distant_orig, "start": (now + timedelta(days=11)).isoformat(), "end": (now + timedelta(days=11, hours=1)).isoformat()}
 
-    await pro._process_batch("gcalendar", moved, event_type="updated_event", now=now)
-    assert len(app.fake.calls) + len(app.fake.text_calls) == 0
+    app.fake.json_replies.extend([{"q": "Quarterly planning"}, {"actionable": False}])
+    await pro._process_batch("gcalendar", [board_moved, distant_moved], event_type="updated_event", now=now)
 
     all_rows = await rows(app, "status, decision, description")
     assert len(all_rows) == 1
     assert (all_rows[0]["status"], all_rows[0]["decision"]) == ("pending", "now")
-    assert "10 events" in all_rows[0]["description"]
-    assert len(await notes(app)) == 1
+    assert '"Board call" moved from today at 15:00 to today at 16:00' in all_rows[0]["description"]
 
 
-async def test_same_organizer_changes_within_window_group_together(app):  # noqa: F811
+async def test_ongoing_event_location_change_is_still_urgent(app):  # noqa: F811
+    pro = app.proactivity
+    now = datetime.now(UTC).replace(hour=9, minute=0, second=0, microsecond=0)
+    ongoing = {
+        "id": "live-1", "summary": "Standup", "organizer_email": "alice@acme.com",
+        "start": now.replace(hour=8, minute=50).isoformat(), "end": now.replace(hour=9, minute=20).isoformat(),
+        "location": "Room A", "status": "confirmed",
+    }
+    assert await pro._mark_seen("gcalendar", ongoing)
+    moved_room = {**ongoing, "location": "Room B"}
+    await pro._process_batch("gcalendar", [moved_room], event_type="updated_event", now=now)
+    assert len(app.fake.calls) + len(app.fake.text_calls) == 0
+    all_rows = await rows(app, "status, decision, description")
+    assert len(all_rows) == 1
+    assert (all_rows[0]["status"], all_rows[0]["decision"]) == ("pending", "now")
+    assert 'is now in "Room B"' in all_rows[0]["description"]
+
+
+async def test_second_group_from_same_organizer_is_not_dropped(app):  # noqa: F811
     pro = app.proactivity
     future = datetime.now(UTC).replace(hour=14, minute=0, second=0, microsecond=0) + timedelta(days=5)
-    originals = [
-        {"id": f"org-ev-{i}", "summary": f"Review {i}", "organizer_email": "alice@acme.com",
-         "start": (future + timedelta(days=i)).isoformat(), "end": (future + timedelta(days=i, hours=1)).isoformat(), "status": "confirmed"}
-        for i in range(4)
+    batch1_orig = [
+        {"id": "b1-a", "summary": "Design review", "organizer_email": "alice@acme.com",
+         "start": (future + timedelta(days=0)).isoformat(), "end": (future + timedelta(days=0, hours=1)).isoformat(), "status": "confirmed"},
+        {"id": "b1-b", "summary": "Budget sync", "organizer_email": "alice@acme.com",
+         "start": (future + timedelta(days=1)).isoformat(), "end": (future + timedelta(days=1, hours=1)).isoformat(), "status": "confirmed"},
     ]
-    for ev in originals:
+    batch2_orig = [
+        {"id": "b2-a", "summary": "Hiring debrief", "organizer_email": "alice@acme.com",
+         "start": (future + timedelta(days=2)).isoformat(), "end": (future + timedelta(days=2, hours=1)).isoformat(), "status": "confirmed"},
+        {"id": "b2-b", "summary": "Launch checklist", "organizer_email": "alice@acme.com",
+         "start": (future + timedelta(days=3)).isoformat(), "end": (future + timedelta(days=3, hours=1)).isoformat(), "status": "confirmed"},
+    ]
+    for ev in (*batch1_orig, *batch2_orig):
+        assert await pro._mark_seen("gcalendar", ev)
+
+    batch1_moved = [
+        {**ev, "start": (future + timedelta(days=i, hours=2)).isoformat(), "end": (future + timedelta(days=i, hours=3)).isoformat(),
+         "updated": (MONDAY + timedelta(seconds=10 * i)).isoformat()}
+        for i, ev in enumerate(batch1_orig)
+    ]
+    batch2_moved = [
+        {**ev, "start": (future + timedelta(days=i + 2, hours=2)).isoformat(), "end": (future + timedelta(days=i + 2, hours=3)).isoformat(),
+         "updated": (MONDAY + timedelta(minutes=8, seconds=10 * i)).isoformat()}
+        for i, ev in enumerate(batch2_orig)
+    ]
+    app.fake.json_replies.extend([{"actionable": False}, {"actionable": False}])
+
+    # Also verify two >5 min buckets from the same organizer in ONE batch stay separate.
+    await pro._process_batch("gcalendar", batch1_moved + batch2_moved, event_type="updated_event", now=MONDAY + timedelta(minutes=8))
+
+    all_rows = await rows(app, "status, description")
+    assert len(all_rows) == 2
+    assert all(r["status"] == "held" for r in all_rows)
+    assert '"Design review"' in all_rows[0]["description"] and '"Budget sync"' in all_rows[0]["description"]
+    assert '"Hiring debrief"' in all_rows[1]["description"] and '"Launch checklist"' in all_rows[1]["description"]
+
+
+async def test_repeating_meeting_rollover_and_upgrade_do_not_false_alert(app):  # noqa: F811
+    pro = app.proactivity
+    # 1. Pre-upgrade stored item without recurrence gaining recurrence alone is not a change.
+    legacy = {
+        "id": "standup-1", "summary": "Standup", "organizer_email": "jane@acme.com",
+        "start": "2026-01-05T11:58:00+00:00", "end": "2026-01-05T12:15:00+00:00", "status": "confirmed",
+    }
+    assert await pro._mark_seen("gcalendar", legacy)
+    upgraded = {
+        **legacy,
+        "start": "2026-12-28T11:58:00+00:00", "end": "2026-12-28T12:15:00+00:00",
+        "series_start": "2026-01-05T11:58:00+00:00", "series_end": "2026-01-05T12:15:00+00:00",
+        "recurrence": ["RRULE:FREQ=DAILY"],
+    }
+    assert not await pro._mark_seen("gcalendar", upgraded)
+
+    # 2. Natural rollover to tomorrow after today's standup ended (e.g. an RSVP) is NOT a move.
+    rolled = {**upgraded, "start": "2026-12-29T11:58:00+00:00", "end": "2026-12-29T12:15:00+00:00"}
+    assert not await pro._mark_seen("gcalendar", rolled)
+
+    # 3. Changing the recurrence rule IS detected as a real change.
+    changed_rule = {**rolled, "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=TH"]}
+    assert await pro._mark_seen("gcalendar", changed_rule)
+    assert timing.moved(changed_rule)
+
+    # 4. Non-recurring event fingerprint is unchanged (no trailing separator).
+    plain = {"id": "p1", "summary": "Lunch", "start": "2026-12-28T12:00:00+00:00", "end": "2026-12-28T13:00:00+00:00"}
+    assert timing.fingerprint(plain, "gcalendar") == timing.fingerprint({**plain, "recurrence": None}, "gcalendar")
+
+
+async def test_one_failing_group_does_not_lose_other_groups(app, monkeypatch):  # noqa: F811
+    pro = app.proactivity
+    future = datetime.now(UTC).replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=6)
+    g1 = series_events(count=2, first_day=future, summary="Alpha", series_id="alpha", organizer="a@acme.com")
+    g2 = series_events(count=2, first_day=future + timedelta(days=1), summary="Beta", series_id="beta", organizer="b@acme.com")
+    for ev in (*g1, *g2):
         assert await pro._mark_seen("gcalendar", ev)
 
     moved = [
-        {**ev, "start": (future + timedelta(days=i, hours=2)).isoformat(), "end": (future + timedelta(days=i, hours=3)).isoformat(),
-         "updated": (MONDAY + timedelta(seconds=30 * i)).isoformat()}
-        for i, ev in enumerate(originals)
+        {**ev, "start": (future + timedelta(days=2, weeks=i)).isoformat(), "end": (future + timedelta(days=2, weeks=i, minutes=30)).isoformat()}
+        for i, ev in enumerate(g1)
+    ] + [
+        {**ev, "start": (future + timedelta(days=3, weeks=i)).isoformat(), "end": (future + timedelta(days=3, weeks=i, minutes=30)).isoformat()}
+        for i, ev in enumerate(g2)
     ]
+
+    real_group = pro.process_calendar_group
+
+    async def boom_on_alpha(source, items, **kwargs):
+        if kwargs.get("group_key") == "series:alpha":
+            raise RuntimeError("transient error on alpha")
+        return await real_group(source, items, **kwargs)
+
+    monkeypatch.setattr(pro, "process_calendar_group", boom_on_alpha)
     app.fake.json_replies.append({"actionable": False})
 
-    await pro.on_source_items({"source": "gcalendar", "event": "updated_event", "origin": "feed", "items": moved})
-    assert len(app.fake.calls) + len(app.fake.text_calls) <= 2
-
+    await pro._process_batch("gcalendar", moved, event_type="updated_event", now=MONDAY)
     all_rows = await rows(app, "status, description")
     assert len(all_rows) == 1
-    assert "4 calendar events from alice@acme.com moved" in all_rows[0]["description"]
+    assert '"Beta"' in all_rows[0]["description"]
+
+
+async def test_later_day_cancelled_group_says_nothing_and_invalidates_member(app):  # noqa: F811
+    pro = app.proactivity
+    future = datetime.now(UTC).replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=6)
+    orig = series_events(count=2, first_day=future)
+    for ev in orig:
+        assert await pro._mark_seen("gcalendar", ev)
+
+    # First move both so a grouped suggestion exists under member 0, covering both member 0 and member 1.
+    moved = [
+        {**ev, "start": (future + timedelta(days=1, weeks=i)).isoformat(), "end": (future + timedelta(days=1, weeks=i, minutes=30)).isoformat()}
+        for i, ev in enumerate(orig)
+    ]
+    app.fake.json_replies.append({"actionable": False})
+    await pro._process_batch("gcalendar", moved, event_type="updated_event", now=MONDAY)
+    assert [r["status"] for r in await rows(app, "status")] == ["held"]
+
+    # Prune in-memory cache, then cancel ONLY member 1 on a later day -> grouped suggestion is invalidated, nothing new.
+    pro._recent_cal_groups.clear()
+    calls_before = len(app.fake.calls) + len(app.fake.text_calls)
+    cancelled_one = {**moved[1], "status": "cancelled"}
+    await pro._process_batch("gcalendar", [cancelled_one], event_type="cancelled_event", now=MONDAY + timedelta(minutes=10))
+    assert len(app.fake.calls) + len(app.fake.text_calls) == calls_before
+    assert [r["status"] for r in await rows(app, "status")] == ["replaced"]
+
+    # Cancelling a whole multi-event group on a later day also stays silent and replaces older suggestions.
+    other = series_events(count=2, first_day=future + timedelta(days=2), summary="Sync 2", series_id="sync-2")
+    for ev in other:
+        assert await pro._mark_seen("gcalendar", ev)
+    other_moved = [
+        {**ev, "start": (future + timedelta(days=3, weeks=i)).isoformat(), "end": (future + timedelta(days=3, weeks=i, minutes=30)).isoformat()}
+        for i, ev in enumerate(other)
+    ]
+    app.fake.json_replies.append({"actionable": False})
+    await pro._process_batch("gcalendar", other_moved, event_type="updated_event", now=MONDAY + timedelta(minutes=20))
+    calls_before_group_cancel = len(app.fake.calls) + len(app.fake.text_calls)
+    await pro._process_batch(
+        "gcalendar", [{**ev, "status": "cancelled"} for ev in other_moved],
+        event_type="cancelled_event", now=MONDAY + timedelta(minutes=30),
+    )
+    assert len(app.fake.calls) + len(app.fake.text_calls) == calls_before_group_cancel
+    assert all(r["status"] == "replaced" for r in await rows(app, "status"))
+
+
+async def test_description_only_change_does_not_say_moved(app):  # noqa: F811
+    pro = app.proactivity
+    future = datetime.now(UTC).replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(days=6)
+    # Never seen before (no changed_from): must say "changed", not "moved".
+    unseen = series_events(count=3, first_day=future)
+    app.fake.json_replies.append({"actionable": False})
+    await pro.on_source_items({"source": "gcalendar", "event": "updated_event", "origin": "feed", "items": unseen})
+    all_rows = await rows(app, "description")
+    assert len(all_rows) == 1
+    assert '"Design sync" changed, 3 events' in all_rows[0]["description"]
+    assert "moved" not in all_rows[0]["description"]
 
 
 async def test_split_series_delivery_within_window_coalesces_into_one_suggestion(app):  # noqa: F811
@@ -151,7 +304,6 @@ async def test_split_series_delivery_within_window_coalesces_into_one_suggestion
     ]
     app.fake.json_replies.append({"actionable": False})
 
-    # First 6 arrive, then 4 more arrive 1 minute later.
     await pro._process_batch("gcalendar", moved[:6], event_type="updated_event", now=MONDAY)
     calls_after_first = len(app.fake.calls) + len(app.fake.text_calls)
     await pro._process_batch("gcalendar", moved[6:], event_type="updated_event", now=MONDAY + timedelta(minutes=1))

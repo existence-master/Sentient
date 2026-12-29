@@ -302,7 +302,7 @@ async def test_calendar_feed_caps_bare_cancellation_lookups_per_check(app, keych
 
 
 async def test_calendar_poll_caps_bare_cancellation_lookups(app, keychain, monkeypatch):
-    """Polling also caps extra Google GET lookups for bare cancellations (#601)."""
+    """Polling caps extra Google GET lookups for bare cancellations; excess ones wait for the next poll (#601)."""
     from sentient.integrations.plugins import gcalendar as gcal_mod
 
     monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 2)
@@ -322,14 +322,144 @@ async def test_calendar_poll_caps_bare_cancellation_lookups(app, keychain, monke
         return httpx.Response(200, json=ev)
 
     with respx.mock() as router:
-        router.get(host=CAL, path=EVENTS).mock(return_value=httpx.Response(200, json={"items": bare}))
+        router.get(host=CAL, path=EVENTS).mock(side_effect=[
+            httpx.Response(200, json={"items": bare}),
+            httpx.Response(200, json={"items": []}),
+            httpx.Response(200, json={"items": []}),
+        ])
         router.get(host=CAL, path__regex=rf"^{EVENTS}/p\d+$").mock(side_effect=lookup_handler)
-        polled = await mgr.poll_source("gcalendar", None)
+        p1 = await mgr.poll_source("gcalendar", None)
+        p2 = await mgr.poll_source("gcalendar", None)
+        p3 = await mgr.poll_source("gcalendar", None)
 
-    assert lookup_hits == ["p1", "p2"]
-    assert len(polled) == 5
-    assert polled[0]["summary"] == "Event p1" and polled[1]["summary"] == "Event p2"
-    assert polled[2]["summary"] == ""
+    assert lookup_hits == ["p1", "p2", "p3", "p4", "p5"]
+    assert [(i["id"], i["summary"]) for i in p1] == [("p1", "Event p1"), ("p2", "Event p2")]
+    assert [(i["id"], i["summary"]) for i in p2] == [("p3", "Event p3"), ("p4", "Event p4")]
+    assert [(i["id"], i["summary"]) for i in p3] == [("p5", "Event p5")]
+
+
+async def test_calendar_feed_interrupted_check_does_not_lose_cancellations(app, keychain, monkeypatch):
+    """Raw cancel keys are claimed only after delivery, so an interrupted check loses nothing (#601)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 3)
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    await mgr.feeds.save("gcalendar", cursor="s1")
+    now = datetime.now(UTC)
+    soon = now + timedelta(hours=3)
+    bare = [{"id": "k1", "status": "cancelled"}, {"id": "k2", "status": "cancelled"}]
+    full_k1 = cal_event("k1", "First", created=now, updated=now, start=soon, status="cancelled")
+    full_k1["organizer"] = {"email": "jane@example.com"}
+    full_k2 = cal_event("k2", "Second", created=now, updated=now, start=soon, status="cancelled")
+    full_k2["organizer"] = {"email": "jane@example.com"}
+
+    original_emit = mgr.feeds.emit
+    fail_once = True
+
+    async def flaky_emit(*args, **kwargs):
+        nonlocal fail_once
+        if fail_once:
+            fail_once = False
+            raise RuntimeError("interrupted before delivery")
+        return await original_emit(*args, **kwargs)
+
+    monkeypatch.setattr(mgr.feeds, "emit", flaky_emit)
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(
+            return_value=httpx.Response(200, json={"items": bare, "nextSyncToken": "s2"})
+        )
+        router.get(host=CAL, path=f"{EVENTS}/k1").mock(return_value=httpx.Response(200, json=full_k1))
+        router.get(host=CAL, path=f"{EVENTS}/k2").mock(return_value=httpx.Response(200, json=full_k2))
+        with pytest.raises(RuntimeError, match="interrupted before delivery"):
+            await mgr.feeds.sync("gcalendar")
+        # Nothing was prematurely claimed; retry delivers both cancellations.
+        async with app.bus.subscribe() as q:
+            res = await mgr.feeds.sync("gcalendar")
+            emitted = [i["id"] for b in source_items(drain(q)) for i in b["items"]]
+    assert res == {"ok": True, "emitted": 2, "rebaselined": False}
+    assert emitted == ["k1", "k2"]
+
+
+async def test_calendar_feed_410_resync_drains_deferred_cancellations(app, keychain, monkeypatch):
+    """Deferred cancellations survive an HTTP 410 sync-token reset (#601)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 1)
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    await mgr.feeds.save("gcalendar", cursor="s1")
+    now = datetime.now(UTC)
+    soon = now + timedelta(hours=3)
+    bare = [{"id": "d1", "status": "cancelled"}, {"id": "d2", "status": "cancelled"}]
+    full_d1 = {**cal_event("d1", "One", created=now, updated=now, start=soon, status="cancelled"), "organizer": {"email": "jane@example.com"}}
+    full_d2 = {**cal_event("d2", "Two", created=now, updated=now, start=soon, status="cancelled"), "organizer": {"email": "jane@example.com"}}
+
+    def events_handler(request: httpx.Request) -> httpx.Response:
+        p = request.url.params
+        if "syncToken" not in p:
+            return httpx.Response(200, json={"items": [], "nextSyncToken": "fresh"})
+        if not hasattr(events_handler, "seen_once"):
+            events_handler.seen_once = True  # type: ignore[attr-defined]
+            return httpx.Response(200, json={"items": bare, "nextSyncToken": "s2"})
+        return httpx.Response(410, json={"error": {"message": "Sync token expired"}})
+
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(side_effect=events_handler)
+        router.get(host=CAL, path=f"{EVENTS}/d1").mock(return_value=httpx.Response(200, json=full_d1))
+        router.get(host=CAL, path=f"{EVENTS}/d2").mock(return_value=httpx.Response(200, json=full_d2))
+        async with app.bus.subscribe() as q:
+            r1 = await mgr.feeds.sync("gcalendar")
+            r2 = await mgr.feeds.sync("gcalendar")
+            emitted = [i["id"] for b in source_items(drain(q)) for i in b["items"]]
+    assert r1["emitted"] == 1 and r2["emitted"] == 1 and r2["rebaselined"] is True
+    assert emitted == ["d1", "d2"]
+
+
+def test_recurring_expansion_dst_rdate_and_local_date():
+    """Timed recurrences expand in their named timezone (DST), RDATE-only keeps DTSTART, and all-day uses local date."""
+    from zoneinfo import ZoneInfo
+
+    from sentient.integrations.plugins.gcalendar import _with_next_occurrence
+
+    # 1. DST transition: New York 09:00 EST in Jan stays 09:00 EDT (-04:00) in July, not 10:00.
+    ny_event = {
+        "id": "ny1",
+        "start": {"dateTime": "2026-01-05T09:00:00-05:00", "timeZone": "America/New_York"},
+        "end": {"dateTime": "2026-01-05T09:30:00-05:00", "timeZone": "America/New_York"},
+        "recurrence": ["RRULE:FREQ=WEEKLY;UNTIL=20260801T000000Z"],
+    }
+    resolved, ended = _with_next_occurrence(ny_event, datetime(2026, 7, 1, 12, 0, tzinfo=UTC))
+    assert not ended
+    assert resolved["start"]["dateTime"] == "2026-07-06T09:00:00-04:00"
+    assert resolved["end"]["dateTime"] == "2026-07-06T09:30:00-04:00"
+    assert resolved["_series_start"] == "2026-01-05T09:00:00-05:00"
+
+    # 2. RDATE-only set includes DTSTART before DTSTART has started, while EXDATE still excludes it.
+    rdate_event = {
+        "id": "rd1",
+        "start": {"dateTime": "2026-12-28T09:00:00Z"},
+        "end": {"dateTime": "2026-12-28T10:00:00Z"},
+        "recurrence": ["RDATE:20261230T090000Z"],
+    }
+    resolved, ended = _with_next_occurrence(rdate_event, datetime(2026, 12, 28, 8, 0, tzinfo=UTC))
+    assert not ended and resolved["start"]["dateTime"].startswith("2026-12-28T09:00:00")
+
+    rdate_excluded = {**rdate_event, "recurrence": ["RDATE:20261230T090000Z", "EXDATE:20261228T090000Z"]}
+    resolved, ended = _with_next_occurrence(rdate_excluded, datetime(2026, 12, 28, 8, 0, tzinfo=UTC))
+    assert not ended and resolved["start"]["dateTime"].startswith("2026-12-30T09:00:00")
+
+    # 3. All-day weekly Sunday series at 2026-12-28T01:00Z is still Sunday Dec 27 in New York.
+    sunday_all_day = {
+        "id": "ad1",
+        "start": {"date": "2026-12-06"},
+        "end": {"date": "2026-12-07"},
+        "recurrence": ["RRULE:FREQ=WEEKLY"],
+    }
+    resolved, ended = _with_next_occurrence(
+        sunday_all_day, datetime(2026, 12, 28, 1, 0, tzinfo=UTC), cal_tz=ZoneInfo("America/New_York")
+    )
+    assert not ended and resolved["start"]["date"] == "2026-12-27"
 
 
 # ----------------------------------------------------------------------------- poll + feed dedupe

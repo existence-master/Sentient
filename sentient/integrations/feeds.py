@@ -252,6 +252,10 @@ class FeedEngine:
             except Exception as exc:
                 return await self.record_failure(source, exc)
             kept = await self.emit(source, "feed", batch.items) if batch.items else []
+            if batch.seen_keys and not self.app.stopped:
+                await self.claim(source, batch.seen_keys, "feed")
+            if batch.on_delivered is not None and not self.app.stopped:
+                await batch.on_delivered()
             await self.record_success(source, cursor=batch.cursor, emitted=len(kept), note=batch.note,
                                       started_at=started)
             return {"ok": True, "emitted": len(kept), "rebaselined": batch.rebaselined}

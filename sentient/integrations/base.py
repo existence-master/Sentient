@@ -80,6 +80,8 @@ class FeedBatch:
     items: list[dict] = field(default_factory=list)
     rebaselined: bool = False
     note: str | None = None
+    seen_keys: list[str] = field(default_factory=list)
+    on_delivered: Callable[[], Awaitable[None]] | None = None
 
 
 class IntegrationPlugin(ToolPlugin):

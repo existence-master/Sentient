@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
@@ -135,8 +134,13 @@ def reads_like_bulk(item: dict) -> bool:
 
 
 def moved(item: dict) -> bool:
-    """A changed calendar event starts at another time than before."""
-    return _instant(item.get("start")) != _instant((item.get("changed_from") or {}).get("start"))
+    """A changed calendar event starts at another time than before (or its recurrence rule changed)."""
+    old = item.get("changed_from") or {}
+    if item.get("recurrence") or old.get("recurrence"):
+        cur_start = item.get("series_start") or item.get("start")
+        old_start = old.get("series_start") or old.get("start")
+        return _instant(cur_start) != _instant(old_start) or (item.get("recurrence") or []) != (old.get("recurrence") or [])
+    return _instant(item.get("start")) != _instant(old.get("start"))
 
 
 def is_cancelled(item: dict) -> bool:
@@ -183,8 +187,16 @@ def fingerprint(item: dict, kind: str) -> str:
     codes (only a link's site counts)."""
     if kind == "gcalendar":
         recurrence = ",".join(str(r) for r in (item.get("recurrence") or ()))
-        parts: Iterable[Any] = (item.get("summary"), _instant(item.get("start")), _instant(item.get("end")), item.get("location"),
-                                "cancelled" if is_cancelled(item) else "", recurrence)
+        # Repeating meetings hash their original series start/end and rule so natural rollover past today's occurrence
+        # does not look like a move; non-recurring events keep the exact 5-part tuple so stored dismissals stay valid.
+        start_val = (item.get("series_start") or item.get("start")) if recurrence else item.get("start")
+        end_val = (item.get("series_end") or item.get("end")) if recurrence else item.get("end")
+        parts: list[Any] = [
+            item.get("summary"), _instant(start_val), _instant(end_val), item.get("location"),
+            "cancelled" if is_cancelled(item) else "",
+        ]
+        if recurrence:
+            parts.append(recurrence)
     else:
         words = _LINK_RE.sub(r"\1", str(item.get("body") or item.get("snippet") or item.get("summary") or ""))
         parts = (item.get("sender_email") or item.get("from"), _subject(item), words)

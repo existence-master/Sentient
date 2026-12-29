@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import json
+import re
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -81,6 +83,8 @@ def normalize_event(e: dict) -> dict:
         "meet_link": e.get("hangoutLink"),
         "recurring_event_id": e.get("recurringEventId"),
         "recurrence": list(e["recurrence"]) if e.get("recurrence") else None,
+        "series_start": e.get("_series_start"),
+        "series_end": e.get("_series_end"),
     }
 
 
@@ -310,6 +314,7 @@ FEED_PAGES = 20
 CANCELLED_EVENT = "cancelled_event"  # for proactivity; triggered tasks only see it when they name it
 FULL_SYNC_PAGES = 40
 MAX_CANCEL_LOOKUPS = 10  # max extra Google GET requests per check for bare cancelled events
+PENDING_CANCELS_META = "gcalendar.pending_cancels"
 _UNPARSEABLE_RRULE = object()
 
 
@@ -331,35 +336,61 @@ def event_kind(e: dict) -> str:
     return "new_event"
 
 
-def _ended(e: dict, now: datetime) -> bool:
+def _ended(e: dict, now: datetime, tz: Any = UTC) -> bool:
     end = e.get("end") or {}
     if end.get("dateTime"):
         dt = _ts(end["dateTime"])
         return dt is not None and dt < now
     if end.get("date"):
         try:
-            return date.fromisoformat(end["date"]) <= now.date()  # all-day end dates are exclusive
+            return date.fromisoformat(end["date"]) <= now.astimezone(tz).date()  # all-day end dates are exclusive
         except ValueError:
             return False
     return False
 
 
+def _event_zone(tz_name: Any) -> ZoneInfo | None:
+    if isinstance(tz_name, str) and tz_name.strip():
+        with contextlib.suppress(Exception):
+            return ZoneInfo(tz_name.strip())
+    return None
+
+
+_UTC_RRULE_TS_RE = re.compile(r"\b(\d{8}T\d{6})Z\b")
+
+
+def _localize_rrule_utc_timestamps(rules_text: str, zone: ZoneInfo) -> str:
+    """Convert UTC ``YYYYMMDDTHHMMSSZ`` stamps in UNTIL/EXDATE/RDATE into local naive wall times in ``zone``."""
+    def _conv(m: re.Match[str]) -> str:
+        dt = datetime.strptime(m.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=UTC).astimezone(zone)
+        return dt.strftime("%Y%m%dT%H%M%S")
+
+    return _UTC_RRULE_TS_RE.sub(_conv, rules_text)
+
+
+def _eval_rrule_set(rules_text: str, dtstart: datetime, cutoff: datetime) -> datetime | None:
+    rset = rrulestr(rules_text, dtstart=dtstart, forceset=True)
+    # RFC 5545: DTSTART is always the first occurrence; rrulestr omits it for RDATE-only sets (EXDATE still applies).
+    if not getattr(rset, "_rrule", None):
+        rset.rdate(dtstart)
+    return rset.after(cutoff, inc=True)
+
+
 def _parse_rrule(rules_text: str, dtstart: datetime, cutoff: datetime) -> datetime | object | None:
     """Evaluate ``rrulestr`` against ``dtstart`` and return the next occurrence >= ``cutoff``."""
     try:
-        rule = rrulestr(rules_text, dtstart=dtstart, forceset=True)
-        return rule.after(cutoff, inc=True)
+        return _eval_rrule_set(rules_text, dtstart, cutoff)
     except ValueError:
         # Handle naive vs aware UNTIL/EXDATE mismatch by retrying with the opposite tz awareness.
         try:
             if dtstart.tzinfo is not None:
                 alt_start = dtstart.astimezone(UTC).replace(tzinfo=None)
                 alt_cutoff = cutoff.astimezone(UTC).replace(tzinfo=None)
-                nxt = rrulestr(rules_text, dtstart=alt_start, forceset=True).after(alt_cutoff, inc=True)
+                nxt = _eval_rrule_set(rules_text, alt_start, alt_cutoff)
                 return nxt.replace(tzinfo=UTC).astimezone(dtstart.tzinfo) if nxt is not None else None
             alt_start = dtstart.replace(tzinfo=UTC)
             alt_cutoff = cutoff.replace(tzinfo=UTC)
-            nxt = rrulestr(rules_text, dtstart=alt_start, forceset=True).after(alt_cutoff, inc=True)
+            nxt = _eval_rrule_set(rules_text, alt_start, alt_cutoff)
             return nxt.replace(tzinfo=None) if nxt is not None else None
         except Exception:
             return _UNPARSEABLE_RRULE
@@ -367,7 +398,7 @@ def _parse_rrule(rules_text: str, dtstart: datetime, cutoff: datetime) -> dateti
         return _UNPARSEABLE_RRULE
 
 
-def _next_occurrence(e: dict, now: datetime) -> tuple[dict, dict] | object | None:
+def _next_occurrence(e: dict, now: datetime, cal_tz: Any = UTC) -> tuple[dict, dict] | object | None:
     """Return ``(start_dict, end_dict)`` for the next upcoming (or in-progress) occurrence of a recurring event,
     ``None`` when the series has finished, or ``_UNPARSEABLE_RRULE`` when the rule cannot be parsed."""
     recurrence = e.get("recurrence")
@@ -384,6 +415,25 @@ def _next_occurrence(e: dict, now: datetime) -> tuple[dict, dict] | object | Non
             return _UNPARSEABLE_RRULE
         end_dt = _ts(end.get("dateTime")) or (start_dt + timedelta(hours=1))
         duration = max(timedelta(0), end_dt - start_dt)
+        zone = _event_zone(start.get("timeZone"))
+        if zone is not None:
+            # Expand in the event's named IANA timezone so wall-clock time tracks DST transitions.
+            local_start = start_dt.astimezone(zone)
+            naive_start = local_start.replace(tzinfo=None)
+            naive_cutoff = (now - duration).astimezone(zone).replace(tzinfo=None)
+            local_rules = _localize_rrule_utc_timestamps(rules_text, zone)
+            nxt = _parse_rrule(local_rules, naive_start, naive_cutoff)
+            if nxt is _UNPARSEABLE_RRULE or nxt is None:
+                return nxt
+            assert isinstance(nxt, datetime)
+            nxt_aware = nxt.replace(tzinfo=zone) if nxt.tzinfo is None else nxt.astimezone(zone)
+            end_aware = (nxt_aware + duration).astimezone(zone)
+            tz_meta = {"timeZone": start["timeZone"]}
+            end_tz_meta = {"timeZone": end["timeZone"]} if end.get("timeZone") else tz_meta
+            return (
+                {"dateTime": nxt_aware.isoformat(), **tz_meta},
+                {"dateTime": end_aware.isoformat(), **end_tz_meta},
+            )
         cutoff = (now - duration).astimezone(start_dt.tzinfo)
         nxt = _parse_rrule(rules_text, start_dt, cutoff)
         if nxt is _UNPARSEABLE_RRULE or nxt is None:
@@ -402,8 +452,10 @@ def _next_occurrence(e: dict, now: datetime) -> tuple[dict, dict] | object | Non
         except ValueError:
             return _UNPARSEABLE_RRULE
         span = max(1, (e_day - s_day).days)
+        zone = _event_zone(start.get("timeZone")) or cal_tz
+        today = now.astimezone(zone).date()
         dtstart = datetime.combine(s_day, time.min)
-        cutoff = datetime.combine(now.date() - timedelta(days=span - 1), time.min)
+        cutoff = datetime.combine(today - timedelta(days=span - 1), time.min)
         nxt = _parse_rrule(rules_text, dtstart, cutoff)
         if nxt is _UNPARSEABLE_RRULE or nxt is None:
             return nxt
@@ -413,36 +465,64 @@ def _next_occurrence(e: dict, now: datetime) -> tuple[dict, dict] | object | Non
     return _UNPARSEABLE_RRULE
 
 
-def _with_next_occurrence(e: dict, now: datetime) -> tuple[dict, bool]:
-    """Resolve a recurring master event to its next upcoming occurrence and report whether the event has ended."""
+def _with_next_occurrence(e: dict, now: datetime, cal_tz: Any = UTC) -> tuple[dict, bool]:
+    """Resolve a recurring master event to its next upcoming occurrence and report whether the event has ended.
+    Preserves the master event's original start/end in ``_series_start``/``_series_end`` so fingerprints stay stable."""
     if e.get("recurrence"):
-        nxt = _next_occurrence(e, now)
+        orig_start = (e.get("start") or {}).get("dateTime") or (e.get("start") or {}).get("date")
+        orig_end = (e.get("end") or {}).get("dateTime") or (e.get("end") or {}).get("date")
+        nxt = _next_occurrence(e, now, cal_tz)
         if nxt is None:
             return e, True
         if nxt is _UNPARSEABLE_RRULE:
-            return e, False
+            return {**e, "_series_start": orig_start, "_series_end": orig_end}, False
         assert isinstance(nxt, tuple)
         next_start, next_end = nxt
-        return {**e, "start": next_start, "end": next_end}, False
-    return e, _ended(e, now)
+        return {**e, "start": next_start, "end": next_end, "_series_start": orig_start, "_series_end": orig_end}, False
+    return e, _ended(e, now, cal_tz)
 
 
 def _cancel_key(e: dict) -> str:
     return f"{e['id']}:cancelled:{e.get('updated')}"
 
 
+async def _load_pending_cancels(mgr: IntegrationManager) -> list[dict]:
+    store = getattr(getattr(mgr, "app", None), "store", None)
+    if store is None or not hasattr(store, "get_meta"):
+        return []
+    raw = await store.get_meta(PENDING_CANCELS_META)
+    if not raw:
+        return []
+    with contextlib.suppress(Exception):
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return [d for d in data if isinstance(d, dict) and d.get("id")]
+    return []
+
+
+async def _save_pending_cancels(mgr: IntegrationManager, pending: list[dict]) -> None:
+    store = getattr(getattr(mgr, "app", None), "store", None)
+    if store is None or not hasattr(store, "set_meta"):
+        return
+    trimmed = [{"id": e["id"], "status": "cancelled", **({"updated": e["updated"]} if e.get("updated") else {})}
+               for e in pending if e.get("id")]
+    await store.set_meta(PENDING_CANCELS_META, json.dumps(trimmed) if trimmed else "")
+
+
 def _declined(e: dict) -> bool:
     return any(a.get("self") and a.get("responseStatus") == "declined" for a in e.get("attendees") or [])
 
 
-async def cancelled_item(mgr: IntegrationManager, e: dict, now: datetime, *, lookup: bool = True) -> dict | None:
+async def cancelled_item(
+    mgr: IntegrationManager, e: dict, now: datetime, *, lookup: bool = True, cal_tz: Any = UTC
+) -> dict | None:
     """A cancelled event as a ``cancelled_event`` item (#574), or None when it is over, or the user cancelled or declined
     it themselves. Google promises only the id of a cancelled event, so its details are looked up when they are missing
     and ``lookup`` is allowed; without them the consumer has to know the event already."""
     if lookup and (not e.get("summary") or not e.get("start")):
         with contextlib.suppress(Exception):
             e = {**e, **await gapi(None, PID, "GET", f"{API}/calendars/primary/events/{quote(str(e['id']), safe='')}", mgr=mgr)}
-    e, ended = _with_next_occurrence(e, now)
+    e, ended = _with_next_occurrence(e, now, cal_tz)
     if (e.get("organizer") or {}).get("self") or _declined(e) or ended:
         return None
     item = {**normalize_event(e), "summary": e.get("summary") or "", "status": "cancelled"}
@@ -482,44 +562,60 @@ async def gcal_change_feed(mgr: IntegrationManager, cursor: str | None) -> FeedB
     """
     if not cursor:
         return FeedBatch(cursor=await _full_sync_token(mgr), rebaselined=True)
+    now = datetime.now(UTC)
+    cal_tz = _tz(mgr)
+    pending = await _load_pending_cancels(mgr)
     try:
         raw, token = await _event_pages(mgr, {"syncToken": cursor, "maxResults": 250}, FEED_PAGES)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 410:
-            return FeedBatch(cursor=await _full_sync_token(mgr), rebaselined=True,
+            new_token = await _full_sync_token(mgr)
+            # Drain any deferred bare cancellations saved before the 410 so none are lost across resync.
+            if pending:
+                drained, seen_keys, leftover = await _process_bare_cancels(mgr, pending, now, cal_tz, set())
+                return FeedBatch(
+                    cursor=new_token, items=drained, rebaselined=True, seen_keys=seen_keys,
+                    on_delivered=lambda: _save_pending_cancels(mgr, leftover),
+                    note="Google Calendar asked for a full resync, so watching restarted from now.",
+                )
+            return FeedBatch(cursor=new_token, rebaselined=True,
                              note="Google Calendar asked for a full resync, so watching restarted from now.")
         raise
-    now = datetime.now(UTC)
+
+    # Merge any pending deferred bare cancellations with raw items (deduped by cancel key).
+    raw_cancel_keys = {_cancel_key(e) for e in raw if e.get("id") and e.get("status") == "cancelled"}
+    combined_raw = [e for e in pending if _cancel_key(e) not in raw_cancel_keys] + raw
+
     items: list[dict] = []
+    seen_keys: list[str] = []
+    leftover_cancels: list[dict] = []
     lookups = 0
-    deferred_cancels = False
     bare_cancel_keys = [
-        _cancel_key(e) for e in raw
+        _cancel_key(e) for e in combined_raw
         if e.get("id") and e.get("status") == "cancelled" and (not e.get("summary") or not e.get("start"))
     ]
-    seen_cancels = await mgr.feeds.seen(PID, bare_cancel_keys) if bare_cancel_keys and hasattr(mgr, "feeds") else set()
-    for e in raw:
+    already_seen = await mgr.feeds.seen(PID, bare_cancel_keys) if bare_cancel_keys and hasattr(mgr, "feeds") else set()
+    for e in combined_raw:
         if not e.get("id"):
             continue
         if e.get("status") == "cancelled":
             needs_lookup = not e.get("summary") or not e.get("start")
             key = _cancel_key(e)
             if needs_lookup:
-                if key in seen_cancels:
+                if key in already_seen:
                     continue
                 if lookups >= MAX_CANCEL_LOOKUPS:
-                    deferred_cancels = True
+                    leftover_cancels.append(e)
                     continue
                 lookups += 1
-            gone = await cancelled_item(mgr, e, now, lookup=needs_lookup)
+            gone = await cancelled_item(mgr, e, now, lookup=needs_lookup, cal_tz=cal_tz)
             if gone is not None:
                 items.append(gone)
-            if needs_lookup and hasattr(mgr, "feeds") and (gone is None or gone.get("_key") != key):
-                # Record the raw feed key too (bare cancellations often omit `updated` until fetched),
-                # so the next sync while cursor is held back skips it without another Google request.
-                await mgr.feeds.claim(PID, [key], "feed")
+            if needs_lookup and (gone is None or gone.get("_key") != key):
+                # Claimed by FeedEngine.sync only after delivery so an interrupted check never drops cancellations.
+                seen_keys.append(key)
             continue
-        resolved, ended = _with_next_occurrence(e, now)
+        resolved, ended = _with_next_occurrence(e, now, cal_tz)
         if ended:
             continue
         item = normalize_event(resolved)
@@ -528,7 +624,34 @@ async def gcal_change_feed(mgr: IntegrationManager, cursor: str | None) -> FeedB
         if _declined(resolved):
             item["declined"] = True
         items.append(item)
-    return FeedBatch(cursor=cursor if deferred_cancels else (token or cursor), items=items)
+    return FeedBatch(
+        cursor=cursor if leftover_cancels else (token or cursor), items=items, seen_keys=seen_keys,
+        on_delivered=lambda: _save_pending_cancels(mgr, leftover_cancels),
+    )
+
+
+async def _process_bare_cancels(
+    mgr: IntegrationManager, candidates: list[dict], now: datetime, cal_tz: Any, already_seen: set[str]
+) -> tuple[list[dict], list[str], list[dict]]:
+    """Look up up to ``MAX_CANCEL_LOOKUPS`` bare cancellations; return ``(emitted, seen_keys, leftover)``."""
+    emitted: list[dict] = []
+    seen_keys: list[str] = []
+    leftover: list[dict] = []
+    lookups = 0
+    for e in candidates:
+        key = _cancel_key(e)
+        if key in already_seen:
+            continue
+        if lookups >= MAX_CANCEL_LOOKUPS:
+            leftover.append(e)
+            continue
+        lookups += 1
+        gone = await cancelled_item(mgr, e, now, lookup=True, cal_tz=cal_tz)
+        if gone is not None:
+            emitted.append(gone)
+        if gone is None or gone.get("_key") != key:
+            seen_keys.append(key)
+    return emitted, seen_keys, leftover
 
 
 class GCalendarPlugin(GooglePlugin):
@@ -557,27 +680,35 @@ class GCalendarPlugin(GooglePlugin):
     async def poll(self, mgr: IntegrationManager, since: datetime) -> list[dict]:
         """Upcoming (next 14 days) events created, changed or cancelled since ``since``."""
         now = datetime.now(UTC)
+        cal_tz = _tz(mgr)
+        pending = await _load_pending_cancels(mgr)
         res = await gapi(None, PID, "GET", f"{API}/calendars/primary/events", mgr=mgr, params={
             "updatedMin": since.astimezone(UTC).isoformat(), "timeMin": now.isoformat(),
             "timeMax": (now + timedelta(days=14)).isoformat(), "singleEvents": "true", "orderBy": "startTime",
             "maxResults": 50})
+        raw_items = res.get("items") or []
         items = [{**normalize_event(e), **({"declined": True} if _declined(e) else {})}
-                 for e in res.get("items") or [] if e.get("status") != "cancelled"]
+                 for e in raw_items if e.get("status") != "cancelled"]
         for i in items:
             i["_key"] = f"{i['id']}:{i.get('updated')}"
             i["_event"] = event_kind(i)
+        raw_cancels = [e for e in raw_items if e.get("id") and e.get("status") == "cancelled"]
+        raw_cancel_keys = {_cancel_key(e) for e in raw_cancels}
+        all_cancels = [e for e in pending if _cancel_key(e) not in raw_cancel_keys] + raw_cancels
         gone: list[dict] = []
+        leftover: list[dict] = []
         lookups = 0
-        for e in res.get("items") or []:
-            if not e.get("id") or e.get("status") != "cancelled":
-                continue
+        for e in all_cancels:
             needs_lookup = not e.get("summary") or not e.get("start")
-            allow_lookup = needs_lookup and lookups < MAX_CANCEL_LOOKUPS
-            if allow_lookup:
+            if needs_lookup:
+                if lookups >= MAX_CANCEL_LOOKUPS:
+                    leftover.append(e)
+                    continue
                 lookups += 1
-            item = await cancelled_item(mgr, e, now, lookup=allow_lookup)
+            item = await cancelled_item(mgr, e, now, lookup=needs_lookup, cal_tz=cal_tz)
             if item is not None:
                 gone.append(item)
+        await _save_pending_cancels(mgr, leftover)
         return items + gone
 
 
