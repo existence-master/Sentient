@@ -659,6 +659,16 @@ def mcp_tools(tools: list[dict] | None) -> tuple[list[dict], dict[str, str]]:
     return out, names
 
 
+def _called(name: str, names: dict[str, str]) -> str:
+    """The offered tool a ``tool_use`` block names, "" when it isn't one of ours. Prompts and skills speak of tools by
+    their plain names and the model sometimes calls them so: Claude Code refuses that name, Sentient needn't (#626)."""
+    if name.startswith(TOOL_PREFIX):
+        return name[len(TOOL_PREFIX):]
+    if name in names:
+        return name
+    return next((shown for shown, real in names.items() if real == name), "")
+
+
 def _content(content: Any) -> tuple[str, list[dict]]:
     """Text and image blocks of an OpenAI-style message content."""
     if isinstance(content, str):
@@ -686,9 +696,11 @@ def _tag(kind: str, body: str, name: str | None = None) -> str:
     return f"<{kind}{attr}>\n{body}\n</{kind}>"
 
 
-def build_prompt(messages: list[dict]) -> tuple[str, list[dict]]:
+def build_prompt(messages: list[dict], names: dict[str, str] | None = None) -> tuple[str, list[dict]]:
     """(system prompt, content of the one user message sent on stdin). Claude Code takes no earlier assistant
-    turns on stdin, so the conversation goes in as a transcript."""
+    turns on stdin, so the conversation goes in as a transcript. ``names`` is what ``mcp_tools`` returned: earlier calls
+    are shown under the name Claude Code offers the tool by, because the model copies what it sees (#626)."""
+    offered = {real: TOOL_PREFIX + shown for shown, real in (names or {}).items()}
     system: list[str] = []
     lines: list[str] = []
     images: list[dict] = []
@@ -708,10 +720,11 @@ def build_prompt(messages: list[dict]) -> tuple[str, list[dict]]:
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") or {}
                 called[tc.get("id") or ""] = fn.get("name") or "tool"
-                lines.append(_tag("tool_call", fn.get("arguments") or "{}", fn.get("name") or "tool"))
+                name = fn.get("name") or "tool"
+                lines.append(_tag("tool_call", fn.get("arguments") or "{}", offered.get(name, name)))
         elif role == "tool":
             name = m.get("name") or called.get(m.get("tool_call_id") or "") or "tool"
-            lines.append(_tag("tool_result", text, name))
+            lines.append(_tag("tool_result", text, offered.get(name, name)))
     if len(rest) == 1 and rest[0].get("role") == "user":
         prompt = _content(rest[0].get("content"))[0]
     else:
@@ -743,10 +756,10 @@ def command(exe: str, model_name: str, workdir: Path, *, has_tools: bool, effort
 
 def _prepare(exe: str, model_name: str, role: str, config: SentientConfig, messages: list[dict],
              tools: list[dict] | None, workdir: Path, *, private: bool = False) -> tuple[list[str], bytes, dict[str, str]]:
-    system, content = build_prompt(messages)
+    shown, names = mcp_tools(tools)
+    system, content = build_prompt(messages, names)
     if private:  # a turn without memory: Claude Code's own account notes aren't the user's (#533)
         system = "\n\n".join(p for p in (system, PRIVATE_NOTE) if p)
-    shown, names = mcp_tools(tools)
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "system.txt").write_text(system, encoding="utf-8")
     if shown:
@@ -921,8 +934,7 @@ async def stream(
                     elif btype == "thinking" and block.get("thinking") and not seen:
                         if thought := thinking_hider.feed(block["thinking"]):
                             yield StreamChunk(thinking=thought, model=model)
-                    elif btype == "tool_use" and str(block.get("name") or "").startswith(TOOL_PREFIX):
-                        shown = str(block["name"])[len(TOOL_PREFIX):]
+                    elif btype == "tool_use" and (shown := _called(str(block.get("name") or ""), names)):
                         args = block.get("input")
                         calls.append(ToolCall(id=block.get("id") or f"call_{uuid.uuid4().hex[:12]}",
                                               name=names.get(shown, shown),
