@@ -6,6 +6,7 @@ import asyncio
 import http.server
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -410,6 +411,26 @@ async def test_launched_browsers_commit_site_storage_quickly(monkeypatch):
         await svc._launch_persistent(BrowserProfileConfig(), headless=True)
     assert browser_service.STORAGE_FLAG in seen["args"]
     assert seen["accept_downloads"] is True
+    # Edge signs a new profile in with the Windows account unless told not to (#631)
+    assert [a for a in seen["args"] if a.startswith("--disable-features=")] == [
+        "--disable-features=" + ",".join((*browser_service.PLAYWRIGHT_DISABLES, "msImplicitSignin"))
+    ]
+    monkeypatch.setattr(browser_service, "installed_engines", lambda pref="auto": ["chrome"])
+    with pytest.raises(BrowserError):
+        await svc._launch_persistent(BrowserProfileConfig(), headless=True)
+    assert not any("features" in a for a in seen["args"])
+
+
+def test_our_edge_flag_keeps_what_playwright_turns_off():
+    """The browser reads only the last --disable-features, and Playwright's comes first. When this fails after an update
+    of Playwright, copy its list into PLAYWRIGHT_DISABLES (or run ``uv sync`` when your copy is the older one)."""
+    import playwright
+
+    bundle = Path(playwright.__file__).parent / "driver" / "package" / "lib" / "coreBundle.js"
+    found = re.search(r"disabledFeatures = \[(.*?)\]", bundle.read_text(encoding="utf-8"), re.S)
+    assert found, "Playwright keeps its list somewhere else now"
+    theirs = re.findall(r'"(\w+)"', re.sub(r"//.*", "", found[1]))
+    assert set(theirs) == set(browser_service.PLAYWRIGHT_DISABLES)
 
 
 async def test_finished_download_is_reported_on_the_next_result():

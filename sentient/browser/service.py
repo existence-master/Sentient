@@ -63,6 +63,17 @@ CLOSE_TIMEOUT_S = 20.0
 # so a sign-in made just before a profile switch, idle close or quit isn't lost.
 STORAGE_FLAG = "--enable-aggressive-domstorage-flushing"
 STORAGE_FLUSH_S = 1.5
+# On Windows, Edge signs a new profile in by itself with the account Windows uses: Sentient's browser had the user's
+# Microsoft account and its cookies without anyone signing in there (#631). Of two --disable-features flags the browser
+# reads only the last, so ours repeats Playwright's own (a test compares the two).
+PLAYWRIGHT_DISABLES = (
+    "AvoidUnnecessaryBeforeUnloadCheckSync", "DestroyProfileOnBrowserClose", "HttpsUpgrades",
+    "HttpsFirstBalancedModeAutoEnable", "LensOverlay", "MediaRouter", "PaintHolding",
+    "SuppressFullscreenFromUnfocusedView", "ThirdPartyStoragePartitioning", "AvoidCorsURLLoaderRestartOnRedirect",
+    "TcpPortRandomizationWin", "OptimizationHints", "NetworkTimeServiceQuerying", "AimEnabled",
+    "PreconnectToSearch", "msForceBrowserSignIn", "msEdgeUpdateLaunchServicesPreferredVersion",
+)
+EDGE_FLAGS = ["--disable-features=" + ",".join((*PLAYWRIGHT_DISABLES, "msImplicitSignin"))]
 PAGE_CLOSE_TIMEOUT_S = 5.0
 DOWNLOAD_APPEAR_GRACE_S = 0.3
 # #307: how long a blank tab a click opened gets to turn into a page, a download or nothing
@@ -598,6 +609,8 @@ class BrowserService(Service):
             }
             if channel != "chromium":
                 kwargs["channel"] = channel
+            if channel == "msedge":
+                kwargs["args"] += EDGE_FLAGS
             if headless:
                 kwargs["viewport"] = HEADLESS_VIEWPORT
             else:
