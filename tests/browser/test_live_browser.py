@@ -170,7 +170,7 @@ async def test_tabs_select_scroll_press(browser, site):
     text = (await bt.browser_open.call(ctx, {"url": f"{site}/index.html"}))["text"]
 
     country = ref_of(text, r'combobox "Country"')
-    assert (await bt.browser_select.call(ctx, {"ref": country, "option": "Japan"}))["ok"]
+    assert (await bt.browser_select.call(ctx, {"ref": country, "option": "japan"}))["ok"]
     assert 'combobox "Country" value="Japan"' in (await bt.browser_snapshot.call(ctx, {}))["text"]
     assert "isn't a dropdown" in (await bt.browser_select.call(ctx, {"ref": ref_of(text, r'button "Search"'), "option": "x"}))["error"]
 

@@ -1903,6 +1903,10 @@ class BrowserService(Service):
                     "and click the option instead."
                 )
             chosen = None
+            asked = " ".join(option.split()).casefold()
+            alike = [o for o in info.get("options") or [] if " ".join(str(o).split()).casefold() == asked]
+            if option not in alike and len(alike) == 1:  # "sleeper" for "Sleeper"
+                option = str(alike[0])
             attempts: list[dict] = [{"label": option}, {"value": option}]
             if option.strip().isdigit():
                 attempts.append({"index": int(option.strip())})
