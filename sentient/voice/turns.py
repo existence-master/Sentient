@@ -20,7 +20,7 @@ ECHO_SHARE = 0.7  # this much of what was heard is what Sentient was just saying
 EARLY_S, LATE_S = 1.8, 0.8
 
 _WORD_RE = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
-_SOUND_RE = re.compile(r"(?:m+|h+m+|m+h+m+|u+h+|u+h+u+h+|m+h*|a+h+|o+h+|a+h*a+|h+u+h+|h+a+|e+h+|w+o+w+)")
+_SOUND_RE = re.compile(r"(?:m+|h+u*m+|m+h+u*m+|u+h+|u+h+u+h+|m+h*|a+h+|o+h+|a+h*a+|h+u+h+|h+a+|e+h+|w+o+w+)")
 _NOD_WORDS = frozenset(
     ["yeah", "yep", "yup", "yes", "ok", "okay", "right", "sure", "exactly", "true", "cool", "nice", "great", "alright", "fine", "indeed", "really", "thanks", "interesting", "perfect", "it's", "that's"]
 )

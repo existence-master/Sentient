@@ -16,7 +16,7 @@ PLAYING = words("The meeting with Ana is at three and the room is on the second 
 
 
 @pytest.mark.parametrize("text, sound", [
-    ("Mm-hmm.", "backchannel"), ("Uh-huh", "backchannel"), ("M-m-h-m.", "backchannel"), ("Yeah.", "backchannel"), ("Okay, right.", "backchannel"), ("Yeah, it's okay.", "backchannel"),
+    ("Mm-hmm.", "backchannel"), ("Uh-huh", "backchannel"), ("M-m-h-m.", "backchannel"), ("M.M. HUM", "backchannel"), ("Hum that song again", "user"), ("Yeah.", "backchannel"), ("Okay, right.", "backchannel"), ("Yeah, it's okay.", "backchannel"),
     ("I see.", "backchannel"), ("Thank you.", "backchannel"), ("", "nothing"), (" ... ", "nothing"),
     ("Stop.", "user"), ("No", "user"), ("Yeah, but not that one", "user"), ("Okay stop", "user"), ("what about the room", "user"),
     ("meeting with Anna is at three", "echo"), ("the second floor", "echo"), ("the sec and floor", "echo"), ("book the big room please", "user"),

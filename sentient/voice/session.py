@@ -50,6 +50,7 @@ from sentient.voice.text import SentenceSplitter
 from sentient.voice.turns import (
     Spoken,
     is_command,
+    is_echo,
     stops_mid_thought,
     what_was_it,
     without_echo,
@@ -67,7 +68,8 @@ SendJSON = Callable[[dict[str, Any]], Awaitable[None]]
 SendBytes = Callable[[bytes], Awaitable[None]]
 Abort = Callable[[], Awaitable[None]]
 
-ECHO_END_MS = 1000  # of a part that was an echo: this much at its end is not taken for one
+# How much at the end of a part that was an echo is not taken for one: when its last words were one too, and when not
+CUT_WORD_MS, ECHO_END_MS = 400, 1200
 # Over a reply, look at the words after this much voiced audio, then after this much more; each look is a transcription
 RECHECK_MS = (500, 500, 1000)
 PAUSE_MS = 240     # and once at a pause: then the last word is whole
@@ -614,8 +616,10 @@ class VoiceSession:
                 return
         sound = self._sound(" ".join(heard), began)
         if sound == "echo" and before_ms <= self._echo_ms:  # nothing unknown in between
-            # all but the end, where the user may have started to talk
-            self._echo_ms = max(self._echo_ms, before_ms + int(len(pcm) / 2 / self.sample_rate * 1000) - ECHO_END_MS)
+            # all but the end: a word cut in half, or more when the last words may be the user starting to talk
+            playing = self._spoken.words(began, time.monotonic(), whole=True)
+            spare = CUT_WORD_MS if is_echo(heard[-2:], playing) else ECHO_END_MS
+            self._echo_ms = max(self._echo_ms, before_ms + int(len(pcm) / 2 / self.sample_rate * 1000) - spare)
         elif sound == "user":
             # only what is known to be an echo goes: "Don't" may have come before the part that was checked
             echo = min(before_ms, self._echo_ms)
