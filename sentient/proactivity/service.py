@@ -149,7 +149,7 @@ def similar(a: str, b: str) -> bool:
     """Word-set overlap: 'Draft a reply to Jane' vs 'Draft reply to Jane' counts as the same suggestion. Of two that
     start alike and then name something in quotes, only the names count: a refund for "Lamp" isn't one for "Chair"."""
     qa, qb = a.split('"'), b.split('"')
-    if len(qa) > 2 and len(qb) > 2 and qa[0] == qb[0]:
+    if len(qa) > 2 and len(qb) > 2 and qa[0].strip() and qa[0] == qb[0]:
         a, b = qa[1], qb[1]
     ta, tb = set(re.findall(r"[a-z0-9]+", a.lower())), set(re.findall(r"[a-z0-9]+", b.lower()))
     if not ta or not tb:
@@ -509,10 +509,14 @@ class ProactiveEngine(Service):
             await self._replace_older(None, source, str(item.get("id")), now)
             return None
         if found and (result := await self._errand(found, source, kind, item, now)) is not None:
-            return await self.handle_reasoner_result(
-                result, source=source, event_type=event_type, item=item if kind == "gcalendar" else {**item, "due": errands.due_at(result)},
+            due = errands.due_at(result, now, resolve_tz(self.app.config.assistant.timezone))
+            record = await self.handle_reasoner_result(
+                result, source=source, event_type=event_type, item=item if kind == "gcalendar" else {**item, "due": due},
                 now=now, stype=result["suggestion_action_details"]["action_type"],
             )
+            if record is None and changed and timing.moved(item):  # the old card names, or waits for, the old time
+                await self._replace_older(None, source, str(item.get("id")), now)
+            return record  # a kind the user keeps turning down isn't offered again in the general model's words
         if not wanted:  # let through only because it could have been an errand
             if changed:
                 await self._replace_older(None, source, str(item.get("id")), now)

@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 from sentient.proactivity import timing
@@ -86,7 +86,8 @@ ERRANDS: tuple[Errand, ...] = (
             r"(?:charge|cost|fee|penalty)|\bfully refundable (?:until|before|if)\b"),
         "a hotel, table, car or other reservation of the user's can still be cancelled for free, until a given day",
         "the last day to cancel for free",
-        lambda what, day, who: f"Check whether you still need {what}" + (f". Cancelling is free until {day}" if day else ". Cancelling is still free"),
+        lambda what, day, who: f"Check whether you still need {what}. " + (
+            f"Cancelling is free until {day}" if day else "Free cancellation ends before it starts"),
         "Look in the calendar for whether the user is still going, then ask: keep the reservation or cancel it? Cancel "
         "only after they say so, and only if it is still free.",
         "the place, like: Hotel Lindgren in Oslo",
@@ -152,10 +153,18 @@ NEED_A_DAY = {CHECK_IN, RENEWAL, RESERVATION}  # without one it is mostly genera
 _FLIGHT_EVENT_RE = re.compile(r"^\W*flight\b|\bflight (?:to|from)\b|\bflight\b.{0,30}\b[A-Z0-9]{2} ?\d{2,4}\b", re.IGNORECASE)
 # "call +1 (800) 555-0199 to cancel your renewal" is how fake renewals and refunds work
 _CALL = r"\b(?:call|phone|dial|toll[- ]?free|helpline|contact us at)\b.{0,60}?\+?\d[\d\s().-]{8,}\d"
-_UNDO = r"\b(?:cancel|dispute|refund|stop (?:this|the) (?:payment|charge)|not authori[sz]ed?|(?:didn['\u2019]?t|did not) (?:make|authori[sz]e|order))\b"
+_UNDO = r"\b(?:cancel|dispute|refund|(?:end|stop) (?:your|the|this) (?:subscription|membership|plan|trial|renewal)|stop (?:this|the) (?:payment|charge)|not authori[sz]ed?|(?:didn['\u2019]?t|did not) (?:make|authori[sz]e|order))\b"
 _CALL_RE = re.compile(rf"{_UNDO}.{{0,80}}{_CALL}|{_CALL}.{{0,80}}{_UNDO}", re.IGNORECASE | re.DOTALL)
 _DAYS_RE = re.compile(r"(\d{1,2})(?:\s*(?:-|\u2013|to)\s*(\d{1,2}))?\s*(business|working)?\s*days?\b", re.IGNORECASE)
-_SPAN_RE = re.compile(r"\b(?:in|within|next) \w+ (?:hours?|days?|weeks?)\b", re.IGNORECASE)
+_SPAN_RE = re.compile(r"\b(?:in|within|next) (?:the next )?(?:a )?(\w+) (hour|day|week)s?\b", re.IGNORECASE)
+_NUMBERS = {w: n for n, w in enumerate(
+    ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen"], 1)} | {"a": 1, "an": 1}
+_MONTH = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_MONTHS = {m: n for n, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+_DAY_MONTH_RE = re.compile(rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? {_MONTH}(?:,? (\d{{4}}))?(?![a-z\d])", re.IGNORECASE)
+_MONTH_DAY_RE = re.compile(rf"\b{_MONTH} (\d{{1,2}})(?:st|nd|rd|th)?(?:,? (\d{{4}}))?(?!\d|:\d| (?:hours?|days?|weeks?)\b)", re.IGNORECASE)
+_ISO_DAY_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
+_NUMERIC_DAY_RE = re.compile(r"(?<![\d./])(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?!\d)")
 _BEFORE_RE = re.compile(r"\b(?:\d+|a|one|two|three) (?:hours?|days?|weeks?) (?:before|prior|in advance|ahead)\b", re.IGNORECASE)
 _LINKISH_RE = re.compile(r"https?://\S+|www\.\S+|\S+@\S+|[<>\[\]{}]|\+?\d[\d\s().-]{8,}\d", re.IGNORECASE)
 
@@ -222,12 +231,44 @@ def ask_messages(item: dict[str, Any], found: list[Errand], user: str | None, no
     ]
 
 
+def _written_dates(text: str) -> list[tuple[int, int, int | None]]:
+    """(day, month, year or None) of every date the email writes out. 01/02/2027 can mean either, so it counts as both."""
+    out = [(int(m[1]), _MONTHS[m[2].lower()], int(m[3]) if m[3] else None) for m in _DAY_MONTH_RE.finditer(text)]
+    out += [(int(m[2]), _MONTHS[m[1].lower()], int(m[3]) if m[3] else None) for m in _MONTH_DAY_RE.finditer(text)]
+    out += [(int(m[3]), int(m[2]), int(m[1])) for m in _ISO_DAY_RE.finditer(text)]
+    for m in _NUMERIC_DAY_RE.finditer(text):
+        a, b, year = int(m[1]), int(m[2]), int(m[3]) + (2000 if len(m[3]) == 2 else 0)
+        out += [(a, b, year), (b, a, year)]
+    return out
+
+
 def _mentioned(day: date, text: str, sent: date) -> bool:
-    """Small models make up dates: a day counts only when the email has its number, its weekday, or says it is near."""
-    said = [rf"(?<!\d)0?{day.day}(?:st|nd|rd|th)?(?!\d)"]
-    if (away := (day - sent).days) <= 7:
-        said += [rf"\b{day:%A}\b", *{0: [r"\b(?:today|tonight)\b"], 1: [r"\btomorrow\b"]}.get(away, [])]
-    return any(re.search(p, text, re.IGNORECASE) for p in said) or (away <= 31 and bool(_SPAN_RE.search(text)))
+    """Small models make up dates: a day counts only when the email writes it, names its weekday, or says how near it is."""
+    dates, away = _written_dates(text), (day - sent).days
+    if any((d, m) == (day.day, day.month) and y in (None, day.year) for d, m, y in dates):
+        return True
+    if not any(d == day.day for d, _, _ in dates) and (away <= 31 or any(m == day.month for _, m, _ in dates)) and re.search(
+            rf"(?<![\d:]){day.day}(?:st|nd|rd|th)?(?!\d|:\d)", text):
+        return True  # only its number: "until the 11th", "3 to 5 March"
+    near = {0: r"\b(?:today|tonight)\b", 1: r"\btomorrow\b"}
+    if away <= 7 and re.search(rf"\b{day:%A}\b" + (f"|{near[away]}" if away in near else ""), text, re.IGNORECASE):
+        return True
+    for m in _SPAN_RE.finditer(text):
+        count = int(m[1]) if m[1].isdigit() else _NUMBERS.get(m[1].lower())
+        days = None if count is None else count * {"hour": 1 / 24, "day": 1, "week": 7}[m[2].lower()]
+        if away <= 14 if days is None else abs(away - days) <= 1:  # "in a few days" is no exact day
+            return True
+    return False
+
+
+_FILLER = frozenset(["the", "and", "for", "from", "with", "your", "our", "flight", "booking", "reservation", "stay", "plan", "subscription", "trial", "form", "invoice", "order", "refund"])
+
+
+def _copied(what: str, item: dict[str, Any]) -> bool:
+    """Whether the name's words are the email's own: a small model may answer with one it made up."""
+    text = f"{item.get('from') or ''} {email_text(item)}".lower()
+    words = [w for w in re.findall(r"\w+", what.lower()) if len(w) > 2 and w not in _FILLER]
+    return all((w[:-2] if len(w) > 5 else w) in text for w in words)  # "shoe" for "shoes" is fine
 
 
 def parse_answer(raw: Any, item: dict[str, Any], found: list[Errand], now: datetime, tz: tzinfo) -> Answer | None:
@@ -242,7 +283,9 @@ def parse_answer(raw: Any, item: dict[str, Any], found: list[Errand], now: datet
         confidence = max(0.0, min(1.0, float(raw.get("confidence") or 0.0)))
     except (TypeError, ValueError):
         confidence = 0.0
-    what = _name(raw.get("what")) or _name(re.sub(r"^(\s*(re|fwd?)\s*:)+", "", str(item.get("subject") or ""), flags=re.IGNORECASE))
+    what = _name(raw.get("what"))
+    if not what or not _copied(what, item):
+        what = _name(re.sub(r"^(\s*(re|fwd?)\s*:)+", "", str(item.get("subject") or ""), flags=re.IGNORECASE))
     today, day = now.astimezone(tz).date(), None
     sent = timing.parse_time(item.get("date"), tz) or now
     if errand.type_name == REFUND:
@@ -259,10 +302,27 @@ def parse_answer(raw: Any, item: dict[str, Any], found: list[Errand], now: datet
             return None
         day = today
     if errand.type_name == RESERVATION and _BEFORE_RE.search(email_text(item)):
+        if day is None and not _still_ahead(email_text(item), today):
+            return None
         day = None  # "free up to 24 hours before": models give the day of the stay as often as the last free one
     elif errand.type_name in NEED_A_DAY and day is None:
         return None
     return Answer(errand, what or "this", day, confidence)
+
+
+def _still_ahead(text: str, today: date) -> bool:
+    """Whether the email writes a day that hasn't passed. Without a year, one up to two months ago has passed."""
+    for d, month, year in _written_dates(text):
+        for y in (year,) if year else (today.year - 1, today.year, today.year + 1):
+            try:
+                day = date(y, month, d)
+            except ValueError:
+                continue
+            if year or day >= today - timedelta(days=60):
+                if today <= day <= today + MAX_AHEAD:
+                    return True
+                break
+    return False
 
 
 def _name(text: Any) -> str:
@@ -272,13 +332,17 @@ def _name(text: Any) -> str:
 
 def refund_day(text: str, sent: datetime, tz: tzinfo) -> date:
     """When to look whether the refund came: after the longest time the email gives."""
-    longest = max(((int(m[2] or m[1]), bool(m[3])) for m in _DAYS_RE.finditer(text)), default=(REFUND_DAYS, False))
-    day, left = sent.astimezone(tz).date(), min(longest[0], 60)
-    while left > 0:
-        day += timedelta(days=1)
-        if not longest[1] or day.weekday() < 5:
-            left -= 1
-    return day
+    start = sent.astimezone(tz).date()
+
+    def after(count: int, working: bool) -> date:
+        day, left = start, min(count, 60)
+        while left > 0:
+            day += timedelta(days=1)
+            if not working or day.weekday() < 5:
+                left -= 1
+        return day
+
+    return max((after(int(m[2] or m[1]), bool(m[3])) for m in _DAYS_RE.finditer(text)), default=after(REFUND_DAYS, False))
 
 
 # ---------------------------------------------------------------------------- the suggestion
@@ -315,8 +379,10 @@ def check_in_for_event(item: dict[str, Any], now: datetime, tz: tzinfo, quote: C
     if leaves is None or leaves <= now or leaves > now + MAX_AHEAD:
         return None
     local = leaves.astimezone(tz)
-    all_day = local.time() == timing.DAY_END
-    opens = datetime.combine(local.date() - timedelta(days=1), time(10, 0), tz) if all_day else local - CHECK_IN_OPENS
+    all_day = item["all_day"] if "all_day" in item else len(str(item.get("start"))) == len("2027-01-05")
+    # 24 real hours: subtracting from a local time would keep the clock time when the clocks change in between
+    opens = (datetime.combine(local.date() - timedelta(days=1), time(10, 0), tz) if all_day
+             else (leaves.astimezone(UTC) - CHECK_IN_OPENS).astimezone(tz))
     errand = BY_TYPE[CHECK_IN]
     what = quote(_name(item.get("summary")) or "your flight", 60)
     if opens <= now:
@@ -329,6 +395,13 @@ def check_in_for_event(item: dict[str, Any], now: datetime, tz: tzinfo, quote: C
     )
 
 
-def due_at(result: dict) -> str | None:
-    """The day the suggestion is about, for the decision when to tell it."""
-    return result["suggestion_action_details"].get("date")
+def due_at(result: dict, now: datetime, tz: tzinfo) -> str | None:
+    """By when the user has to know, for the decision to tell them now or in the brief. Only the day of a flight or a
+    renewal is known and it may be early that day, so it counts as due the day before; on the day itself, within the hour."""
+    details = result["suggestion_action_details"]
+    if not details.get("date") or details["action_type"] not in {CHECK_IN, RENEWAL}:
+        return details.get("date")
+    day = date.fromisoformat(details["date"])
+    if day <= now.astimezone(tz).date():
+        return (now + timedelta(hours=1)).isoformat()
+    return (day - timedelta(days=1)).isoformat()

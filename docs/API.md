@@ -1853,8 +1853,9 @@ It does not run during quiet hours and makes at most `proactivity.heartbeat_dail
 **Ready-made errands** (`proactivity.errands`, on unless proactivity is off; English emails for now) are small chores
 that hide in mail and calendar. Every new email is first checked by code (`proactivity/errands.py`), before the filter that
 drops automatic mail, because that is where most of them arrive. An email that may hold one gets one short question to the
-`fast` model, `{errand, what, day, confidence}`; everything else in the suggestion is written by code, so an email's text
-never becomes an instruction. A day counts only when the email names it, and a check-in, renewal or reservation without a
+`fast` model, `{errand, what, day, confidence}`; the suggestion and the task's rules are written by code.
+The only words of the email in them are a short name, copied from it and in quotes, its sender and its subject. A day counts
+only when the email names it, and a check-in, renewal or reservation without a
 day is dropped. An email without an errand goes on to the usual pipeline if the filter lets it through.
 
 | `suggestion_type` | Found in | What approving starts |
@@ -1868,9 +1869,10 @@ day is dropped. An email without an errand goes on to the usual pipeline if the 
 | `invoice_to_send` | A person asks for an invoice | Prepares it and shows it first |
 
 They are ordinary suggestions: learned thresholds, quiet hours, "now or in the brief" and dismissing all work the same, and
-nothing happens until one is approved. `action_details` carries `action_type`, `instructions`, `email_id`, `mail_app` and
-`date` (`YYYY-MM-DD`). Renewals and refunds that ask the user to phone a number to cancel are left out: that is how fake ones
-work.
+nothing happens until one is approved. `action_details` carries `action_type` and `instructions`; one from an email
+also `email_id` and `mail_app`, and `date` (`YYYY-MM-DD`) when the day is known. Renewals and refunds that ask the user to phone
+a number to cancel are how fake ones work: code leaves out the ones it recognizes and the model is told to, but neither
+catches them all.
 
 **Follow-ups** (`proactivity.followups`, on unless proactivity is off) notice dropped email threads in the email accounts
 listed in `followups.sources` (default `["gmail", "email_imap"]`; only accounts that are both listed and connected are read,

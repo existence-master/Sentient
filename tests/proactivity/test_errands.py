@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from sentient.config.schema import SentientConfig
-from sentient.proactivity import errands
+from sentient.proactivity import errands, timing
 from sentient.proactivity.service import similar
 from tests.proactivity.errand_emails import ERRANDS, LOOKALIKES, NOT_THIS, NOW, PLAIN, mail
 
@@ -105,19 +106,31 @@ def test_a_reservation_needs_a_deadline_it_really_names():
     found = answer(table, "reservation_to_cancel", day="2027-01-16", what="Osteria Lume")
     assert found.day is None  # the model gave the day of the dinner
     said_it = errands.suggestion_for(found, table, "gmail", lambda text, limit: f'"{text}"')
-    assert said_it["suggestion_description"] == 'Check whether you still need "Osteria Lume". Cancelling is still free'
+    assert said_it["suggestion_description"] == 'Check whether you still need "Osteria Lume". Free cancellation ends before it starts'
+    gone = {**table, "body": table["body"].replace("16 January", "3 January")}
+    assert answer(gone, "reservation_to_cancel") is None  # the dinner was yesterday
 
 
 @pytest.mark.parametrize("words, day, known", [
     ("by Thursday", "2027-01-07", True), ("by Thursday", "2027-01-08", False), ("tomorrow", "2027-01-05", True),
     ("tomorrow", "2027-01-06", False), ("in 3 days", "2027-01-07", True), ("in 3 days", "2027-06-07", False),
     ("on the 21st", "2027-01-21", True), ("order 2117", "2027-01-21", False),
+    ("on January 11, 2027", "2027-02-11", False), ("on 11 Jan", "2027-01-11", True), ("on 11.01.2027", "2027-01-11", True),
+    ("on 2027-01-11", "2028-01-11", False), ("at 21:00", "2027-01-21", False), ("from 3 to 5 March", "2027-03-03", True),
+    ("within two weeks", "2027-01-18", True), ("within two weeks", "2027-01-08", False), ("in a few days", "2027-01-08", True),
 ])
 def test_a_day_has_to_be_in_the_email(words, day, known):
     assert errands._mentioned(date.fromisoformat(day), words, NOW.date()) is known
 
 
+def test_a_name_has_to_be_the_emails_own():
+    renewal = ERRANDS[1][0]
+    assert answer(renewal, "subscription_renewal", day="2027-01-11", what="Pixelboard Professional plan").what == "Pixelboard Professional plan"
+    assert answer(renewal, "subscription_renewal", day="2027-01-11", what="Invented plan name").what == "Your annual plan renews soon"
+
+
 def test_refund_days():
+    assert errands.refund_day("usually 8 days, but allow up to 7 business days", NOW, UTC) == date(2027, 1, 13)
     assert errands.refund_day("within 5-7 business days", NOW, UTC) == date(2027, 1, 13)
     assert errands.refund_day("allow up to 14 days", NOW, UTC) == date(2027, 1, 18)
     assert errands.refund_day("soon", NOW, UTC) == date(2027, 1, 14)
@@ -128,6 +141,11 @@ async def test_an_old_refund_is_looked_at_today(app):
     app.fake.json_replies.append(said("refund_check", "refund", None))
     rec = await app.proactivity.process_event("gmail", "new_email", old, now=NOW)
     assert rec["suggestion"]["action_details"]["date"] == "2027-01-04"
+
+
+def test_two_meetings_of_one_name_are_not_one_suggestion():
+    assert not similar('"Design review" Thursday 10:00 is now in "Room B". Check your day for clashes?',
+                       '"Design review" Thursday 10:00 was cancelled. Check what else depended on it?')
 
 
 def test_two_refunds_are_two_suggestions():
@@ -165,6 +183,44 @@ async def test_flights_soon_past_all_day_and_other_events(app):
         assert errands.detect({"summary": summary}, "gcalendar") == []
     assert errands.detect(flight(NOW, status="cancelled"), "gcalendar") == []
     assert errands.detect(flight(NOW, declined=True), "gcalendar") == []
+
+
+def test_check_in_opens_24_real_hours_before():
+    oslo = ZoneInfo("Europe/Oslo")
+
+    def opens(start: str, **extra) -> str:
+        out = errands.check_in_for_event(flight(start, **extra), NOW, oslo, lambda text, limit: f'"{text[:limit]}"')
+        return out["suggestion_description"].split('"')[-1]
+
+    assert opens("2027-03-28T10:00:00+02:00") == " on Sat 27 Mar at 09:00"  # the clocks go forward in between
+    assert opens("2027-01-09T23:59:00+01:00", all_day=False) == " on Fri 8 Jan at 23:59"
+    assert opens("2027-01-09", all_day=True) == " on Fri 8 Jan at 10:00"
+
+
+def test_a_flight_or_renewal_counts_as_due_the_day_before():
+    """Only its day is known, and it may be at six in the morning: a brief that day could be too late."""
+    def due(kind: str, day: str | None) -> str | None:
+        return errands.due_at({"suggestion_action_details": {"action_type": kind, "date": day}}, NOW, UTC)
+
+    assert due("flight_check_in", "2027-01-05") == "2027-01-04" and due("subscription_renewal", "2027-01-11") == "2027-01-10"
+    assert due("flight_check_in", "2027-01-04") == "2027-01-04T10:00:00+00:00"
+    assert due("form_to_fill", "2027-01-07") == "2027-01-07" and due("form_to_fill", None) is None
+    brief = datetime(2027, 1, 5, 9, 0, tzinfo=UTC)
+    for day in ("2027-01-04", "2027-01-05"):
+        at = timing.parse_time(due("flight_check_in", day), UTC)
+        facts = timing.Facts(now=NOW, tz=UTC, next_brief=brief, due_at=at)
+        assert timing.decide(facts).outcome == timing.NOW
+
+
+async def test_a_moved_flight_retires_its_old_card_even_without_a_new_one(app):
+    first = await app.proactivity.process_event("gcalendar", "new_event", flight(NOW + timedelta(days=3)), now=NOW)
+    other = await app.proactivity.process_event("gcalendar", "new_event", {**flight(NOW + timedelta(days=4)), "id": "ev2"}, now=NOW)
+    moved = flight(NOW + timedelta(days=4), changed_from={"start": (NOW + timedelta(days=3)).isoformat()})
+    again = await app.proactivity.process_event("gcalendar", "updated_event", moved, now=NOW)
+    rows = {r["id"]: r["status"] for r in await app.store.fetchall("SELECT id, status FROM proactive_suggestions")}
+    assert rows[first["id"]] == "replaced"
+    if again is None and other is not None:  # the same words as the other flight's card, which stays
+        assert rows[other["id"]] == "pending"
 
 
 async def test_dismissing_a_kind_makes_it_rarer(app):
