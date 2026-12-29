@@ -34,6 +34,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from sentient import secrets
 from sentient.integrations import base as _base
 from sentient.integrations import google
 from sentient.integrations.base import IntegrationError, IntegrationPlugin
@@ -334,6 +335,7 @@ class IntegrationManager(Service):
             if changed:
                 await self.publish(plugin_id)
             return await self.integration(plugin_id)
+        secrets.remember_fields(fields)  # checking a login sends it before it is saved: hide it from errors already
         started = await p.begin_oauth(fields, self)
         if started is not None:
             return started

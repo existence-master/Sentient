@@ -43,9 +43,10 @@ UI_DIST = Path(__file__).resolve().parents[2] / "desktop" / "out" / "renderer"
 
 def create_app(sentient: SentientApp | None = None) -> FastAPI:
     # `serve --reload` runs this factory in a spawned worker that never ran the CLI's logging setup: give it a
-    # handler if it has none and put the secret filter on it (a no-op when the CLI already did, #178)
+    # handler if it has none and put the secret filter on it (a no-op when the CLI already did, #178). The level stays
+    # at WARNING, as it is without a handler: httpx logs whole request addresses at INFO
     if not logging.getLogger().handlers:
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     secrets.install_log_redaction()
 
     @asynccontextmanager

@@ -96,16 +96,26 @@ def remember(value: str | None) -> None:
         _known.add(value)
 
 
-def remember_fields(data: object) -> None:
-    """Note every string inside a JSON credential, so a single token field is hidden too (not just the whole blob)."""
-    if isinstance(data, str):
-        remember(data)
-    elif isinstance(data, dict):
-        for item in data.values():
-            remember_fields(item)
+# The fields of a saved login that hold a secret. The rest is ordinary text: an OAuth record also says
+# ``client_name: Sentient`` and ``grant_types: [refresh_token]``, and hiding those would garble every log line.
+_SECRET_FIELD = re.compile(
+    r"token|secret|passw|passphrase|credential|cookie|bearer|authorization|(?:^|[_-])(?:auth|key|pat|pwd)$|api_?key", re.I)
+_PLAIN_FIELD = re.compile(r"endpoint|token_type|methods?(?:_|$)|metadata|server|supported|expires|_ur[il]s?$", re.I)
+
+
+def remember_fields(data: object, field: str = "") -> None:
+    """Note the secret values inside a JSON credential, so a single token is hidden too (not just the whole blob)."""
+    if isinstance(data, dict):
+        for name, item in data.items():
+            remember_fields(item, str(name))
     elif isinstance(data, (list, tuple)):
         for item in data:
-            remember_fields(item)
+            remember_fields(item, field)
+    elif isinstance(data, str) and _SECRET_FIELD.search(field) and not _PLAIN_FIELD.search(field):
+        remember(data)
+        scheme, _, rest = data.partition(" ")
+        if scheme.lower() in ("bearer", "basic", "token"):  # an Authorization header: the token on its own too
+            remember(rest.strip())
 
 
 def redact(text: str) -> str:
