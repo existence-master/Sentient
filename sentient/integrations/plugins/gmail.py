@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from sentient.integrations import attachments as files
 from sentient.integrations import inbox, mail, redact
 from sentient.integrations.base import FeedBatch, IntegrationError, itool, manager_from
 from sentient.integrations.common import email_blocked, email_of, truncate
@@ -215,6 +216,36 @@ async def gmail_read_message(ctx: ToolContext, message_id: str) -> dict:
     h = _headers(msg)
     item.update({"cc": h.get("cc"), "reply_to": h.get("reply-to"), "attachments": _attachments(msg.get("payload") or {})})
     return item
+
+
+def _attached(payload: dict) -> list[dict]:
+    """The parts ``_attachments`` lists, in the same order, with where to get the bytes."""
+    out = []
+    for part in (payload or {}).get("parts") or []:
+        body = part.get("body") or {}
+        if part.get("filename"):
+            out.append({"filename": part["filename"], "mime": part.get("mimeType"), "size": body.get("size"),
+                        "id": body.get("attachmentId"), "data": body.get("data")})
+        out.extend(_attached(part))
+    return out
+
+
+@itool(PID, "gmail_read_attachment")
+async def gmail_read_attachment(ctx: ToolContext, message_id: str, attachment: str = "", max_chars: int = 20000) -> dict:
+    """Read an email's attachment as text: PDF, Word, CSV and text files. `attachment` is its file name from
+    gmail_read_message, or its number (1 is the first); leave it out when there is only one."""
+    mgr = manager_from(ctx)
+    msg = await gapi(ctx, PID, "GET", f"{API}/messages/{message_id}", params={"format": "full"})
+    filters, hide = await mgr.get_privacy_filters(PID), redact.enabled(mgr)
+    if email_blocked(normalize_message(msg, READ_BODY_CHARS, hide_codes=hide), filters):
+        return {"error": "This email is hidden by your privacy filters."}
+    file = files.pick(_attached(msg.get("payload") or {}), attachment)
+    files.check_size(file)
+    data = file["data"]
+    if not data and file["id"]:
+        data = (await gapi(ctx, PID, "GET", f"{API}/messages/{message_id}/attachments/{file['id']}")).get("data")
+    email = normalize_message(msg, READ_BODY_CHARS, hide_codes=False)
+    return await files.read(file, _b64decode(data or ""), email=email, filters=filters, hide_codes=hide, max_chars=max_chars)
 
 
 @itool(PID, "gmail_read_thread")
@@ -605,7 +636,7 @@ class GmailPlugin(GooglePlugin):
     privacy_kind = "email"
     feed_kind = "gmail_history"
     triggers = [{"event": "new_email", "label": "New email"}]
-    tools = [gmail_search, gmail_get_unread, gmail_get_latest, gmail_read_message, gmail_read_thread, gmail_send,
+    tools = [gmail_search, gmail_get_unread, gmail_get_latest, gmail_read_message, gmail_read_attachment, gmail_read_thread, gmail_send,
              gmail_reply, gmail_forward, gmail_create_draft, gmail_list_labels, gmail_modify_labels, gmail_mark_read,
              gmail_mark_unread, gmail_archive, gmail_trash, gmail_restore]
 

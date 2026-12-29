@@ -8,6 +8,7 @@ format.
 from __future__ import annotations
 
 import logging
+import zipfile
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -17,6 +18,7 @@ TEXT_SUFFIXES = {
     ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".c", ".cpp", ".h", ".cs", ".go", ".rs", ".rb",
     ".php", ".sh", ".ps1", ".sql", ".ini", ".toml", ".cfg", ".log", ".ics", ".eml", ".srt", ".vtt",
 }
+MAX_UNPACKED = 300 * 1024 * 1024  # a small Word file can be made to unpack to gigabytes
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
 
@@ -49,8 +51,23 @@ def extract_text(path: Path, max_chars: int = 200_000) -> str:
     elif suffix == ".docx":
         import docx
 
+        with zipfile.ZipFile(path) as zf:
+            if sum(i.file_size for i in zf.infolist()) > MAX_UNPACKED:
+                raise ValueError("this Word file unpacks to far more than a document holds")
         d = docx.Document(str(path))
-        text = "\n".join(p.text for p in d.paragraphs)
+        lines: list[str] = []
+        for block in d.iter_inner_content():  # in reading order: forms and invoices keep their words in tables
+            if hasattr(block, "rows"):
+                for row in block.rows:
+                    cells: list[str] = []
+                    for cell in row.cells:
+                        said = " ".join(cell.text.split())
+                        if not cells or cells[-1] != said:  # a merged cell comes once per column it covers
+                            cells.append(said)
+                    lines.append(" | ".join(cells))
+            else:
+                lines.append(block.text)
+        text = "\n".join(lines)
     else:
         raise ValueError(f"cannot read {suffix or 'this'} files as text")
     if len(text) > max_chars:
