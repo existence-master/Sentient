@@ -153,18 +153,38 @@ class Worker:
                 pool.submit(self._run, fn, req, body)
 
 
+def private_streams() -> tuple[BinaryIO, BinaryIO]:
+    """The pipes to the engine, on file descriptors nothing else knows.
+
+    Libraries print, and only frames may go to the engine, so fd 1 becomes stderr. And fd 0 becomes an empty file:
+    on Windows, asking anything about a pipe waits until a read on it is over, and a library does ask about the
+    standard input while it loads. It would hang for as long as this program waits for the next request.
+    """
+    reader, writer = os.fdopen(os.dup(0), "rb"), os.fdopen(os.dup(1), "wb")
+    empty = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+    os.dup2(2, 1)
+    if sys.platform == "win32":  # what GetStdHandle gives to libraries with a C runtime of their own
+        import ctypes
+        import msvcrt
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        for number, fd in ((-10, 0), (-11, 1)):
+            kernel32.SetStdHandle(ctypes.c_ulong(number & 0xFFFFFFFF), ctypes.c_void_p(msvcrt.get_osfhandle(fd)))
+    sys.stdin, sys.stdout = open(os.devnull, encoding="utf-8"), sys.stderr  # noqa: SIM115
+    return reader, writer
+
+
 def main() -> None:
     if sys.stdin is None or sys.stdin.isatty():
         sys.stderr.write("sentient-speech is a part of Sentient and only works when Sentient starts it.\n")
         raise SystemExit(64)
-    # Libraries print; only frames may go to the engine. Keep the real stdout for them and point fd 1 at stderr.
-    writer = os.fdopen(os.dup(1), "wb")
-    os.dup2(2, 1)
-    sys.stdout = sys.stderr
+    reader, writer = private_streams()
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING, format="%(message)s")
     code = 0
     try:
-        Worker(sys.stdin.buffer, writer).serve()
+        Worker(reader, writer).serve()
     except ProtocolError as exc:
         log.error("%s", exc)
         code = 65

@@ -48,6 +48,9 @@ a = Analysis(  # noqa: F821
         "torch", "torchaudio", "transformers", "tensorflow", "hf_xet", "onnxruntime.quantization",
         "onnxruntime.transformers", "onnxruntime.tools", "onnx", "scipy", "pandas", "matplotlib", "sympy", "PIL",
         "tkinter", "_tkinter", "IPython", "pytest", "_pytest", "setuptools", "pkg_resources",
+        # optional parts of the packages above that only matter online
+        "aiohttp", "uvloop", "winloop", "cryptography", "OpenSSL", "pydantic", "pydantic_core", "fastapi", "starlette",
+        "uvicorn", "gradio",
     ],
     noarchive=False,
     optimize=0,

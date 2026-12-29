@@ -3,8 +3,10 @@
 import asyncio
 import io
 import os
+import subprocess
 import sys
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -218,3 +220,38 @@ def test_the_program_package_stays_light():
                          env={**os.environ, "PYTHONPATH": os.getcwd()})
     assert out.stdout.strip() == str(["sentient", "sentient.speech", "sentient.speech.engines", "sentient.speech.protocol",
                                       "sentient.speech.worker"]), out.stderr
+
+
+def test_a_library_may_look_at_the_standard_streams_while_the_program_waits():
+    """On Windows a question about the stdin pipe waits for the read on it, and DLLs ask while they load: the finished
+    program hung on its first request."""
+    code = """
+import ctypes, os, sys, threading
+sys.path.insert(0, sys.argv[1])
+from sentient.speech import worker
+reader, writer = worker.private_streams()
+threading.Thread(target=reader.read, args=(1,), daemon=True).start()
+threading.Event().wait(0.3)
+print("a library prints")
+os.write(1, b"so does its C code")
+if sys.platform == "win32":
+    k = ctypes.WinDLL("kernel32")
+    k.GetStdHandle.restype = ctypes.c_void_p
+    for number in (-10, -11):
+        k.GetFileType(ctypes.c_void_p(k.GetStdHandle(ctypes.c_ulong(number & 0xFFFFFFFF))))
+os.fstat(0)
+assert os.read(0, 1) == b""
+writer.write(b"frame")
+writer.flush()
+os._exit(0)
+"""
+    root = str(Path(__file__).parents[2])
+    child = subprocess.Popen([sys.executable, "-c", code, root], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+    try:
+        assert child.wait(timeout=30) == 0, child.stderr.read()
+        assert child.stdout.read() == b"frame"
+    finally:
+        child.kill()
+        for stream in (child.stdin, child.stdout, child.stderr):
+            stream.close()

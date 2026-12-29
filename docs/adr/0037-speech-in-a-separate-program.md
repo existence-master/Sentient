@@ -49,4 +49,4 @@ load compiled packages they weren't built with. Installing Python packages on th
 and hundreds of files from PyPI instead of one that we checked. A local web server in the program: another open port to
 protect. Signing packs with our own key instead of putting the SHA-256 in: a key to guard, and it would allow any
 signed pack, not only the matching one. Downloading the model separately to save it on updates: two downloads that can
-each fail, for a file that is half of the pack; it can still be done later.
+each fail, for a file that is about half of the pack; it can still be done later.

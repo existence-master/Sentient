@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import logging
 import platform
 import re
 import shutil
@@ -84,7 +85,8 @@ async def add_model() -> None:
 
 def make_pack() -> tuple[Path, PackInfo]:
     """Zip the folder. PyInstaller also links libraries into the top folder. The pack holds no links: on Linux they
-    aren't needed (each library names its own folder), on macOS they become the files they point to."""
+    aren't needed (each library names its own folder), on macOS they become the files they point to. Links to folders
+    are only inside Python.framework, whose real folder is Versions/3.12."""
     version = app_version()
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir(parents=True)
@@ -94,7 +96,7 @@ def make_pack() -> tuple[Path, PackInfo]:
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_LZMA) as zf:
         for path in sorted(BUNDLE.rglob("*")):
             if path.is_dir():
-                if path.is_symlink():
+                if path.is_symlink() and "Python.framework" not in path.parts:
                     raise SystemExit(f"{path} links to a folder, which the pack can't hold")
                 continue
             if path.is_symlink():
@@ -175,6 +177,7 @@ async def check(archive: Path, info: PackInfo) -> None:
 
 def main() -> int:
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    logging.basicConfig(level=logging.INFO, format="[speech] %(name)s: %(message)s")  # what the program prints
     started = time.perf_counter()
     freeze()
     asyncio.run(add_model())
