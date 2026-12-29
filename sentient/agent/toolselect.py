@@ -59,7 +59,13 @@ _STOP = {
 
 # Trigger phrases for capabilities small embedding models match poorly. Keys are tool-name prefixes, so
 # the boost applies to whichever plugin registers those tools.
+_MAIL = (
+    "email", "emails", "emailed", "e-mail", "e-mails", "e-mailed", "mail", "mails", "mailed", "inbox", "unread",
+    "attachment", "attachments", "attached", "sent me", "sent us", "sent over",
+)
 TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
+    "gmail_": _MAIL,
+    "email_imap_": _MAIL,
     "browser_": (
         "browser", "website", "web site", "webpage", "web page", "site", "log in", "login", "sign in", "signed in",
         "click", "fill in", "fill out", "form", "checkout", "portal", "url", "http", "https", "www", "book a",
