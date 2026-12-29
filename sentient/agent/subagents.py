@@ -154,15 +154,24 @@ def _row(r: Any, *, events: bool = True) -> dict:
 
 def _files_from(result: Any) -> list[str]:
     """The files one of the subagent's own tool calls saved, relative to the files folder: any result whose ``path``
-    is inside the files folder, plus a script run's ``files_created``. Read from its results rather than by
-    comparing the folder before and after, so helpers running at once never report each other's files (#94)."""
+    is inside the files folder, a script run's ``files_created``, and the browser's screenshot (``file``) and
+    ``downloads``, which are relative names and count only when the file is there (#497). Read from its results rather
+    than by comparing the folder before and after, so helpers running at once never report each other's files (#94)."""
     if not isinstance(result, dict):
         return []
     names: list[str] = []
+    root = paths.files_dir().resolve()
     path = result.get("path")
     if isinstance(path, str) and Path(path).is_absolute():
         with contextlib.suppress(OSError, ValueError):
-            names.append(Path(path).resolve().relative_to(paths.files_dir().resolve()).as_posix())
+            names.append(Path(path).resolve().relative_to(root).as_posix())
+    downloads = result.get("downloads")
+    for name in [result.get("file"), *(downloads if isinstance(downloads, list) else [])]:
+        if isinstance(name, str) and name and not Path(name).is_absolute():
+            with contextlib.suppress(OSError, ValueError):
+                saved = (root / name).resolve()
+                if saved.is_file():
+                    names.append(saved.relative_to(root).as_posix())
     names += [n for n in result.get("files_created") or [] if isinstance(n, str)]
     return names
 

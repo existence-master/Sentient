@@ -342,8 +342,14 @@ def test_the_browser_send_keeps_its_own_card_rule():
 
     typing = JsonSchemaTool(name="browser_type", description="", fn=fn, input_schema={}, risk=Risk.write, plugin="browser")
     typing.exfiltrates = True
-    assert sensitive.check(typing, Risk.write, {"text": "SSN 123-45-6789"}) == sensitive.Check()  # as before
-    assert sensitive.check(typing, Risk.send, {"text": CARD}) == sensitive.Check()  # the browser refuses this itself
+    typing.refuses_fn = lambda args, ctx: sensitive.looks_like_card_number(args["text"])
+    for risk in (Risk.write, Risk.send):  # plain typing already reaches the page's scripts (#600)
+        said = sensitive.check(typing, risk, {"text": "SSN 123-45-6789"}).warning
+        assert said == ("This includes a US Social Security number ending 6789. "
+                        "Sentient always asks before typing that into a web page.")
+        assert sensitive.check(typing, risk, {"text": CARD}) == sensitive.Check()  # the browser refuses this itself
+        assert sensitive.check(typing, risk, {"text": "Flat 12, ring 98765 43210"}) == sensitive.Check()
+    typing.refuses_fn = lambda args, ctx: 1 / 0  # can't tell: ask
+    assert sensitive.check(typing, Risk.write, {"text": "SSN 123-45-6789"}).warning
     dotted = {"text": "4242.4242.4242.4242"}  # the browser doesn't recognise this one, so it is asked about
     assert "card number ending 4242" in sensitive.check(typing, Risk.send, dotted).warning
-    assert "Social Security" in sensitive.check(typing, Risk.send, {"text": "SSN 123-45-6789"}).warning

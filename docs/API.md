@@ -590,6 +590,8 @@ when `openai_api.allow_memory` is on too (below).
 - Errors carry `x-should-retry: false`, so OpenAI's SDKs don't retry a failed turn and run its tools again.
 - The chat list marks these chats "From another app (API)", and Activity says
   `From another app (API), in the chat "<name>"` for what they did.
+- The window's Retry never sends a message with this `name` again, nor any saved message of a chat started over MCP:
+  sent from the window, it would count as the user's own words (#594).
 
 ---
 
@@ -2785,8 +2787,10 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
 - `refusal` (a value Sentient keeps in the keychain) is the call's `{error}`; it never becomes a question.
   `sensitive.holds_saved_secret(arguments)` decides it, and is always false until the register of known secrets
   (#178) is there.
-- Browser tools keep their own rules for typing into a page; a browser action that sends (effective risk `send`) is
-  also checked. A card number the browser refuses by itself isn't asked about first.
+- `browser_type` is checked too, whether or not it submits, because typing already reaches the page's scripts (#600):
+  its warning ends `"Sentient always asks before typing that into a web page."` What the browser refuses by itself (a
+  card number anywhere, anything in a password, card or ID field) isn't asked about first: the tool says so with
+  `Tool.refuses_fn` and must then keep to it, also when the page changes in between.
 
 ### Previews, undo windows and the trash (#142, ADR 0026)
 - **Preview.** `approval_request.preview`, `undo_window.preview` and a task's approval question
@@ -3277,7 +3281,11 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   `payload.subagent_id`. Text is a short, link-free summary. Buttons are replaced by the outcome when pressed, or when
   `notification.updated` shows the plan/suggestion was handled elsewhere. A background subagent (`subagent.updated`,
   `background: true`, `completed`/`error`) whose session belongs to a paired chat sends its summary to that chat once.
-  The Daily Brief (`kind: "brief"`, `payload.status: "active"`) is sent as its sections and lines, with links.
+  A follow-up shows its whole draft with its links, because **Approve** sends exactly that text (card and ID numbers in it
+  are still masked).
+  The Daily Brief (`kind: "brief"`, `payload.status: "active"`) is sent as its sections and lines, with links. The
+  suggestions it kept (`section: "held"`) follow it, each as its own message with **Approve** / **Dismiss** (#596), and the
+  brief says how many. One that couldn't be sent is listed as a plain line after them. With `channels.deliver_suggestions` off they are lines in the brief, without buttons.
   A "Make this a rule?" proposal (`rule_proposal.updated`, section 2) made in a paired chat goes back to that chat
   (whatever `deliver` says) with **Make it a rule** / **Not now** (`rp:a:<id>` / `rp:d:<id>`).
   Toggles: `channels.deliver_task_results`, `deliver_plans`, `deliver_suggestions`, `deliver_subagents`, `deliver_briefs`,

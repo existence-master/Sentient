@@ -40,7 +40,7 @@ from sentient.channels.store import ChannelStore
 from sentient.channels.telegram import TelegramChannel
 from sentient.channels.whatsapp import WhatsAppChannel
 from sentient.memory.forget import forget as forget_learned
-from sentient.proactivity.brief import DailyBrief
+from sentient.proactivity.brief import HELD, DailyBrief
 from sentient.services import Service
 from sentient.tasks.delivery import WHATSAPP_SELF
 from sentient.tools.rules import RULE_TITLES
@@ -467,6 +467,8 @@ class ChannelService(Service):
                 return None
             if payload.get("status", "pending") != "pending":
                 return None
+            if payload["suggestion"].get("follow_up"):  # Approve sends this draft as it is: show all of it, links too
+                message = str(note.get("message") or "").strip()
             md = f"**{title or 'Suggestion'}**\n{message}"
             return md, [[Button("Approve", f"sg:a:{nid}", "success"), Button("Dismiss", f"sg:d:{nid}", "secondary")]]
         if kind == "brief":
@@ -629,6 +631,59 @@ class ChannelService(Service):
             request=request_stamp(payload),
         )
 
+    async def _kept_suggestions(self, note: dict) -> list[dict]:
+        """The notifications of the suggestions a brief kept that can still be answered (#574, #596): in a chat each
+        one follows the brief as its own message, with its buttons."""
+        brief = (note.get("payload") or {}).get("brief")
+        if note.get("kind") != "brief" or not isinstance(brief, dict) or not self.app.config.channels.deliver_suggestions:
+            return []
+        found = [
+            await self.app.notifications.get(str(i["notification_id"]))
+            for i in brief.get("items") or [] if i.get("section") == HELD and i.get("notification_id")
+        ]
+        return [n for n in found if n and (n.get("payload") or {}).get("status", "pending") == "pending"]
+
+    @staticmethod
+    def _without_kept(note: dict) -> dict:
+        """The brief as a chat gets it when its kept suggestions follow: one line says so instead of listing them. It
+        gives no number: one answered in the app meanwhile isn't sent any more."""
+        brief = note["payload"]["brief"]
+        items = [*(i for i in brief["items"] if i.get("section") != HELD), {"section": HELD, "text": "What's still open follows below."}]
+        return {**note, "payload": {**note["payload"], "brief": {**brief, "items": items}}}
+
+    async def _send_kept(self, ch: Channel, chat: dict, kept: list[dict], *, reason: str) -> None:
+        missed: list[str] = []  # the brief only says how many there are, so one that didn't arrive is listed after them
+        for listed in kept:
+            note = await self.app.notifications.get(str(listed["id"]))
+            if note is None or (note.get("payload") or {}).get("status", "pending") != "pending":
+                continue  # answered in the app while the messages before it were sent
+            masked = masked_note(note)
+            formatted = await self.format_notification(masked)
+            if formatted is None:
+                continue
+            md, buttons = mask(formatted[0]), formatted[1]
+            what, ref, error = self._what(note), self._source_ref(note), None
+            try:
+                ids = await ch.send_markdown(chat["chat_id"], md, buttons)
+            except Exception as exc:
+                log.warning("delivering to %s failed: %s", ch.id, ch.redact(str(exc)))
+                error = self._delivery_error(ch, exc)
+                suggestion = (masked.get("payload") or {}).get("suggestion") or {}  # masked as a whole: another field
+                missed.append(summary_text(mask(str(suggestion.get("description") or masked.get("title") or "")), 200))  # may name the number
+            else:
+                ch.publish_message(chat["chat_id"], None, "out", md)
+                if ids:
+                    self._delivered.setdefault(str(note["id"]), []).append((ch.id, chat["chat_id"], ids[-1]))
+            await self.record_delivery(ch, chat, md, what=what, reason=reason, ref=ref, error=error)
+        if missed:
+            md = "Answer these in Sentient, they couldn't be sent with buttons:\n" + "\n".join(f"- {m}" for m in missed)
+            try:
+                await ch.send_markdown(chat["chat_id"], md)
+            except Exception as exc:  # the chat can't be reached at all; the suggestions wait in the app
+                log.warning("delivering to %s failed: %s", ch.id, ch.redact(str(exc)))
+            else:
+                ch.publish_message(chat["chat_id"], None, "out", md)
+
     async def deliver_notification(self, note: dict) -> int:
         if self.is_approval(note) and getattr(self.app, "presence", None) is not None and self.app.presence.in_app():
             if note.get("id") and not (note.get("payload") or {}).get("status"):
@@ -641,6 +696,9 @@ class ChannelService(Service):
         if where == "desktop":
             return 0
         chosen = isinstance(where, list)
+        kept = await self._kept_suggestions(note)
+        if kept:
+            note = self._without_kept(note)
         # nobody is asked before a delivery, so a card, bank or ID number in it stays in the app (#575): masked before it
         # is formatted (buttons, names of fields) and after (a task's summary is looked up while formatting)
         formatted = await self.format_notification(masked_note(note), chosen=chosen)
@@ -700,6 +758,7 @@ class ChannelService(Service):
                     # delivery before they answer it (#443, the same ownership rule as #139/#337)
                     self._approval_notes[str(payload["approval_id"])] = str(note["id"])
             await self.record_delivery(ch, chat, md, what=what, reason=reason, ref=ref)
+            await self._send_kept(ch, chat, kept, reason=reason)
         return sent
 
     async def update_delivered(self, note: dict) -> None:
