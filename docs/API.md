@@ -2785,8 +2785,10 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
 - `refusal` (a value Sentient keeps in the keychain) is the call's `{error}`; it never becomes a question.
   `sensitive.holds_saved_secret(arguments)` decides it, and is always false until the register of known secrets
   (#178) is there.
-- Browser tools keep their own rules for typing into a page; a browser action that sends (effective risk `send`) is
-  also checked. A card number the browser refuses by itself isn't asked about first.
+- `browser_type` is checked too, whether or not it submits, because typing already reaches the page's scripts (#600):
+  its warning ends `"Sentient always asks before typing that into a web page."` What the browser refuses by itself (a
+  card number anywhere, anything in a password, card or ID field) isn't asked about first: the tool says so with
+  `Tool.refuses_fn` and must then keep to it, also when the page changes in between.
 
 ### Previews, undo windows and the trash (#142, ADR 0026)
 - **Preview.** `approval_request.preview`, `undo_window.preview` and a task's approval question

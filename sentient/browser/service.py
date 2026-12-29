@@ -247,6 +247,7 @@ class BrowserService(Service):
         self._snap: dict | None = None  # {"page", "url", "refs": {ref: element descriptor}}
         self._focused: dict | None = None
         self._risk_evals: dict[tuple[str, str], tuple[float, Risk]] = {}
+        self._unasked: set[tuple[str, int]] = set()  # (ref, hash of the text) not asked about: it would be refused (#600)
         self._dialogs: list[str] = []
         self._accept_confirm = False
         self._lock = asyncio.Lock()       # one browser action at a time
@@ -1411,6 +1412,21 @@ class BrowserService(Service):
         self._risk_evals[(kind, key)] = (now, risk)
         return risk
 
+    def refuses_typing(self, arguments: dict | None) -> bool:
+        """True when ``type`` refuses this call whatever the user says, from the last snapshot (called before approvals):
+        a card number, or a password, card or ID field. The page can change before the call runs, so a call that was not
+        asked about because of its field is remembered, and ``type`` keeps to the refusal (#600)."""
+        args = arguments or {}
+        text, ref = str(args.get("text") or ""), _clean_ref(args.get("ref"))
+        if safety.looks_like_card_number(text):
+            return True
+        decided = (ref or "", hash(text))
+        self._unasked.discard(decided)
+        if not ref or not safety.sensitive_field((self._snap or {}).get("refs", {}).get(ref)):
+            return False
+        self._unasked.add(decided)
+        return True
+
     def link_for(self, arguments: dict | None) -> str:
         """Where clicking this element (from the last snapshot) goes: its link as a full address, else ""."""
         ref = _clean_ref((arguments or {}).get("ref"))
@@ -1708,12 +1724,17 @@ class BrowserService(Service):
     async def type(self, ctx: Any, ref: str, text: str, submit: bool = False) -> dict:
         async with self._lock:
             downloads_before = self._download_tasks.copy()
+            decided = (_clean_ref(ref) or "", hash(text))
+            unasked = decided in self._unasked
+            self._unasked.discard(decided)
             page, loc, info = await self._locate(ctx, ref)
             kind = safety.sensitive_field(info) or safety.sensitive_field(info.get("live"))
             if kind:
                 return safety.needs_user(kind)
             if safety.looks_like_card_number(text):
                 return safety.needs_user("card number")
+            if unasked:
+                raise BrowserError("The page changed, so nothing was typed. Call browser_snapshot again to get fresh refs.")
             live_risk = safety.type_risk(info, submit) if self.app.config.browser.confirm_purchases else Risk.write
             refusal = self._guard("type", info["ref"], live_risk)
             if refusal:

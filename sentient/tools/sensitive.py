@@ -363,7 +363,7 @@ def _masked(value: Any, key: str, again: Callable[[str], str]) -> Any:
     return value
 
 
-def warning(findings: list[Finding]) -> str:
+def warning(findings: list[Finding], doing: str = "sending that") -> str:
     """What was found, as one plain sentence for the approval card, else ""."""
     if not findings:
         return ""
@@ -373,7 +373,7 @@ def warning(findings: list[Finding]) -> str:
     if len(findings) > 3:
         said.append(f"{len(findings) - 3} more")
     listed = f"{', '.join(said[:-1])} and {said[-1]}" if len(said) > 1 else said[0]
-    return f"This {'looks like' if unsure else 'includes'} {listed}. Sentient always asks before sending that."
+    return f"This {'looks like' if unsure else 'includes'} {listed}. Sentient always asks before {doing}."
 
 
 # ----------------------------------------------------------------------------- outgoing calls
@@ -392,9 +392,18 @@ def check(tool: Tool, risk: Risk, arguments: dict | None, ctx: Any = None) -> Ch
     if holds_saved_secret(arguments):
         return Check(refusal=SECRET_REFUSAL)
     found = find_in(arguments)
-    if tool.plugin == "browser":
-        # typing into a page keeps the browser's own rules (browser/safety.py); a send (a message box) is checked. A card
-        # number the browser refuses itself needs no question first: its yes would do nothing.
-        refused = looks_like_card_number(str((arguments or {}).get("text") or ""))
-        found = [f for f in found if not (refused and f.kind == CARD)] if Risk(risk) >= Risk.send else []
-    return Check(warning=warning(found))
+    if found and _refused_anyway(tool, arguments, ctx):
+        return Check()
+    # typing reaches the page's scripts at once, so it asks before that and not when the form is sent (#600)
+    typing = tool.plugin == "browser" and tool.name == "browser_type"
+    return Check(warning=warning(found, "typing that into a web page" if typing else "sending that"))
+
+
+def _refused_anyway(tool: Tool, arguments: dict | None, ctx: Any) -> bool:
+    """The tool won't do this call whoever says yes (a card number typed into a page), so asking first is no use."""
+    if tool.refuses_fn is None:
+        return False
+    try:
+        return bool(tool.refuses_fn(arguments or {}, ctx))
+    except Exception:
+        return False

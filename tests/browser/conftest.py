@@ -37,6 +37,8 @@ INDEX = """<!doctype html><html><head><title>Test Shop</title></head><body>
   <form id="checkout" onsubmit="return false">
     <label>Card number <input name="cardnumber" autocomplete="cc-number"></label>
     <label>Coupon <input name="coupon"></label>
+    <label>Details <input name="details" id="details"></label>
+    <label>Passport no. <input name="passport"></label>
     <button type="submit">Place order</button>
   </form>
   <div style="height:3000px">spacer</div>

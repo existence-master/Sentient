@@ -7,6 +7,7 @@ import re
 
 from sentient import paths
 from sentient.browser import tools as bt
+from sentient.tools import sensitive
 from sentient.tools.base import Risk
 from tests.browser.conftest import make_ctx
 
@@ -90,6 +91,41 @@ async def test_open_direct_download_is_reported_as_normal_result(browser, site):
     assert download_paths == ["downloads/direct-report.txt"]
     saved = paths.files_dir() / download_paths[0]
     assert saved.read_text(encoding="utf-8") == "Direct browser-open download test.\n"
+
+
+async def test_an_id_number_asks_before_it_is_typed(browser, site):
+    """#600: in any field, whatever the mode. Not where the browser refuses anyway, and then it does refuse."""
+    app = browser.app
+    app.config.tools.approvals.mode = "off"
+    ctx = make_ctx(app)
+    text = (await bt.browser_open.call(ctx, {"url": f"{site}/index.html"}))["text"]
+    details, passport = ref_of(text, r'textbox "Details"'), ref_of(text, r'textbox "Passport no\.')
+    ssn, card = "SSN 123-45-6789", "4111 1111 1111 1111"
+
+    def asks(ref: str, typed: str) -> str:
+        return sensitive.check(bt.browser_type, Risk.write, {"ref": ref, "text": typed}, ctx).warning
+
+    assert "ending 6789" in asks(details, ssn) and "123-45" not in asks(details, ssn)
+    assert "ending 3000" in asks(details, "DE89 3704 0044 0532 0130 00")
+    for ordinary in ("Two blue notebooks, please", "Order 112-1234567-1234567", "+91 98765 43210"):
+        assert not asks(details, ordinary)
+    assert not asks(details, card)
+    assert "card" in (await bt.browser_type.call(ctx, {"ref": details, "text": card}))["error"]
+    assert not asks(passport, ssn)
+    assert "ID number" in (await bt.browser_type.call(ctx, {"ref": passport, "text": ssn}))["error"]
+
+    # the page swaps in an ordinary field after nobody was asked: still not typed
+    page = await browser._page(ctx)
+    assert not asks(passport, ssn)
+    await page.evaluate("""ref => {
+        const [old, plain] = [document.querySelector(`[data-sentient-ref="${ref}"]`), document.querySelector('#details')]
+        old.removeAttribute('data-sentient-ref'); plain.setAttribute('data-sentient-ref', ref)
+    }""", passport)
+    browser._snap["refs"][passport] = {"name": "Details", "role": "textbox"}
+    assert "page changed" in (await bt.browser_type.call(ctx, {"ref": passport, "text": ssn}))["error"]
+    assert await page.input_value("#details") == ""
+    assert asks(passport, ssn)  # and the next try asks
+    assert (await bt.browser_type.call(ctx, {"ref": passport, "text": ssn}))["ok"]  # after a yes
 
 
 async def test_safety_in_real_pages(browser, site):
