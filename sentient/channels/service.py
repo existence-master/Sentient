@@ -641,11 +641,11 @@ class ChannelService(Service):
         return [n for n in found if n and (n.get("payload") or {}).get("status", "pending") == "pending"]
 
     @staticmethod
-    def _without_kept(note: dict, count: int) -> dict:
-        """The brief as a chat gets it when its kept suggestions follow: one line says so instead of listing them."""
+    def _without_kept(note: dict) -> dict:
+        """The brief as a chat gets it when its kept suggestions follow: one line says so instead of listing them. It
+        gives no number: one answered in the app meanwhile isn't sent any more."""
         brief = note["payload"]["brief"]
-        said = "One suggestion, just below." if count == 1 else f"{count} suggestions, just below."
-        items = [*(i for i in brief["items"] if i.get("section") != HELD), {"section": HELD, "text": said}]
+        items = [*(i for i in brief["items"] if i.get("section") != HELD), {"section": HELD, "text": "What's still open follows below."}]
         return {**note, "payload": {**note["payload"], "brief": {**brief, "items": items}}}
 
     async def _send_kept(self, ch: Channel, chat: dict, kept: list[dict], *, reason: str) -> None:
@@ -695,7 +695,7 @@ class ChannelService(Service):
         chosen = isinstance(where, list)
         kept = await self._kept_suggestions(note)
         if kept:
-            note = self._without_kept(note, len(kept))
+            note = self._without_kept(note)
         # nobody is asked before a delivery, so a card, bank or ID number in it stays in the app (#575): masked before it
         # is formatted (buttons, names of fields) and after (a task's summary is looked up while formatting)
         formatted = await self.format_notification(masked_note(note), chosen=chosen)

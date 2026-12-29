@@ -186,7 +186,7 @@ async def test_kept_suggestions_follow_the_brief_and_each_is_answered_once(tg, m
         tg.app, _kept("Save the plant ideas"), _kept("File the receipt"), _kept("Book the room"))
     await until(lambda: len(tg.api.button_messages()) == 3)
     brief = next(p["text"] for p in tg.api.sent("sendMessage") if "Your Evening Brief" in p["text"])
-    assert "09:30 Design review" in brief and "3 suggestions, just below." in brief and "plant ideas" not in brief
+    assert "09:30 Design review" in brief and "What's still open follows below." in brief and "plant ideas" not in brief
     one, two, three = tg.api.button_messages()
     assert "Save the plant ideas" in one["text"] and "File the receipt" in two["text"]
     assert [b["callback_data"] for b in one["reply_markup"]["inline_keyboard"][0]] == [f"sg:a:{first['id']}", f"sg:d:{first['id']}"]
@@ -240,7 +240,7 @@ async def test_a_suggestion_answered_while_the_brief_is_sent_is_not_asked_again(
     real, kept = tg.ch.send_markdown, []
 
     async def slow(chat_id, md, buttons=None, **kw):
-        if "just below" in md:
+        if "still open" in md:
             note = await tg.app.notifications.get(kept[0]["id"])
             await tg.app.notifications.update_payload(note["id"], {**note["payload"], "status": "dismissed"})
         return await real(chat_id, md, buttons, **kw)
@@ -284,7 +284,7 @@ async def test_only_suggestions_still_open_follow_the_brief(tg, monkeypatch):
     await _brief_with_kept(tg.app, _kept("Save the plant ideas"), _kept("File the receipt"))
     await until(lambda: handled)
     assert ["Save the plant ideas" in m["text"] for m in tg.api.button_messages()] == [True]
-    assert any("One suggestion, just below." in p["text"] for p in tg.api.sent("sendMessage"))
+    assert any("What's still open follows below." in p["text"] for p in tg.api.sent("sendMessage"))
 
 
 async def test_a_follow_up_shows_its_whole_draft_before_approve(tg):
