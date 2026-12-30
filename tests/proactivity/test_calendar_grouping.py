@@ -87,7 +87,7 @@ async def test_moving_ten_event_series_gives_one_suggestion_and_at_most_two_mode
 
 async def test_today_change_keeps_exact_details_when_distant_meeting_also_changes(app):  # noqa: F811
     pro = app.proactivity
-    now = datetime.now(UTC).replace(hour=9, minute=0, second=0, microsecond=0)
+    now = MONDAY
     board_orig = {
         "id": "board-1", "summary": "Board call", "organizer_email": "alice@acme.com",
         "start": now.replace(hour=15).isoformat(), "end": now.replace(hour=16).isoformat(), "status": "confirmed",
@@ -114,7 +114,7 @@ async def test_today_change_keeps_exact_details_when_distant_meeting_also_change
 
 async def test_ongoing_event_location_change_is_still_urgent(app):  # noqa: F811
     pro = app.proactivity
-    now = datetime.now(UTC).replace(hour=9, minute=0, second=0, microsecond=0)
+    now = MONDAY
     ongoing = {
         "id": "live-1", "summary": "Standup", "organizer_email": "alice@acme.com",
         "start": now.replace(hour=8, minute=50).isoformat(), "end": now.replace(hour=9, minute=20).isoformat(),
@@ -128,6 +128,11 @@ async def test_ongoing_event_location_change_is_still_urgent(app):  # noqa: F811
     assert len(all_rows) == 1
     assert (all_rows[0]["status"], all_rows[0]["decision"]) == ("pending", "now")
     assert 'is now in "Room B"' in all_rows[0]["description"]
+    # Remains valid while the meeting is still running, and expires once it ends.
+    assert await pro.expire_stale(now=now + timedelta(minutes=5)) == 0
+    assert (await rows(app, "status"))[0]["status"] == "pending"
+    assert await pro.expire_stale(now=now + timedelta(minutes=25)) == 1
+    assert (await rows(app, "status"))[0]["status"] == "expired"
 
 
 async def test_second_group_from_same_organizer_is_not_dropped(app):  # noqa: F811
@@ -186,9 +191,15 @@ async def test_repeating_meeting_rollover_and_upgrade_do_not_false_alert(app):  
     }
     assert not await pro._mark_seen("gcalendar", upgraded)
 
-    # 2. Natural rollover to tomorrow after today's standup ended (e.g. an RSVP) is NOT a move.
+    # 2. Natural rollover to tomorrow after today's standup ended (e.g. an RSVP) is NOT a move,
+    #    but refreshes stored occurrence dates so upcoming queries see the next occurrence.
     rolled = {**upgraded, "start": "2026-12-29T11:58:00+00:00", "end": "2026-12-29T12:15:00+00:00"}
     assert not await pro._mark_seen("gcalendar", rolled)
+    seen_row = await app.store.fetchone(
+        "SELECT starts_at, item FROM proactive_seen WHERE source = 'gcalendar' AND item_id = 'standup-1'"
+    )
+    assert seen_row["starts_at"] == "2026-12-29T11:58:00+00:00"
+    assert json.loads(seen_row["item"])["start"] == "2026-12-29T11:58:00+00:00"
 
     # 3. Changing the recurrence rule IS detected as a real change.
     changed_rule = {**rolled, "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=TH"]}
@@ -312,3 +323,27 @@ async def test_split_series_delivery_within_window_coalesces_into_one_suggestion
     open_rows = [r for r in await rows(app, "status, description") if r["status"] != "replaced"]
     assert len(open_rows) == 1
     assert "10 events" in open_rows[0]["description"]
+
+
+async def test_one_change_then_nine_more_uses_at_most_two_model_calls(app):  # noqa: F811
+    pro = app.proactivity
+    first_tue = MONDAY + timedelta(days=8, hours=1)  # next Tuesday at 10:00 UTC
+    original = series_events(count=10, first_day=first_tue)
+    for ev in original:
+        assert await pro._mark_seen("gcalendar", ev)
+
+    first_thu = first_tue + timedelta(days=2)
+    moved = [
+        {**orig, "start": (first_thu + timedelta(weeks=i)).isoformat(), "end": (first_thu + timedelta(weeks=i, minutes=30)).isoformat()}
+        for i, orig in enumerate(original)
+    ]
+    # Singleton first batch uses formulate_queries + run_reasoner (2 calls, non-actionable).
+    app.fake.json_replies.extend([{"q": "Design sync"}, {"actionable": False}])
+
+    await pro._process_batch("gcalendar", moved[:1], event_type="updated_event", now=MONDAY)
+    await pro._process_batch("gcalendar", moved[1:], event_type="updated_event", now=MONDAY + timedelta(minutes=1))
+
+    assert len(app.fake.calls) + len(app.fake.text_calls) <= 2
+    open_rows = [r for r in await rows(app, "status, description") if r["status"] != "replaced"]
+    assert len(open_rows) == 1
+    assert "Design sync" in open_rows[0]["description"] and "10 events" in open_rows[0]["description"]

@@ -184,8 +184,9 @@ class ProactiveEngine(Service):
         self._background: set[asyncio.Task] = set()
         self.brief = DailyBrief(self)
         self.held_lock = asyncio.Lock()  # one at a time: a brief showing held suggestions, or the check on them
-        # group_key -> (recorded_at, bucket_updated_at, items, suggestion_id_or_None)
-        self._recent_cal_groups: dict[str, tuple[datetime, datetime | None, list[dict], str | None]] = {}
+        # group_key -> (recorded_at, bucket_updated_at, items, suggestion_id_or_None, used_model)
+        self._recent_cal_groups: dict[str, tuple[datetime, datetime | None, list[dict], str | None, bool]] = {}
+        self._model_calls = 0
 
     @property
     def cfg(self):
@@ -375,7 +376,7 @@ class ProactiveEngine(Service):
             return 0
         if source != "gcalendar" or not self.cfg.enabled or self.app.stopped:
             for item, item_ev in fresh:
-                await self.handle_item(source, item, event_type=item_ev)
+                await self.handle_item(source, item, event_type=item_ev, now=now)
             return len(fresh)
 
         urgent_changes: list[tuple[dict, str]] = []
@@ -396,7 +397,7 @@ class ProactiveEngine(Service):
                 grouped_changes.append((item, item_ev))
 
         for item, item_ev in (*others, *urgent_changes):
-            await self.handle_item(source, item, event_type=item_ev)
+            await self.handle_item(source, item, event_type=item_ev, now=now)
 
         self._prune_recent_cal_groups(now)
         for group_key, bucket_updated, group in self._group_calendar_changes(grouped_changes):
@@ -407,12 +408,12 @@ class ProactiveEngine(Service):
                     if group_key else None
                 )
                 if recent is not None:
-                    prev_updated, prev_items, prev_sid = recent
+                    prev_updated, prev_items, prev_sid, prev_used_model = recent
                     merged = self._merge_group_items(prev_items, [it for it, _ in group])
                     await self.process_calendar_group(
                         source, merged, now=now, group_key=group_key,
                         bucket_updated=prev_updated or bucket_updated,
-                        replace_sid=prev_sid, skip_model=prev_sid is not None,
+                        replace_sid=prev_sid, skip_model=prev_sid is not None or prev_used_model,
                     )
                 elif len(group) >= 2:
                     await self.process_calendar_group(
@@ -420,10 +421,12 @@ class ProactiveEngine(Service):
                     )
                 else:
                     item, item_ev = group[0]
-                    rec = await self.handle_item(source, item, event_type=item_ev)
+                    calls_before = self._model_calls
+                    rec = await self.handle_item(source, item, event_type=item_ev, now=now)
                     if group_key:
                         self._recent_cal_groups[group_key] = (
-                            now, bucket_updated, [item], rec["id"] if rec is not None else None
+                            now, bucket_updated, [item], rec["id"] if rec is not None else None,
+                            self._model_calls > calls_before,
                         )
             except Exception:
                 log.exception("proactive pipeline failed for %s calendar group %s", source, group_key)
@@ -431,17 +434,17 @@ class ProactiveEngine(Service):
 
     def _prune_recent_cal_groups(self, now: datetime) -> None:
         cutoff = now - CALENDAR_GROUP_WINDOW
-        stale = [k for k, (ts, _, _, _) in self._recent_cal_groups.items() if ts < cutoff]
+        stale = [k for k, (ts, _, _, _, _) in self._recent_cal_groups.items() if ts < cutoff]
         for k in stale:
             self._recent_cal_groups.pop(k, None)
 
     async def _open_recent_cal_group(
         self, group_key: str, now: datetime, bucket_updated: datetime | None, *, is_series: bool
-    ) -> tuple[datetime | None, list[dict], str | None] | None:
+    ) -> tuple[datetime | None, list[dict], str | None, bool] | None:
         entry = self._recent_cal_groups.get(group_key)
         if entry is None:
             return None
-        ts, prev_updated, prev_items, sid = entry
+        ts, prev_updated, prev_items, sid, used_model = entry
         if now - ts > CALENDAR_GROUP_WINDOW:
             self._recent_cal_groups.pop(group_key, None)
             return None
@@ -459,7 +462,7 @@ class ProactiveEngine(Service):
             if row is None or row["status"] not in OPEN_STATUSES:
                 self._recent_cal_groups.pop(group_key, None)
                 return None
-        return prev_updated, prev_items, sid
+        return prev_updated, prev_items, sid, used_model
 
     @staticmethod
     def _merge_group_items(prev_items: list[dict], new_items: list[dict]) -> list[dict]:
@@ -531,7 +534,16 @@ class ProactiveEngine(Service):
             old = json.loads(row["item"]) if row and row["item"] else None
         except ValueError:
             old = None
-        if not isinstance(old, dict) or timing.fingerprint(old, "gcalendar") == timing.fingerprint(item, "gcalendar"):
+        if not isinstance(old, dict):
+            return False
+        if timing.fingerprint(old, "gcalendar") == timing.fingerprint(item, "gcalendar"):
+            if old.get("start") != item.get("start") or old.get("end") != item.get("end"):
+                await store.execute(
+                    "UPDATE proactive_seen SET item = ?, starts_at = ?, seen_at = ?"
+                    " WHERE source = 'gcalendar' AND item_id = ?",
+                    (json.dumps(_trim_item(item, 1500), default=str), _to_utc_iso(event_start(item)),
+                     _iso(datetime.now(UTC)), str(item["id"])),
+                )
             return False
         if timing.is_cancelled(old) and timing.is_cancelled(item):
             return False
@@ -568,7 +580,9 @@ class ProactiveEngine(Service):
         item["changed_from"] = changed_from
         return True
 
-    async def handle_item(self, source: str, item: dict, *, event_type: str | None = None) -> dict | None:
+    async def handle_item(
+        self, source: str, item: dict, *, event_type: str | None = None, now: datetime | None = None
+    ) -> dict | None:
         """Run the suggestion pipeline for one new item (triggered tasks are the tasks package's job)."""
         if not self.cfg.enabled or self.app.stopped:
             return None
@@ -581,7 +595,7 @@ class ProactiveEngine(Service):
             if mailbox is not None and source in ("gmail", "email_imap") and mailbox.addressed(item):
                 log.info("%s item %s went to the Sentient address: tasks by email handle it", source, item.get("id"))
                 return None
-            return await self.process_event(source, event_type, item)
+            return await self.process_event(source, event_type, item, now=now)
         except Exception:
             log.exception("proactive pipeline failed for %s item %s", source, item.get("id"))
             return None
@@ -793,7 +807,7 @@ class ProactiveEngine(Service):
                 if prev_row is not None:
                     await self._replace([prev_row], now)
             if group_key:
-                self._recent_cal_groups[group_key] = (now, bucket_updated, kept, new_sid)
+                self._recent_cal_groups[group_key] = (now, bucket_updated, kept, new_sid, True)
         return record
 
     async def process_event(self, source: str, event_type: str, item: dict, *, now: datetime | None = None) -> dict | None:
@@ -901,6 +915,7 @@ class ProactiveEngine(Service):
 
     async def formulate_queries(self, source: str, event_type: str, item: dict) -> dict[str, str]:
         kind = source_kind(source)
+        self._model_calls += 1
         try:
             raw = await self.app.llm.complete_json(
                 "fast",
@@ -1012,6 +1027,7 @@ class ProactiveEngine(Service):
         ]
         result = LoopResult()
         ctx = self.app.agent.tool_context(None, "proactive", origin="proactive")  # look-ups only (ADR 0017)
+        self._model_calls += 1
         try:
             async for _event in self.app.agent.run_loop(
                 messages, ctx, result=result, role="fast", tool_names=names, max_rounds=rounds,
@@ -1041,6 +1057,7 @@ class ProactiveEngine(Service):
             {"role": "user", "content": prompts.REASONER_USER.format(scratchpad=body)},
         ]
         for attempt in (1, 2):
+            self._model_calls += 1
             try:
                 raw = await self.app.llm.complete_json(self.cfg.reasoner_role, messages)
             except Exception as exc:
@@ -1332,9 +1349,14 @@ class ProactiveEngine(Service):
             repeats = [r for r in rows if r not in same and similar(s["description"], r["description"])]
         else:
             repeats = [r for r in rows if r in same or similar(s["description"], r["description"])]
+        due_at = timing.due_time(item, kind, tz)
+        if kind == "gcalendar" and changed and due_at is not None and due_at <= now:
+            end_dt = timing.parse_time(item.get("end"), tz)
+            if end_dt is not None and end_dt > now:
+                due_at = end_dt
         return timing.Facts(
             now=now, next_brief=await self.next_brief_at(now), source=source, tz=tz,
-            due_at=timing.due_time(item, kind, tz), starts=kind == "gcalendar",
+            due_at=due_at, starts=kind == "gcalendar",
             changed_today=changed and self._touches_today(item, now), changed_soon=changed,
             person_waiting=str(follow_up.get("person") or "Someone") if waiting_on_you else "",
             waiting_on_them=bool(follow_up) and not waiting_on_you,

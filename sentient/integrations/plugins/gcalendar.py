@@ -357,15 +357,40 @@ def _event_zone(tz_name: Any) -> ZoneInfo | None:
 
 
 _UTC_RRULE_TS_RE = re.compile(r"\b(\d{8}T\d{6})Z\b")
+_LOCAL_RRULE_TS_RE = re.compile(r"\b(\d{8}T\d{6})\b(?!Z)")
 
 
-def _localize_rrule_utc_timestamps(rules_text: str, zone: ZoneInfo) -> str:
-    """Convert UTC ``YYYYMMDDTHHMMSSZ`` stamps in UNTIL/EXDATE/RDATE into local naive wall times in ``zone``."""
-    def _conv(m: re.Match[str]) -> str:
+def _localize_rrule_timestamps(rules_text: str, zone: ZoneInfo) -> str:
+    """Convert UTC ``YYYYMMDDTHHMMSSZ`` stamps and ``TZID``-qualified EXDATE/RDATE lines into naive wall times in ``zone``."""
+    out_lines: list[str] = []
+    for line in rules_text.splitlines():
+        if ":" in line:
+            head, vals = line.split(":", 1)
+            parts = head.split(";")
+            tzid: str | None = None
+            kept_parts: list[str] = []
+            for idx, part in enumerate(parts):
+                if idx > 0 and part.upper().startswith("TZID="):
+                    tzid = part.split("=", 1)[1].strip().strip('"')
+                else:
+                    kept_parts.append(part)
+            if tzid is not None:
+                src_zone = _event_zone(tzid)
+                if src_zone is not None:
+                    if src_zone != zone:
+                        def _conv_tz(m: re.Match[str], _src: ZoneInfo = src_zone) -> str:
+                            dt = datetime.strptime(m.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=_src).astimezone(zone)
+                            return dt.strftime("%Y%m%dT%H%M%S")
+
+                        vals = _LOCAL_RRULE_TS_RE.sub(_conv_tz, vals)
+                    line = f"{';'.join(kept_parts)}:{vals}"
+        out_lines.append(line)
+
+    def _conv_utc(m: re.Match[str]) -> str:
         dt = datetime.strptime(m.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=UTC).astimezone(zone)
         return dt.strftime("%Y%m%dT%H%M%S")
 
-    return _UTC_RRULE_TS_RE.sub(_conv, rules_text)
+    return _UTC_RRULE_TS_RE.sub(_conv_utc, "\n".join(out_lines))
 
 
 def _eval_rrule_set(rules_text: str, dtstart: datetime, cutoff: datetime) -> datetime | None:
@@ -421,7 +446,7 @@ def _next_occurrence(e: dict, now: datetime, cal_tz: Any = UTC) -> tuple[dict, d
             local_start = start_dt.astimezone(zone)
             naive_start = local_start.replace(tzinfo=None)
             naive_cutoff = (now - duration).astimezone(zone).replace(tzinfo=None)
-            local_rules = _localize_rrule_utc_timestamps(rules_text, zone)
+            local_rules = _localize_rrule_timestamps(rules_text, zone)
             nxt = _parse_rrule(local_rules, naive_start, naive_cutoff)
             if nxt is _UNPARSEABLE_RRULE or nxt is None:
                 return nxt
@@ -486,6 +511,12 @@ def _cancel_key(e: dict) -> str:
     return f"{e['id']}:cancelled:{e.get('updated')}"
 
 
+def _cancel_seen_keys(e: dict) -> list[str]:
+    key = _cancel_key(e)
+    seen_key = e.get("seen_key")
+    return [key, str(seen_key)] if seen_key and str(seen_key) != key else [key]
+
+
 async def _load_pending_cancels(mgr: IntegrationManager) -> list[dict]:
     store = getattr(getattr(mgr, "app", None), "store", None)
     if store is None or not hasattr(store, "get_meta"):
@@ -504,8 +535,14 @@ async def _save_pending_cancels(mgr: IntegrationManager, pending: list[dict]) ->
     store = getattr(getattr(mgr, "app", None), "store", None)
     if store is None or not hasattr(store, "set_meta"):
         return
-    trimmed = [{"id": e["id"], "status": "cancelled", **({"updated": e["updated"]} if e.get("updated") else {})}
-               for e in pending if e.get("id")]
+    trimmed = [
+        {
+            "id": e["id"], "status": "cancelled",
+            **({"updated": e["updated"]} if e.get("updated") else {}),
+            **({"seen_key": e["seen_key"]} if e.get("seen_key") else {}),
+        }
+        for e in pending if e.get("id")
+    ]
     await store.set_meta(PENDING_CANCELS_META, json.dumps(trimmed) if trimmed else "")
 
 
@@ -572,7 +609,9 @@ async def gcal_change_feed(mgr: IntegrationManager, cursor: str | None) -> FeedB
             new_token = await _full_sync_token(mgr)
             # Drain any deferred bare cancellations saved before the 410 so none are lost across resync.
             if pending:
-                drained, seen_keys, leftover = await _process_bare_cancels(mgr, pending, now, cal_tz, set())
+                pending_keys = [k for e in pending for k in _cancel_seen_keys(e)]
+                already_seen = await mgr.feeds.seen(PID, pending_keys) if pending_keys and hasattr(mgr, "feeds") else set()
+                drained, seen_keys, leftover = await _process_bare_cancels(mgr, pending, now, cal_tz, already_seen)
                 return FeedBatch(
                     cursor=new_token, items=drained, rebaselined=True, seen_keys=seen_keys,
                     on_delivered=lambda: _save_pending_cancels(mgr, leftover),
@@ -582,17 +621,21 @@ async def gcal_change_feed(mgr: IntegrationManager, cursor: str | None) -> FeedB
                              note="Google Calendar asked for a full resync, so watching restarted from now.")
         raise
 
-    # Merge any pending deferred bare cancellations with raw items (deduped by cancel key).
-    raw_cancel_keys = {_cancel_key(e) for e in raw if e.get("id") and e.get("status") == "cancelled"}
-    combined_raw = [e for e in pending if _cancel_key(e) not in raw_cancel_keys] + raw
+    # Merge any pending deferred bare cancellations with raw items (preserving recorded seen_key).
+    pending_by_key = {_cancel_key(e): e for e in pending}
+    combined_raw = list(pending) + [
+        e for e in raw
+        if not (e.get("id") and e.get("status") == "cancelled" and _cancel_key(e) in pending_by_key)
+    ]
 
     items: list[dict] = []
     seen_keys: list[str] = []
     leftover_cancels: list[dict] = []
     lookups = 0
     bare_cancel_keys = [
-        _cancel_key(e) for e in combined_raw
+        k for e in combined_raw
         if e.get("id") and e.get("status") == "cancelled" and (not e.get("summary") or not e.get("start"))
+        for k in _cancel_seen_keys(e)
     ]
     already_seen = await mgr.feeds.seen(PID, bare_cancel_keys) if bare_cancel_keys and hasattr(mgr, "feeds") else set()
     for e in combined_raw:
@@ -602,7 +645,7 @@ async def gcal_change_feed(mgr: IntegrationManager, cursor: str | None) -> FeedB
             needs_lookup = not e.get("summary") or not e.get("start")
             key = _cancel_key(e)
             if needs_lookup:
-                if key in already_seen:
+                if any(k in already_seen for k in _cancel_seen_keys(e)):
                     continue
                 if lookups >= MAX_CANCEL_LOOKUPS:
                     leftover_cancels.append(e)
@@ -640,7 +683,7 @@ async def _process_bare_cancels(
     lookups = 0
     for e in candidates:
         key = _cancel_key(e)
-        if key in already_seen:
+        if any(k in already_seen for k in _cancel_seen_keys(e)):
             continue
         if lookups >= MAX_CANCEL_LOOKUPS:
             leftover.append(e)
@@ -677,6 +720,9 @@ class GCalendarPlugin(GooglePlugin):
     async def change_feed(self, mgr: IntegrationManager, cursor: str | None) -> FeedBatch:
         return await gcal_change_feed(mgr, cursor)
 
+    async def on_feed_reset(self, mgr: IntegrationManager) -> None:
+        await _save_pending_cancels(mgr, [])
+
     async def poll(self, mgr: IntegrationManager, since: datetime) -> list[dict]:
         """Upcoming (next 14 days) events created, changed or cancelled since ``since``."""
         now = datetime.now(UTC)
@@ -693,22 +739,29 @@ class GCalendarPlugin(GooglePlugin):
             i["_key"] = f"{i['id']}:{i.get('updated')}"
             i["_event"] = event_kind(i)
         raw_cancels = [e for e in raw_items if e.get("id") and e.get("status") == "cancelled"]
-        raw_cancel_keys = {_cancel_key(e) for e in raw_cancels}
-        all_cancels = [e for e in pending if _cancel_key(e) not in raw_cancel_keys] + raw_cancels
+        pending_by_key = {_cancel_key(e): e for e in pending}
+        all_cancels = list(pending) + [e for e in raw_cancels if _cancel_key(e) not in pending_by_key]
+        all_cancel_keys = [k for e in all_cancels for k in _cancel_seen_keys(e)]
+        already_seen = await mgr.feeds.seen(PID, all_cancel_keys) if all_cancel_keys and hasattr(mgr, "feeds") else set()
         gone: list[dict] = []
-        leftover: list[dict] = []
+        next_pending: list[dict] = []
         lookups = 0
         for e in all_cancels:
+            if any(k in already_seen for k in _cancel_seen_keys(e)):
+                continue
             needs_lookup = not e.get("summary") or not e.get("start")
             if needs_lookup:
                 if lookups >= MAX_CANCEL_LOOKUPS:
-                    leftover.append(e)
+                    next_pending.append(e)
                     continue
                 lookups += 1
             item = await cancelled_item(mgr, e, now, lookup=needs_lookup, cal_tz=cal_tz)
             if item is not None:
                 gone.append(item)
-        await _save_pending_cancels(mgr, leftover)
+                if needs_lookup:
+                    # Keep on the pending list until feeds.emit records its key; the next check drops it if delivered.
+                    next_pending.append({**e, "seen_key": item["_key"]})
+        await _save_pending_cancels(mgr, next_pending)
         return items + gone
 
 

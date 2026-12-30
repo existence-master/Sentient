@@ -211,6 +211,10 @@ class FeedEngine:
         """Forget the cursor (next sync re-baselines from now). Used on connect/disconnect."""
         await self.app.store.execute("DELETE FROM integration_feed_state WHERE source = ?", (source,))
         self._failures.pop(source, None)
+        p = self.mgr.plugin(source)
+        on_reset = getattr(p, "on_feed_reset", None)
+        if callable(on_reset):
+            await on_reset(self.mgr)
 
     async def record_success(self, source: str, *, cursor: str | None, emitted: int = 0, note: str | None = None,
                              started_at: str | None = None) -> dict:

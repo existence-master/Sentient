@@ -416,6 +416,72 @@ async def test_calendar_feed_410_resync_drains_deferred_cancellations(app, keych
     assert emitted == ["d1", "d2"]
 
 
+async def test_calendar_poll_retains_pending_cancels_until_delivered_and_disconnect_clears(app, keychain, monkeypatch):
+    """Poll keeps looked-up cancellations pending until feeds.emit records them, 410 checks seen keys,
+    and disconnecting clears pending cancellations (#601)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 1)
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    now = datetime.now(UTC)
+    soon = now + timedelta(hours=3)
+    bare = [{"id": "q1", "status": "cancelled"}, {"id": "q2", "status": "cancelled"}]
+    full_q1 = {**cal_event("q1", "First", created=now, updated=now, start=soon, status="cancelled"), "organizer": {"email": "jane@example.com"}}
+    full_q2 = {**cal_event("q2", "Second", created=now, updated=now, start=soon, status="cancelled"), "organizer": {"email": "jane@example.com"}}
+
+    original_emit = mgr.feeds.emit
+    fail_second = 0
+
+    async def fail_on_second_emit(*args, **kwargs):
+        nonlocal fail_second
+        fail_second += 1
+        if fail_second == 2:
+            raise RuntimeError("delivery failed")
+        return await original_emit(*args, **kwargs)
+
+    monkeypatch.setattr(mgr.feeds, "emit", fail_on_second_emit)
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(side_effect=[
+            httpx.Response(200, json={"items": bare}),
+            httpx.Response(200, json={"items": []}),
+            httpx.Response(200, json={"items": []}),
+            httpx.Response(200, json={"items": []}),
+        ])
+        q1_route = router.get(host=CAL, path=f"{EVENTS}/q1").mock(return_value=httpx.Response(200, json=full_q1))
+        q2_route = router.get(host=CAL, path=f"{EVENTS}/q2").mock(return_value=httpx.Response(200, json=full_q2))
+
+        p1 = await mgr.poll_source("gcalendar", None)
+        with pytest.raises(RuntimeError, match="delivery failed"):
+            await mgr.poll_source("gcalendar", None)
+        p3 = await mgr.poll_source("gcalendar", None)
+        p4 = await mgr.poll_source("gcalendar", None)
+
+    assert [i["id"] for i in p1] == ["q1"]
+    assert [i["id"] for i in p3] == ["q2"]
+    assert p4 == []
+    assert q1_route.call_count == 1  # dropped via feeds.seen without re-fetching
+    assert q2_route.call_count == 2  # retried after failed delivery, then dropped on p4
+    assert await gcal_mod._load_pending_cancels(mgr) == []
+
+    # 410 resync skips already-seen pending cancellations without extra Google GETs.
+    await mgr.feeds.save("gcalendar", cursor="s1")
+    await gcal_mod._save_pending_cancels(mgr, [{"id": "q1", "status": "cancelled", "seen_key": f"q1:cancelled:{full_q1['updated']}"}])
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(side_effect=[
+            httpx.Response(410, json={"error": {"message": "Sync token expired"}}),
+            httpx.Response(200, json={"items": [], "nextSyncToken": "fresh"}),
+        ])
+        r410 = await mgr.feeds.sync("gcalendar")
+    assert r410 == {"ok": True, "emitted": 0, "rebaselined": True}
+    assert await gcal_mod._load_pending_cancels(mgr) == []
+
+    # Disconnecting clears pending cancellations so another account never inherits them.
+    await gcal_mod._save_pending_cancels(mgr, [{"id": "stale-old-acct", "status": "cancelled"}])
+    await mgr.disconnect("gcalendar")
+    assert await gcal_mod._load_pending_cancels(mgr) == []
+
+
 def test_recurring_expansion_dst_rdate_and_local_date():
     """Timed recurrences expand in their named timezone (DST), RDATE-only keeps DTSTART, and all-day uses local date."""
     from zoneinfo import ZoneInfo
@@ -460,6 +526,23 @@ def test_recurring_expansion_dst_rdate_and_local_date():
         sunday_all_day, datetime(2026, 12, 28, 1, 0, tzinfo=UTC), cal_tz=ZoneInfo("America/New_York")
     )
     assert not ended and resolved["start"]["date"] == "2026-12-27"
+
+    # 4. EXDATE with TZID (same zone or different zone) skips the excluded date instead of falling back to start.
+    exdate_same_zone = {
+        "id": "ny-ex1",
+        "start": {"dateTime": "2026-01-05T09:00:00-05:00", "timeZone": "America/New_York"},
+        "end": {"dateTime": "2026-01-05T09:30:00-05:00", "timeZone": "America/New_York"},
+        "recurrence": ["RRULE:FREQ=WEEKLY", "EXDATE;TZID=America/New_York:20260112T090000"],
+    }
+    resolved, ended = _with_next_occurrence(exdate_same_zone, datetime(2026, 1, 5, 15, 0, tzinfo=UTC))
+    assert not ended and resolved["start"]["dateTime"] == "2026-01-19T09:00:00-05:00"
+
+    exdate_other_zone = {
+        **exdate_same_zone,
+        "recurrence": ["RRULE:FREQ=WEEKLY", "EXDATE;TZID=America/Los_Angeles:20260112T060000"],
+    }
+    resolved, ended = _with_next_occurrence(exdate_other_zone, datetime(2026, 1, 5, 15, 0, tzinfo=UTC))
+    assert not ended and resolved["start"]["dateTime"] == "2026-01-19T09:00:00-05:00"
 
 
 # ----------------------------------------------------------------------------- poll + feed dedupe
