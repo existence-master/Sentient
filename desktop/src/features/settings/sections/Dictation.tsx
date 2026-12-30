@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Alert, Button, FormRow, FormSection, Shortcut } from '@/components/ui'
 import { useDictationStatus } from '@/features/voice/dictation'
+import { needsSpeechPack } from '@/features/voice/SpeechPack'
+import { useSpeechPack } from '@/hooks/voice'
 import { formatAccelerator } from '@/lib/accelerator'
 import { getBridge } from '@/lib/bridge'
 import type { ShortcutInfo } from '@/types/bridge'
@@ -37,6 +39,7 @@ export function DictationSection({ query }: SectionProps) {
   const bridge = getBridge()
   const status = useDictationStatus((s) => s.status)
   const [shortcuts, setShortcuts] = useState<ShortcutInfo[]>([])
+  const { data: pack } = useSpeechPack()
   const q = query.trim().toLowerCase()
   const matches = !q || 'push to talk dictation dictate type any app shortcut hotkey keys microphone hold'.includes(q)
 
@@ -56,7 +59,13 @@ export function DictationSection({ query }: SectionProps) {
       {matches && (
         <FormSection
           title="Push to talk and dictation"
-          description="Talk to Sentient or type with your voice in any app. Your speech is turned into text on this computer."
+          description={
+            !needsSpeechPack(pack)
+              ? 'Talk to Sentient or type with your voice in any app. Your speech is turned into text on this computer.'
+              : pack?.state === 'unavailable'
+                ? "Talk to Sentient or type with your voice in any app. This doesn't work here: it needs speech recognition on this computer, which isn't available."
+                : 'Talk to Sentient or type with your voice in any app. This needs the speech pack above, which turns your speech into text on this computer.'
+          }
           actions={
             bridge.isDesktop && (
               <Button size="sm" variant="ghost" rightIcon={<IconArrowRight size={13} />} onClick={() => navigate('/settings/general')}>

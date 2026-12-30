@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/existence-master/Sentient/releases"><b>Download</b></a> ·
   <a href="docs/GETTING_STARTED.md"><b>Get started</b></a> ·
   <a href="docs/README.md"><b>Docs</b></a> ·
   <a href="CONTRIBUTING.md"><b>Contribute</b></a> ·
@@ -29,8 +30,10 @@
 </p>
 
 > [!NOTE]
-> **Sentient v3 is in alpha.** It runs from source, its tests run on Windows and Linux on every change, and a Windows
-> installer builds from this repository. [Here is exactly what has been tested.](docs/VERIFICATION.md)
+> **Sentient v3 is in beta.** [Download the newest version](https://github.com/existence-master/Sentient/releases) for
+> Windows, macOS or Linux. The Windows app is tested by hand; the macOS and Linux apps are built and checked
+> automatically, but not tested by hand yet.
+> [Here is exactly what has been tested.](docs/VERIFICATION.md)
 
 ## Why Sentient
 
@@ -102,7 +105,8 @@
     <td width="50%" valign="top">
       <img src=".github/assets/screenshots/voice.png" alt="Voice mode">
       <h3>Voice, hands-free</h3>
-      Say "Hey Sentient", talk naturally and interrupt whenever you like. Speech recognition runs on your computer.
+      Say "Hey Sentient", talk naturally and interrupt whenever you like. Speech recognition runs on
+      your own computer; in the installed app, download the speech pack once in Settings → Voice.
     </td>
   </tr>
   <tr>
@@ -128,8 +132,16 @@ beside the chat · messages you can add while it is still answering.
 
 ## Get started
 
-**Windows:** build the installer with `cd desktop && npm run package` and run `desktop/dist/Sentient-Setup-*.exe`.
-Prebuilt, signed downloads are coming with the first public release.
+**Download** the newest version from [Releases](https://github.com/existence-master/Sentient/releases):
+
+| Your computer | File |
+|---|---|
+| Windows | `Sentient-Setup-….exe` |
+| Mac with Apple silicon (M1 and newer) | `Sentient-…-arm64.dmg` |
+| Mac with Intel | `Sentient-…-x64.dmg` |
+| Linux (Intel or AMD, 64-bit) | `Sentient-….AppImage` |
+
+The installers aren't signed yet, so Windows and macOS warn you the first time.
 
 **From source** (Windows, macOS, Linux) with Python 3.12, [uv](https://docs.astral.sh/uv/) and Node 22:
 

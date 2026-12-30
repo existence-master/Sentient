@@ -105,6 +105,7 @@ export const LABELS: Record<string, FieldLabel> = {
   'proactivity.base_confidence_threshold': { label: 'Minimum confidence', percent: true },
   'proactivity.quiet_hours': { label: 'Quiet hours', placeholder: '22:00-07:00' },
   'proactivity.heartbeat_minutes': { label: 'Periodic check-in', unit: 'min', description: 'A check-in with no trigger. 0 turns it off.' },
+  'proactivity.errands': { label: 'Notice small errands' },
   'proactivity.followups': { label: 'Unanswered emails' },
   'proactivity.followups.enabled': { label: 'Notice unanswered emails' },
   'proactivity.followups.sources': { label: 'Email accounts to check' },

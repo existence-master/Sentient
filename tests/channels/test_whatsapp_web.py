@@ -5,9 +5,11 @@ Skipped unless the optional ``whatsapp`` extra (neonize) is installed.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
-from sentient.channels.whatsapp_web import _ensure_magic, _jid, available, to_message
+from sentient.channels.whatsapp_web import _ensure_magic, _jid, available, check, to_message
 
 if not available():
     pytest.skip("the optional 'whatsapp' extra (neonize) is not installed", allow_module_level=True)
@@ -26,6 +28,14 @@ from neonize.proto.waE2E.WAWebProtobufsE2E_pb2 import (  # noqa: E402
     ProtocolMessage,
     ReactionMessage,
 )
+
+
+def test_the_bridge_finds_everything_without_libmagic(monkeypatch):
+    """Macs don't have libmagic (#610)."""
+    monkeypatch.setitem(sys.modules, "magic", None)  # importing it now raises ImportError
+    check()
+    assert sys.modules["magic"].from_buffer(b"") == "application/octet-stream"
+
 
 ME = JID(User="15550001111", Server="s.whatsapp.net")
 

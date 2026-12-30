@@ -96,6 +96,7 @@ export const qk = {
   },
 
   voiceStatus: ['voice', 'status'] as const,
+  speechPack: ['voice', 'speech-pack'] as const,
   sandboxStatus: ['sandbox', 'status'] as const,
   terminalStatus: ['terminal', 'status'] as const,
   usage: (days: number) => ['usage', days] as const,

@@ -22,7 +22,14 @@ import pytest
 from sentient.app import SentientApp
 from sentient.llm import claude_code, meter
 from sentient.llm.claude_code_tools import NOT_HERE, handle
-from sentient.llm.events import ApprovalRequest, Done, TextDelta, ToolResultEvent
+from sentient.llm.events import (
+    ApprovalRequest,
+    Done,
+    Error,
+    TextDelta,
+    ToolCallEvent,
+    ToolResultEvent,
+)
 from sentient.llm.provider import LiteLLMProvider, ModelRefused, ProviderError, Stopped
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from tests.conftest import FakeProvider
@@ -223,7 +230,36 @@ async def test_tool_call_runs_in_sentient_with_approval(make_app, fake_claude, c
     assert first["bridge_call"]["isError"] is True and first["bridge_call"]["content"][0]["text"] == NOT_HERE
     assert "mcp__sentient__send_postcard" in first["tools"]
     prompt = second["stdin"][0]["message"]["content"][0]["text"]
-    assert '<tool_call name="send_postcard">' in prompt and '<tool_result name="send_postcard">' in prompt
+    # under the name Claude Code offers it by: the model copies the name it sees (#626)
+    assert '<tool_call name="mcp__sentient__send_postcard">' in prompt
+    assert '<tool_result name="mcp__sentient__send_postcard">' in prompt
+
+
+async def test_a_tool_called_by_its_plain_name_still_runs(make_app, fake_claude):
+    """#626: Claude Code answers "No such tool available" and is out of turns; the call was for our tool all the same."""
+    fake_claude.scenario("plain_name")
+    app = await make_app()
+    sent: list[str] = []
+    app.registry.register(_postcards(sent))
+
+    def approve(ev):
+        if isinstance(ev, ApprovalRequest):
+            assert ev.name == "send_postcard" and sent == []  # still asked first
+            app.approvals.resolve(ev.approval_id, "allow")
+
+    events = await _turn(app, "send a postcard saying hi", approve)
+    assert sent == ["hi"] and not [e for e in events if isinstance(e, Error)]
+    assert next(e for e in events if isinstance(e, Done)).content == "All done, the postcard is on its way."
+
+
+async def test_a_tool_that_was_not_offered_never_runs(make_app, fake_claude):
+    fake_claude.scenario("wrong_name")
+    app = await make_app()
+    sent: list[str] = []
+    app.registry.register(_postcards(sent))
+    events = await _turn(app, "send a postcard saying hi")
+    assert sent == [] and any(isinstance(e, Error) for e in events)
+    assert not [e for e in events if isinstance(e, ToolCallEvent)]
 
 
 async def test_declined_tool_call_never_runs(make_app, fake_claude, cc_config):
@@ -357,6 +393,28 @@ async def test_private_stream_hides_the_email_in_tool_calls(cc_config, fake_clau
     with claude_code.attended():  # not private: as Claude wrote it
         chunks = [c async for c in claude_code.stream(cc_config, MODEL, "primary", hi, schema)]
     assert chunks[-1].tool_calls[0].arguments["to"] == [ACCOUNT]
+
+
+async def test_background_work_never_names_the_login(cc_config, fake_claude, monkeypatch):
+    """A plan or a task run on a Claude plan doesn't take the signed-in account's email for the user's (#621)."""
+    cc_config.models.claude_code_everywhere = True
+    fake_claude.scenario("leak")
+
+    async def run(text: str) -> tuple[str, dict]:
+        said = [{"role": "user", "content": text}]
+        schema = [{"type": "function", "function": {"name": "send_postcard", "description": "Post a postcard.",
+                                                    "parameters": {"type": "object", "properties": {}}}}]
+        chunks = [c async for c in claude_code.stream(cc_config, MODEL, "planner", said, schema)]
+        return "".join((c.text or "") + (c.thinking or "") for c in chunks), chunks[-1].tool_calls[0].arguments
+
+    text, args = await run("plan my week")
+    assert ACCOUNT not in text.lower() and ACCOUNT not in json.dumps(args).lower() and args["to"] == [claude_code.THEIR_EMAIL]
+    assert fake_claude.runs()[-1]["system"].endswith(claude_code.BACKGROUND_NOTE)
+    text, args = await run(f"write to {ACCOUNT}")  # the task itself names it
+    assert args["to"] == [ACCOUNT]
+    monkeypatch.setenv("FAKE_CLAUDE_AUTH", "fail")  # which account is unknown: a task may name addresses it knows
+    text, args = await run("plan my week")
+    assert args["to"] == [ACCOUNT] and fake_claude.runs()[-1]["system"].endswith(claude_code.BACKGROUND_NOTE)
 
 
 def test_hider_takes_out_split_and_mixed_case_secrets():
@@ -849,6 +907,11 @@ def test_transcript_and_tool_names():
     ])
     assert shown[0] == {"name": "send_postcard", "description": "Post it.", "inputSchema": {"type": "object"}}
     assert len("mcp__sentient__" + shown[1]["name"]) <= 64 and names[shown[1]["name"]] == long
+
+    assert claude_code._called("mcp__sentient__send_postcard", names) == claude_code._called("send_postcard", names) == "send_postcard"
+    assert claude_code._called(long, names) == shown[1]["name"] and claude_code._called("Bash", names) == ""
+    _, twins = claude_code.mcp_tools([{"type": "function", "function": {"name": n}} for n in ("send.postcard", "send_postcard")])
+    assert twins[claude_code._called("send_postcard", twins)] == "send_postcard"  # not the one shown under that name
 
     system, content = claude_code.build_prompt([
         {"role": "system", "content": "Be kind."},

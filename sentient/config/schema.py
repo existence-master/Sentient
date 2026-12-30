@@ -419,7 +419,7 @@ class ApprovalsConfig(BaseModel):
         default_factory=dict,
         description="Lasting rules for apps and tools. The key is a tool name (gmail_send_email) or an app id "
         "(gmail, meaning all of its tools); a tool's own rule beats its app's rule. allow: go ahead without asking "
-        "(purchases still ask). if_asked: go ahead without asking only when your own message in a chat asks for it; "
+        "(purchases and sending card or ID numbers still ask). if_asked: go ahead without asking only when your own message in a chat asks for it; "
         "ask everywhere else, tasks included. ask: always ask first, whatever the setting above says. hand_off: "
         "Sentient prepares it (a draft, a filled form) and hands it to you to do yourself; it never does it. "
         "never: Sentient can't use it.",
@@ -865,6 +865,11 @@ class ProactivityConfig(BaseModel):
     )
     webhook_suggestions: bool = Field(
         True, description="Also suggest actions for webhook calls that no triggered task handles."
+    )
+    errands: bool = Field(
+        True,
+        description="Spot common errands in mail and calendar: flight check-in, renewals, reservations you can still "
+        "cancel, refunds, price drops, forms to fill in and invoices to send. English emails for now.",
     )
     followups: FollowUpsConfig = Field(
         default_factory=FollowUpsConfig,

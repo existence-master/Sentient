@@ -28,6 +28,8 @@ extraResources:
   - from: build/engine
     to: engine
     filter: ["**/*"]
+# Fails the build when the engine is made for another processor than the app.
+afterPack: scripts/check-arch.mjs
 # No file associations and no protocol handlers: Sentient does not own any file type.
 fileAssociations: []
 win:
@@ -51,8 +53,9 @@ nsis:
   runAfterFinish: true
 mac:
   target:
+    # For the processor of the Mac that builds it: PyInstaller can't freeze the engine for another one. The release
+    # workflow builds on an Apple silicon and on an Intel runner.
     - target: dmg
-      arch: [x64, arm64]
   category: public.app-category.productivity
   icon: resources/icon.png
   # Unsigned for now: an identity here would fail the build on machines without a cert.

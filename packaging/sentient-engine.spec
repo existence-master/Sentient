@@ -5,6 +5,7 @@ Produces a *onedir* bundle so the user never installs Python:
 
     packaging/dist/sentient-engine/sentient-engine.exe
         serve --host 127.0.0.1 --port <port>
+    packaging/dist/sentient-engine/sentient-script.exe   (runs scripts, see script_entry.py)
 
 Build it with ``python packaging/build_engine.py`` (or ``npm run package:engine``
 from ``desktop/``), which also copies the result to ``desktop/build/engine`` where
@@ -19,10 +20,14 @@ What a naive freeze misses, and is therefore listed explicitly below:
   * every ``sentient.*`` submodule, because tools and integration plugins are
     imported by name at runtime (``pkgutil.iter_modules`` / ``importlib``)
 
-Heavy optional extras are excluded on purpose (see EXCLUDES): voice models are
-downloaded on demand and the browser drives the user's own Edge/Chrome.
+Heavy optional extras are excluded on purpose (see EXCLUDES): the speech libraries
+are in the speech pack, a separate download (sentient-speech.spec), and the browser
+drives the user's own Edge/Chrome.
 """
 
+import importlib.util
+import json
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import (
@@ -75,6 +80,16 @@ for asset in sorted((PKG / "nodes" / "web").rglob("*")):
     if asset.is_file():
         datas.append((str(asset), str(asset.parent.relative_to(REPO))))
 
+# The speech pack this engine may download (#605): its name, size and SHA-256, written by packaging/build_speech.py.
+# Without it (an engine built without build_speech.py) the app says that it has no speech pack.
+speech_pack = REPO / "packaging" / "dist" / "speech" / "pack.json"
+if speech_pack.is_file():
+    version = json.loads((REPO / "desktop" / "package.json").read_text(encoding="utf-8"))["version"]
+    if json.loads(speech_pack.read_text(encoding="utf-8"))["version"] == version:
+        datas.append((str(speech_pack), "sentient/speech"))
+    else:
+        print("[spec] the speech pack in packaging/dist is of another version: this engine is built without one")
+
 # Tools, integration plugins and channels are imported by name at runtime.
 hiddenimports += collect_submodules("sentient")
 
@@ -92,6 +107,8 @@ for name in (
     "certifi",
     "tzdata",
     "neonize",          # WhatsApp: whatsmeow shared library + generated protobuf modules (optional extra)
+    # On a Mac this logs "Failed to collect submodules for neonize ... libmagic". It is harmless: whatsapp_web.py stands in
+    # for libmagic and names the modules it uses, and build_engine.py checks that they load in the finished engine (#610).
     "magic",            # neonize's file-type detection (libmagic data on Windows)
     "phonenumbers",     # neonize: per-region metadata modules loaded by name
 ):
@@ -155,7 +172,7 @@ hiddenimports += [
 ]
 
 # --------------------------------------------------------------- what we leave out
-# Voice models download on demand and the browser uses the user's installed
+# The speech libraries are in the speech pack (sentient-speech.spec, #605) and the browser uses the user's installed
 # Edge/Chrome, so none of this belongs in a first-run installer. The runtime hook
 # turns an attempt to import them into a sentence the user can act on.
 EXCLUDES = [
@@ -239,10 +256,67 @@ exe = EXE(  # noqa: F821
     icon=str(REPO / "desktop" / "resources" / "icon.ico"),
 )
 
+# --------------------------------------------------------------- the program that runs scripts
+# execute_code, watch tasks and check scripts run Python, which an installed app doesn't have (#602). This second,
+# small executable is Python with the whole standard library and nothing of Sentient's: PyInstaller only bundles
+# modules something imports, and a script may import any of them. See packaging/script_entry.py.
+SCRIPT_SKIP = {
+    "_tkinter", "antigravity", "ensurepip", "idlelib", "lib2to3", "test", "this", "tkinter", "turtle", "turtledemo", "venv",
+}
+
+
+def stdlib_modules() -> list[str]:
+    found: list[str] = []
+    for name in sorted(sys.stdlib_module_names - SCRIPT_SKIP):
+        if name.startswith("__") or importlib.util.find_spec(name) is None:
+            continue  # not on this system (msvcrt, fcntl, ...)
+        found.append(name)
+        if importlib.util.find_spec(name).submodule_search_locations:
+            found += collect_submodules(name, filter=lambda n: ".test" not in n and ".idle_test" not in n)
+    return sorted(set(found))
+
+
+tz_datas, tz_binaries, tz_hidden = collect_all("tzdata")  # zoneinfo on Windows reads it
+script_a = Analysis(  # noqa: F821
+    [str(REPO / "packaging" / "script_entry.py")],
+    pathex=[],  # never the repository: a script must not find Sentient's own code
+    binaries=tz_binaries,
+    datas=tz_datas,
+    hiddenimports=[*stdlib_modules(), *tz_hidden],
+    hookspath=[],
+    runtime_hooks=[],
+    # the win32 ones: logging.handlers would pull pywin32 in for the Windows event log
+    excludes=["sentient", "tkinter", "_tkinter", "setuptools", "pkg_resources", "numpy", "pytest", "win32api",
+              "win32con", "win32evtlog", "win32evtlogutil", "pythoncom", "pywintypes"],
+    noarchive=False,
+    optimize=0,
+)
+script_exe = EXE(  # noqa: F821
+    PYZ(script_a.pure),  # noqa: F821
+    script_a.scripts,
+    [("u", None, "OPTION"), ("X utf8", None, "OPTION")],  # like `python -u -X utf8`
+    exclude_binaries=True,
+    name="sentient-script",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=True,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=str(REPO / "desktop" / "resources" / "icon.ico"),
+)
+
 coll = COLLECT(  # noqa: F821
     exe,
     a.binaries,
     a.datas,
+    script_exe,
+    script_a.binaries,
+    script_a.datas,
     strip=False,
     upx=False,
     name="sentient-engine",

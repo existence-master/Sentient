@@ -175,7 +175,7 @@ action had happened (declined results now say plainly that nothing was done).
   never been compiled or flashed.
 - The Docker code-execution backend (Docker was not running) and IMAP push against a real mail server.
 - A live microphone in voice mode. Wake word and speech were driven with synthesized audio.
-- The macOS and Linux installers. The Windows installer is built and verified: a per-user setup that needs no
+- The macOS and Linux installers by hand: they are built, and their engine is started, on GitHub. The Windows installer is built and verified: a per-user setup that needs no
   admin rights, installs in about a minute, starts the app with its own bundled engine (no Python needed)
   and uninstalls without touching your data. It is not code signed yet, so Windows will warn on first run.
 

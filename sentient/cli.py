@@ -72,13 +72,21 @@ def selfcheck():
             importlib.import_module(name)
         except Exception as exc:  # any import-time failure counts, not only ModuleNotFoundError
             missing.append(f"{name}: {type(exc).__name__}: {exc}")
+    from sentient.channels import whatsapp_web
+
+    whatsapp = whatsapp_web.available()  # an optional extra from source; packaging/build_engine.py insists on it
+    if whatsapp:
+        try:
+            whatsapp_web.check()
+        except Exception as exc:
+            missing.append(f"WhatsApp: {type(exc).__name__}: {exc}")
     if missing:
         console.print("selfcheck failed:\n" + "\n".join(missing))
         raise typer.Exit(1)
     # the schema version is derived from the migration files, so this also proves they were bundled
     from sentient.store.db import SCHEMA_VERSION
 
-    console.print(f"selfcheck ok ({len(_SELFCHECK_MODULES)} modules, database version {SCHEMA_VERSION})")
+    console.print(f"selfcheck ok ({len(_SELFCHECK_MODULES)} modules, database version {SCHEMA_VERSION}, {'with' if whatsapp else 'without'} WhatsApp)")
 
 
 @app.command()

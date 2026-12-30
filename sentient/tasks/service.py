@@ -1035,6 +1035,10 @@ class TaskService(Service):
             dry_run=trying,
         )
         checkpoint = run.get("messages") if isinstance(run.get("messages"), list) else []
+        if (unused := next((m for m in checkpoint if m.get(ask.APPROVED_KEY)), None)) is not None:
+            # a yes was for that run only: its call never started (the mark goes first), so it asks again (#575)
+            checkpoint = [{k: v for k, v in m.items() if k != ask.APPROVED_KEY} for m in checkpoint]
+            checkpoint = ask.fill_result(checkpoint, unused.get("tool_call_id"), json.dumps({"error": ask.UNUSED_YES_NOTE}))
         fields: dict[str, Any] = {"retry_of": run_id}
         if checkpoint:
             problem = run.get("error") or "the run was cancelled before it finished"
@@ -2068,7 +2072,8 @@ class TaskService(Service):
             context=detached("task"),
         )
         self._runs[run_id] = t
-        t.add_done_callback(lambda _t, rid=run_id: self._runs.pop(rid, None))
+        # only its own entry: a run answered while this worker was still finishing already has the next one here
+        t.add_done_callback(lambda done, rid=run_id: self._runs.pop(rid) if self._runs.get(rid) is done else None)
 
     async def _execute(self, task_id: str, run_id: str, *, resume: bool = False, answered: bool = False) -> None:
         if self._sem is None:

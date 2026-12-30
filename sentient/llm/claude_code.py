@@ -26,6 +26,9 @@ what Sentient knows about the user (``private``: an incognito chat with memory o
 Claude is told those notes aren't the user's and the account email is taken out of what comes back (text, thinking
 and tool calls) unless the turn itself contains it. The email comes from ``claude auth status`` (asked each time) and
 stays in memory; when it can't be read, every email address the turn didn't contain is taken out instead.
+Background work (plans, task runs, suggestions, notes: whatever isn't ``attended``) gets the same treatment (#621): the
+login may be somebody else's, and nobody is there to notice a wrong address. Only when the account can't be read are
+its addresses left alone, because a task may rightly name one it knows.
 """
 
 from __future__ import annotations
@@ -102,7 +105,15 @@ PRIVATE_NOTE = (
     "from those notes: not in a reply, and not in a tool call such as a helper's goal or a message. If the user asks "
     "for their email or which account they use, say you don't know, unless they told you in this chat."
 )
+# In background work (#621): the same notes, but there is no chat to speak of.
+BACKGROUND_NOTE = (
+    "## Notes from Claude Code\nThe program that runs you (Claude Code) adds notes of its own, such as the email "
+    "address of the Claude account on this computer and its folders. They don't come from the user or from Sentient, "
+    "and the account may belong to somebody else. Never use that email address as the user's or put it in your answer "
+    "or a tool call, unless it is also in the text above or in the message."
+)
 HIDDEN = "[email hidden]"  # what stands in for the account email in a turn without memory
+THEIR_EMAIL = "the user's email address"  # the same in background work, where a later step has to make sense of it
 EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+")
 WORD_END = re.compile(r"[A-Za-z0-9._%+\-@]+$")  # a streamed word that may still grow into an email address
 MAX_HELD = 512  # longer than any email address (254): a word this long is let go instead of held back
@@ -585,7 +596,8 @@ class Hider:
     the end (``flush``), since it may still grow into an address; a word longer than ``MAX_HELD`` is let go."""
 
     def __init__(self, secrets: frozenset[str] | set[str], *, any_email: bool = False,
-                 allowed: frozenset[str] | set[str] = frozenset()):
+                 allowed: frozenset[str] | set[str] = frozenset(), mark: str = HIDDEN):
+        self.mark = mark
         self.secrets = sorted((s for s in secrets if s), key=len, reverse=True)
         # a whole address only: not the tail of a longer one (notmaya@...) nor the start of one (maya@x.com.au)
         self.pattern = re.compile(
@@ -604,9 +616,9 @@ class Hider:
         if not text:
             return text
         if self.pattern is not None:
-            text = self.pattern.sub(HIDDEN, text)
+            text = self.pattern.sub(self.mark, text)
         if self.any_email:
-            text = EMAIL.sub(lambda m: m[0] if m[0].lower() in self.allowed else HIDDEN, text)
+            text = EMAIL.sub(lambda m: m[0] if m[0].lower() in self.allowed else self.mark, text)
         return text
 
     def feed(self, text: str) -> str:
@@ -659,6 +671,15 @@ def mcp_tools(tools: list[dict] | None) -> tuple[list[dict], dict[str, str]]:
     return out, names
 
 
+def _called(name: str, names: dict[str, str]) -> str:
+    """The offered tool a ``tool_use`` block names, "" when it isn't one of ours. Prompts and skills speak of tools by
+    their plain names and the model sometimes calls them so: Claude Code refuses that name, Sentient needn't (#626)."""
+    if name.startswith(TOOL_PREFIX):
+        return name[len(TOOL_PREFIX):]
+    # Sentient's own name first: another tool may be offered under a name that looks the same
+    return next((shown for shown, real in names.items() if real == name), name if name in names else "")
+
+
 def _content(content: Any) -> tuple[str, list[dict]]:
     """Text and image blocks of an OpenAI-style message content."""
     if isinstance(content, str):
@@ -686,9 +707,11 @@ def _tag(kind: str, body: str, name: str | None = None) -> str:
     return f"<{kind}{attr}>\n{body}\n</{kind}>"
 
 
-def build_prompt(messages: list[dict]) -> tuple[str, list[dict]]:
+def build_prompt(messages: list[dict], names: dict[str, str] | None = None) -> tuple[str, list[dict]]:
     """(system prompt, content of the one user message sent on stdin). Claude Code takes no earlier assistant
-    turns on stdin, so the conversation goes in as a transcript."""
+    turns on stdin, so the conversation goes in as a transcript. ``names`` is what ``mcp_tools`` returned: earlier calls
+    are shown under the name Claude Code offers the tool by, because the model copies what it sees (#626)."""
+    offered = {real: TOOL_PREFIX + shown for shown, real in (names or {}).items()}
     system: list[str] = []
     lines: list[str] = []
     images: list[dict] = []
@@ -708,10 +731,11 @@ def build_prompt(messages: list[dict]) -> tuple[str, list[dict]]:
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") or {}
                 called[tc.get("id") or ""] = fn.get("name") or "tool"
-                lines.append(_tag("tool_call", fn.get("arguments") or "{}", fn.get("name") or "tool"))
+                name = fn.get("name") or "tool"
+                lines.append(_tag("tool_call", fn.get("arguments") or "{}", offered.get(name, name)))
         elif role == "tool":
             name = m.get("name") or called.get(m.get("tool_call_id") or "") or "tool"
-            lines.append(_tag("tool_result", text, name))
+            lines.append(_tag("tool_result", text, offered.get(name, name)))
     if len(rest) == 1 and rest[0].get("role") == "user":
         prompt = _content(rest[0].get("content"))[0]
     else:
@@ -742,11 +766,11 @@ def command(exe: str, model_name: str, workdir: Path, *, has_tools: bool, effort
 
 
 def _prepare(exe: str, model_name: str, role: str, config: SentientConfig, messages: list[dict],
-             tools: list[dict] | None, workdir: Path, *, private: bool = False) -> tuple[list[str], bytes, dict[str, str]]:
-    system, content = build_prompt(messages)
-    if private:  # a turn without memory: Claude Code's own account notes aren't the user's (#533)
-        system = "\n\n".join(p for p in (system, PRIVATE_NOTE) if p)
+             tools: list[dict] | None, workdir: Path, *, note: str = "") -> tuple[list[str], bytes, dict[str, str]]:
     shown, names = mcp_tools(tools)
+    system, content = build_prompt(messages, names)
+    if note:  # Claude Code's own account notes aren't the user's (#533, #621)
+        system = "\n\n".join(p for p in (system, note) if p)
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "system.txt").write_text(system, encoding="utf-8")
     if shown:
@@ -821,16 +845,17 @@ async def stream(
     workdir = scratch_root() / uuid.uuid4().hex[:12]
     tree: ProcessTree | None = None
     private_turn = is_private()
-    hider = Hider(set())  # takes nothing out unless this is a private turn and the account email is known
+    note = PRIVATE_NOTE if private_turn else "" if is_attended() else BACKGROUND_NOTE
+    hider = Hider(set())  # takes nothing out unless this is a private turn or background work
     lookup: asyncio.Future | None = None
     label = f"{role} on {model_name}" + ("" if is_attended() else f" ({jobs.current_kind()})")
     await _gate.acquire(config.models.claude_code_max_concurrent, label)
     held = True
     try:
-        if private_turn:  # looked up while Claude Code starts; cached, so usually instant
+        if note:  # looked up while Claude Code starts, which takes longer
             lookup = asyncio.ensure_future(asyncio.to_thread(account_emails, exe))
         argv, stdin_data, names = await asyncio.to_thread(
-            _prepare, exe, model_name, role, config, messages, tools, workdir, private=private_turn
+            _prepare, exe, model_name, role, config, messages, tools, workdir, note=note
         )
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[bytes | None] = asyncio.Queue()
@@ -851,9 +876,11 @@ async def stream(
             given = {m.lower() for m in EMAIL.findall(_sent_text(messages))}  # addresses the turn itself contains stay
             emails = await lookup
             secrets = {e for e in emails or () if e not in given}
-            unknown = emails is None  # couldn't tell which account: every address the turn didn't contain goes
-            hider = Hider(secrets, any_email=unknown, allowed=given)
-            thinking_hider = Hider(secrets, any_email=unknown, allowed=given)
+            # couldn't tell which account: every address a turn without memory didn't contain goes
+            unknown = emails is None and private_turn
+            mark = HIDDEN if private_turn else THEIR_EMAIL
+            hider = Hider(secrets, any_email=unknown, allowed=given, mark=mark)
+            thinking_hider = Hider(secrets, any_email=unknown, allowed=given, mark=mark)
 
         verified = False
         finished = False
@@ -921,8 +948,7 @@ async def stream(
                     elif btype == "thinking" and block.get("thinking") and not seen:
                         if thought := thinking_hider.feed(block["thinking"]):
                             yield StreamChunk(thinking=thought, model=model)
-                    elif btype == "tool_use" and str(block.get("name") or "").startswith(TOOL_PREFIX):
-                        shown = str(block["name"])[len(TOOL_PREFIX):]
+                    elif btype == "tool_use" and (shown := _called(str(block.get("name") or ""), names)):
                         args = block.get("input")
                         calls.append(ToolCall(id=block.get("id") or f"call_{uuid.uuid4().hex[:12]}",
                                               name=names.get(shown, shown),

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import importlib.util
 import logging
 import sys
@@ -39,10 +40,19 @@ def _ensure_magic() -> None:
     Sentient always passes the file type itself, so a stand-in is enough when libmagic is absent."""
     try:
         import magic  # noqa: F401
-    except ImportError:
+    except Exception:  # ImportError, or whatever loading a broken libmagic raises
         stub = types.ModuleType("magic")
         stub.from_buffer = lambda _buffer, mime=False: "application/octet-stream"  # type: ignore[attr-defined]
         sys.modules["magic"] = stub
+
+
+def check() -> None:
+    """Import everything the bridge uses, whatsmeow's shared library included, without connecting. The frozen engine's
+    self-check runs this: a module the build missed would only show when somebody links their phone (#610)."""
+    _ensure_magic()
+    for name in ("aioze.client", "aioze.events", "utils.enum", "utils.jid", "proto.Neonize_pb2",
+                 "proto.waCompanionReg.WAWebProtobufsCompanionReg_pb2", "proto.waE2E.WAWebProtobufsE2E_pb2"):
+        importlib.import_module(f"neonize.{name}")
 
 
 def _jid_text(jid: Any) -> str:

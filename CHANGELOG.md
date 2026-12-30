@@ -10,6 +10,237 @@ released.
 
 <!-- towncrier release notes start -->
 
+## [3.0.0-beta.2] - 2026-12-28
+
+### Added
+- **Every memory shows where it came from, how sure Sentient is, and whether it still holds.** Open a memory to see each
+  place that told Sentient, with the words it said, and jump straight to that chat message, email or note. Sentient gets
+  surer each time something says it again, and you can mark a memory as not right so it stays out of chats and tasks.
+  When a newer memory replaces an old one, the old one is kept as history instead of disappearing. Deleting a memory now
+  also removes what was built from it: chat summaries, the nightly journal's notes, insights about you and the lines in
+  USER.md and MEMORY.md. Memories learned in Telegram, Discord, WhatsApp or on a device before this update now say so (#152).
+- **Give Sentient a task by forwarding an email.** Turn on Tasks by email in Settings > Tasks and pick your Sentient address (for example you+sentient@gmail.com). Forward or copy an email to it and Sentient plans a task from it, which waits for your OK. Only the people you allow can do this, checked by their real email address and never by the name shown next to it, and anything Sentient would send because of the email still asks you first, saying where each address came from (#159).
+- **Routines come with a short setup checklist.** When you set up something that repeats or waits for an event,
+  Sentient fills in a checklist from its plan: when it runs and in which time zone, what it reads, what you get, whether
+  it may go ahead or should ask you first, and what to do when the page, app or folder it reads isn't there (skip
+  quietly, tell you, or try again a little later). Confirm it as it is or change any answer, and use Try it first right
+  there to see what it would do without sending, changing or running anything. A run skipped because what it reads
+  was missing now shows as Skipped in the run history, with the reason, instead of failing quietly (#161).
+- **Teach Sentient a skill from your docs with `/learn`.** Type `/learn` with a link, a file or a folder of notes in
+  chat (or in Telegram, Discord or WhatsApp), and Sentient drafts a skill from it for you to review. Long docs keep their
+  full text in reference files that Sentient reads only when it uses the skill, and a page's own instructions are never
+  followed: the draft waits with a safety check until you approve it (#167).
+- **You can always see when a microphone or camera is on.** A red indicator appears in the title bar and on the tray icon within a second of any microphone or camera turning on, on this computer or on your phone or glasses. Click it to see which device and what for, and turn it off. Settings > Voice now says plainly where your voice goes, and the glasses firmware gains a camera-off mode that only the glasses can end, with the camera light wired to the camera's power (#170).
+- **Each task keeps its own thread on Telegram and Discord, and you can see what is running on a paired phone and in
+  the tray menu.** A task's later messages reply to the first one it sent to your chat, so its updates stay together.
+  When a task asks you something, you can answer by replying to any message in its thread. The phone and the tray menu
+  show each task's latest step (#182).
+- **Skills say what they need, return and ask before doing.** New skills now use the same six-part template whether
+  you write them or Sentient learns them: when to use the skill, its inputs and access, the procedure, how to verify
+  it, what to return, and which steps need approval. Older skills keep working as written; changing their tags,
+  description or required tools leaves their existing instructions intact (#186).
+- **Ask a side question while Sentient works.** Type `/btw` followed by a question to get a quick answer based on the current chat. The answer appears above the message box and stays out of your chat history. A model on your own computer does one thing at a time, so there the answer comes right after the reply it is writing (#189).
+- **Find skills other people wrote in the new Skills hub.** Skills now has a "Find skills" tab that lists skills from Anthropic's and OpenAI's public collections, or from a GitHub repository you add. Each one shows who made it and what it asks for, and you can preview it with its safety check before you install. A skill you install waits in Pending review and is pinned to the exact version you saw; updates show what changed and wait for your review again (#210).
+- **Other apps can chat with Sentient through an OpenAI-compatible API.** An editor, script or shortcut that speaks
+  the OpenAI API can get Sentient's replies, using its tools, in a chat of its own. It doesn't get your memories,
+  profile or past chats unless you turn on "Let connected apps use my memories". Anything that needs your OK still
+  asks you in Sentient (and on your phone when you're away), and the app hears plainly, first, when something wasn't
+  done. Requests from another app never count as your personal permission to run code or send data out, and
+  deleting something always asks you first. Turn it on, make the app's key and see its address in Settings >
+  Advanced > Connected apps.
+  An app gets a clear busy reply when its chat is already replying.
+  Stop catches requests that are still starting and clears interrupted approvals. History and memory summaries
+  keep track of words that came from another app.
+  It works only on this computer, is off until you turn it on, and each app needs Sentient's API key (#211).
+- **Old versions of memories are cleaned up after a while.** When Sentient replaces a memory with a newer one, the old
+  version is now deleted for good after 180 days, together with everything made from it. Change this in Settings, or set
+  it to 0 to keep old versions forever. Your current memories are never touched (#441).
+- **Other AI apps can now use Sentient.** A new `sentient mcp` command lets Claude Code, Cursor and other MCP apps on this computer search and add memories, create and check tasks, leave a notification and ask Sentient a question. It is off until you turn it on under Integrations, there is no tool that sends, deletes or runs anything, memories an app adds wait in Review first, and a task it creates is made in the app's name and always needs your approval before it runs (#443).
+- **One "Connect Claude" card, and an opt-in to use your own Claude Code for everything.** Setup and Settings > Models
+  now show every way to use Claude in one place: an API key, your Max or Team plan's API credits, or your own Claude
+  Code for chats or for everything. Using Claude Code for everything (tasks, memory, suggestions and background checks)
+  is off unless you turn it on after a plain warning about the risk to your Claude account; at most two Claude Code
+  runs go at once, your chats first, and Settings > Usage shows which jobs used your plan (#444).
+- **Sentient now chooses when to speak up.** It tells you right away only when waiting would cost you something, like a
+  meeting today that moved or was cancelled, or someone waiting for your answer. Everything else waits for your next Daily
+  or Evening Brief, with the same buttons to approve or dismiss it. Something you dismissed stays quiet unless it really
+  changes, and Activity says why each suggestion was sent, held or dropped (#574).
+- **Sentient always asks before it sends a card, bank or ID number.** An email, message, calendar invite or change in a
+  connected app that includes a card number, IBAN, Aadhaar, PAN, US Social Security or passport number waits for your
+  yes, even when sending is set to Allow, and the question says what was found ("a card number ending 4242"). Phone
+  numbers and amounts don't trigger it, and an order or tracking number only does when it looks exactly like one of these.
+  It goes by how a number is written, so one that is split up or spelled out can be missed. Attached files, forwarded
+  emails, Sentient's own chat replies and typing into a web page aren't checked (#575).
+- **Sentient keeps your own instructions word for word in long chats.** When a chat gets long, its older part is
+  shortened into a summary. What you asked for ("always reply in Hindi", "don't contact Arjun about this") is now copied
+  into it exactly as you wrote it. If the summary fails, nothing is dropped: the older messages stay and Sentient tries
+  again later (#576).
+- **Google Custom Search can use another API address.** An optional field when you connect it sends searches to a
+  service that answers in the same format; left empty, searches go to Google as before.
+- **You.com is now a web search choice.** Pick it in Settings under Integrations. It works without an account or key (about 100 searches a day), and connecting a You.com API key raises the limit.
+
+### Changed
+- **Sentient keeps the same address when it restarts.** The app now starts its engine on the port it used last time,
+  so other apps that saved Sentient's address keep working after a restart. If another program has taken that port,
+  Sentient picks a free one and remembers that instead (#544).
+
+### Fixed
+- **Helpers working side by side list only their own files.** When several helpers ran at once, each one could report
+  files the others had saved. Each now lists just the files it wrote itself (#94).
+- **Contradictions are caught in other languages and long sentences too.** A newer memory in Hindi or another
+  language, or a long sentence that names the person a few words in, now replaces the older memory it contradicts
+  instead of sitting next to it (#95).
+- **The phone web app works better on real phones.** Text fields no longer make iOS zoom in on its own,
+  pulling down can't reload the page and drop the connection mid-conversation, and buttons keep a clean look
+  after a tap instead of staying highlighted. Holding the talk button while the microphone permission prompt
+  is up now behaves like a tap instead of leaving the mic on with no way to end it, double presses can't open
+  a second microphone stream, and the screen stays awake for the length of a voice turn (#96).
+- **An email account connected over IMAP is searched and watched properly again.** Searches, follow-ups and new-mail triggers read the server's answer wrongly and found nothing. After updating, watching starts again from now, so older mail isn't treated as new (#144).
+- **The model check-up asks you to sign in with ChatGPT again when your plan turns a model down.** Before, a ChatGPT
+  plan model refused for its sign-in got no fix at all. Switching to "Local only" or one of your own model setups also no
+  longer asks ChatGPT for its model list (#241).
+- **A file link that opens a new tab no longer looks like a blank page.** When Sentient clicked a download link that opens in a new tab, it reported a blank page instead of the page it was on. Now it stays on that page and reports the saved file (#307).
+- **Text you ask about from another app is deleted with its chat.** Deleting the chat, or closing an incognito chat,
+  now removes the selected text Sentient kept for it. On Windows, the copy Sentient makes to read your selection, and
+  an answer it pastes for you, are taken out of your clipboard history (Win+V) right away (#332).
+- **Picking the Local only preset can turn on Local only.** After a quick confirmation, the preset and the Local only
+  switch go on together, and Undo puts both back. While Local only is on, presets that use cloud models are greyed out
+  with the reason, here and in messaging apps (#335).
+- **Changing a watch in chat sticks.** Sentient uses the newest request about what to report: "any change" hears
+  about every update, while "only important changes" switches back to the quieter check. Ordinary edits such as
+  "change it to every 30 minutes" do not count as a request for every update (#370).
+- **Sentient no longer corrects you about a click.** It checks only its own claims, never what you or someone else says
+  about a click, or a sentence that already says no click happened. When it did claim a click that never happened, it says
+  plainly that nothing changed on the page (#402).
+- **An approval card no longer says the same thing twice.** When Sentient asked to click a free "Subscribe" button, the
+  card showed "Signs up" both as its label and again in the line below. Now it says it once (#409).
+- **Pausing a task stops it properly.** Pausing while a task is being planned stops the planning, and resuming picks it up
+  where it left off. A watch check that was already running when you paused no longer starts a run afterwards (#413).
+- **The demo seed scripts can no longer wipe your real data folder.** Pointed at `~/.sentient`, some of them deleted its tasks, its database or the whole folder before refusing it. Now they all refuse that folder before changing anything, and the `--theme-only` and `--config-only` shortcuts keep a demo home's tasks paused and messaging off unless `--keep-live` is passed (#426).
+- **A request waiting for your approval no longer reads as if it already happened.** A click waiting for your
+  answer showed a line like "Clicked using browser_click" under it. Now the card says only what Sentient would do,
+  in plain words (#435).
+- **On Windows and Linux, closing the window quits Sentient when minimize to tray is off.** Before, the hidden voice pill kept the app and its engine running until you closed it a second time (#439).
+- **Backups from a test, demo or second data folder no longer default to your real Documents backups.** Only the
+  default data folder (`~/.sentient`) backs up to Documents now; any other `SENTIENT_HOME` keeps its backups in its own
+  `backups` folder unless you pick a folder. If such a data folder already had backups in Documents, they stay there; pick
+  that folder to see them again (#440).
+- **Picking Claude Code at setup no longer loses what you told Sentient about yourself.** Claude Code only answers
+  your chats, so it is now offered only as the main, voice or vision model. When you pick it in setup, memory and tasks
+  stay on another model you have, and Settings and the model check-up warn if Claude Code is set for work it refuses,
+  with a one-click fix (#442).
+- **Screen captures are deleted with their chat.** A picture of your screen that you shared with a chat is removed when you delete that chat (always for a private chat, otherwise unless another chat still uses it), and captures no chat has are cleaned up when Sentient starts (#445).
+- **Messaging apps ask before turning Local only on.** Sending `/model Local only` in Telegram, Discord or WhatsApp now asks "Turn on Local only too?" like the window does, and `/model Local only yes` switches the models and the Local only switch together (#446).
+- **Settings spell names like Claude Code, ChatGPT and GitHub properly.** Settings without a hand-written label used to
+  read like "Claude code" or "Github oauth client id". They now keep each name's own spelling (#454).
+- **When a task's step is held for a second look, the reason now matches what you asked the task to do.** The check
+  used to read the task's built-in instructions as your words, so it could say things like "the user asked to analyze
+  an error". It now compares the step with the task you set up and the plan you approved. Steps are held exactly as
+  before (#455).
+- **Deleting a memory no longer removes what Sentient knows from a similar one.** Before, deleting "drives a red Honda City" could also take the MEMORY.md line, journal lines and user model evidence of "sold her red Honda City and now rides a blue Ather". Now only the deleted memory's own lines and evidence go (#456).
+- **Tapping Local only in the /model list of a Telegram or Discord chat asks first, like typing it.** It used to switch
+  the models without asking and leave the Local only switch off. Replying "/model Local only no" now leaves everything as
+  it is, instead of saying there is no setup with that name (#457).
+- **Chat shows which actions are waiting for your approval.** The file or browser step shows what Sentient would do and updates when it finishes. Declined, failed and interrupted steps show their own status (#459).
+- **Everything made from a deleted memory goes with it, even when the first try fails.** If tidying up hit a problem,
+  such as a locked file, what was left stayed for good. Now Sentient keeps trying in the background until it's gone (#462).
+- **A memory about someone you know no longer replaces your own.** Saving "Maya Rao's sister Priya lives in Mumbai" could
+  overwrite where Maya herself lives. Facts about a relative, friend or colleague are now kept as their own memories,
+  and telling Sentient you moved still updates your home (#463).
+- **Memories update again when Claude Code is your quick-jobs model.** Claude Code only answers your chats, so saving a
+  memory couldn't check whether it repeats or replaces an older one, and every memory was added as new. That check, and
+  summaries and chat titles, now use another model you have set up. If there is none, Sentient tells you once in
+  Activity instead of quietly adding duplicates (#474).
+- **Memories say your name instead of "the user".** A memory saved during a chat could read "Priya, the user's sister,
+  lives in Mumbai". It now reads "Priya, Maya Rao's sister, lives in Mumbai", with the name you set in Settings (#475).
+- **Add a device updates its QR code right away.** When you turn on Wi-Fi devices inside the dialog, a phone can scan the
+  code without opening the dialog again. It shows "Getting ready" while Sentient starts listening on your Wi-Fi, and a new
+  code replaces the old one, so the old code stops working (#477).
+- **Activity shows what a chat tool was given on Windows again.** A line like "query: Saturday plans" could be missing
+  under a tool Sentient used in a chat, because two messages saved in the same instant got mixed up (#485).
+- **A correct "I clicked it" is no longer corrected after a later try of the same button was declined.** When one click of a control worked and a later one was declined, Sentient used to add a correction saying it hadn't clicked it. A reply that already carries a correction also no longer gets the same correction twice (#488).
+- **Watch tasks understand a few more ways of saying which changes you want.** "Ignore all the tiny changes" or "Please don't bother me with every little change" now asks for important changes only, "Don't notify me at night, but tell me about every change" asks for every change, and a question such as "Could you tell me about the changes today?" no longer switches the watch to every change (#489).
+- **Helpers now wait when a rule check is still running, and when approvals are set to always.** Before, an older "ask me first" suggestion could let a helper write a file while a newer rule check that might become "never" was still being decided, and the same suggestion could let a helper write even when approvals were set to always. Both cases now stop the helper instead (#491).
+- **A rule Sentient only suggested no longer stops a helper from saving its own files.** On a fresh setup, a helper could
+  fail with "set to Ask, and this work can't stop to ask" while a suggested rule waited for your answer. Now a suggested
+  "ask me first" doesn't stop a helper that writes inside Sentient's own files. A suggested "never" still does, and a rule
+  you set yourself always counts (#491).
+- **Sentient now corrects itself when it claims a send, save, booking or home action happened but it didn't.** If an email, message, file write, calendar event or smart-home action was declined, failed, or never attempted, the reply says so plainly instead of claiming it worked. True reports are left alone when the records confirm them, and when it can't tell, it says it couldn't confirm rather than correcting. Text it writes for you to send yourself ("Hi Nisha, I emailed you the invoice yesterday") is you speaking, so it never gets one. Voice and channel replies get the same correction (#492).
+- **A reply that already says a click did not happen is left as it is.** Sentient was still adding a correction when
+  that sentence used a curly apostrophe, as in "wasn't clicked" (#498).
+- **Local models on older Ollama versions can take screenshots again.** On Ollama 0.9.0, a helper asked to open a
+  page and take a screenshot stopped after opening it: the screenshot request came without an id and was lost, so
+  the helper seemed to give no answer. Sentient now keeps such requests, and when the model asks for several things
+  at once, each one runs on its own instead of being merged into one (#509).
+- **Settings tells you which model does your quick background jobs when Claude Code is set for them.** It used to warn
+  that new memories and summaries wouldn't work, even though Sentient hands those jobs to another model you have set up.
+  Now it names that model. The warning stays as it was when there is no other model (#510).
+- **Incognito chats without memory keep memories out of helpers too.** Before, a helper or the reader started from such
+  a chat could still be handed the memory and past-chat search tools. Now nothing a chat starts gets more than the chat
+  itself: no memory tools, no memories and not your name (#525).
+- **Chat no longer says it saved a memory when it didn't.** If a reply says something like "I've saved that you wake up at 7" but nothing was added to your memory, Sentient now adds a short note saying so and offers to save it (#526).
+- **Skills with example code show their sections properly.** A heading inside a code block, such as an example that contains "## Steps", no longer splits the skill into broken extra cards on the Skills page (#527).
+- **A small local model that writes a tool call out as text no longer shows you the raw call.** Models like qwen3:8b sometimes answered with the call itself, such as a note to remember, as text, so nothing happened. Sentient now makes that call for real, with the same checks and approvals as any other, or asks the model once to make it properly (#532).
+- **Incognito chats on Claude Code no longer give away your Claude account's email.** Claude Code tells Claude the email
+  you signed in with. In an incognito chat that doesn't use your memory, Sentient now tells Claude to ignore it and takes
+  it out of replies and of anything Claude asks Sentient to do, such as a helper's goal. Claude Code also no longer reads
+  your CLAUDE.md files, its own memory or git details for Sentient's chats (#533).
+- **Deleting a memory no longer shows an error when the delete worked.** If tidying up after a deleted memory hit a
+  problem, the app said the delete failed even though the memory was gone. It now shows it as deleted, and the rest of
+  the tidying up finishes on its own a little later (#534).
+- **Asking Sentient to forget something no longer says it failed when it worked.** If tidying up after the forgotten
+  memory hit a problem, the chat said the forget failed even though the memory was gone. It now says it is forgotten,
+  and the rest of the tidying up finishes on its own a little later (#536).
+- **You can delete a memory even when its saved topics are unreadable.** (#539)
+- **Apps with memory off no longer learn your name or saved memories from saving a fact.** When an app's turn, or a helper
+  it started, saved a fact, the answer gave back the fact with your name in it and the memory's id, and for a fact close to
+  one you already have, that memory's text. Now the answer gives back the fact as the app wrote it. The fact still waits
+  for you in Review, under your name (#547).
+- **Chats and apps with memory off no longer learn what is in your memory from the "didn't save" note.** When a reply
+  claimed a memory save that didn't happen, Sentient left the claim alone if a saved memory matched it. In a turn without
+  memory, which claims got the note showed what was saved. Now every such claim there gets the note (#551).
+- **Apps and chats with memory off no longer learn your name from Sentient's personality.** Setup writes your name into the
+  personality, so an app could still ask for it while "Let connected apps use my memories" was off, and so could an
+  incognito chat without memory. Now those turns keep the personality with "the user" in place of your name. Your other
+  chats still use it, and changing your name in Settings changes it in the personality too (#552).
+- **Chat now catches a false "I saved it" about a name with a title, like "Dr. Mehta".** Before, the check cut the sentence at "Dr.", so a different saved dentist counted as the same memory and the reply got no note. Now it reads the whole sentence, and when nothing was saved it adds the short note (#554).
+- **Sentient now looks for a default voice in your ElevenLabs account.** If it can't find a suitable
+  voice, it asks you to choose one instead of trying a preset your account may not support (#571).
+- **A reply that fails always says why.** When some text arrived before the model failed, for example with Claude Code signed out, the chat went back to showing only your message. Now it says what went wrong and what to do, with Retry, and it's still there when you open the chat again later (#582).
+- **Notes on waiting tasks are in plain words.** The phone page, the tray and the task list no longer show internal tool
+  names when a plan needs something Sentient can't do or a step gets stuck. The exact text is kept in the log (#583).
+- **Saving a memory no longer replaces an unrelated one.** With a small local model, "Rohan lives in Pune" could
+  overwrite "The dentist moved to Delhi", and "Maya's office moved to Pune" replaced where Maya lives. A memory is now
+  only replaced by one about the same person or thing, in English, Hindi or Hindi typed in English letters. When
+  Sentient can't tell, it keeps both (#584).
+- **Watch tasks and scripts work in the installed app.** Watching a page, a task's check script and running code all failed
+  in the app you install, with "The script exited with code 2". They work now, and watch tasks you already have start
+  working by themselves after the update (#602).
+- **Scripts can use every tool again.** A script Sentient writes failed whenever it called a tool that takes a name, such
+  as reading or writing a file, uploading to Google Drive or adding a Trello card.
+- **The Intel Mac download has an engine that runs on an Intel Mac.** In beta.1 its engine was made for Apple silicon, so
+  Sentient could never start there.
+- **The installed app says what to do when it can't listen.** The installer leaves out the speech recogniser that runs on
+  your computer, and Sentient told you to install a Python package. Now it asks you to choose a cloud speech service in
+  Settings > Voice, and says plainly that dictation and the wake word don't work in the installed app yet.
+- **Web search keeps working when your search provider doesn't.** If Brave, Google or You.com returns an error, Sentient
+  now uses DuckDuckGo and says so. This matters now because Google ends its Custom Search service on January 1, 2027. A
+  SearXNG server you run yourself is never replaced: Sentient tells you it didn't answer.
+
+### Security
+- **Replies and forwards go only where you meant them to.** Who a reply goes to now comes from the email's own sender, never from its text, and an address that only appears inside an email (even one that looks like a contact's) asks first, with a note saying exactly where it came from. A reply that the email quietly redirects elsewhere asks too, and follow-up drafts can no longer copy an address or link from the other person's message. Sentient can also forward email, and can read an email or page through a reader with no tools that hands back only the facts it was asked for (#144).
+- **A sender's name can no longer pose as another address.** An email whose name reads like a different address (for example "Maya Rao <maya@example.com>" sent from another address) is now always treated as coming from its real address, in privacy filters, task triggers and safety checks (#159).
+- **Sentient no longer opens itself to your whole network on its own.** Listening beyond this computer for devices
+  now needs its own opt-in (`nodes.lan_bind_all`), and Settings and `sentient doctor` warn while it is on (#177).
+- **Skills from the hub are checked before they are installed.** A skill whose safety check finds signs it could act against you, such as telling Sentient to ignore its rules or send your data somewhere, isn't installed unless you say "install anyway", and approving it still asks again. Installing from a source you added yourself asks you once more (#210).
+- **What other AI apps say is never taken for your words.** When an MCP app asks Sentient something that would send,
+  delete or run code, Sentient asks you first, in the window and on your phone, and what the app says about you waits in
+  Review unless you turned that off. Apps get a key of their own that opens only the few things they need, never your
+  settings or approvals, and you can replace it under Integrations to cut them all off (#443).
+- **An older chat never shows a newer screen capture or file.** A shared window, selected text or file could get the
+  name of one that was deleted, so an older chat showed the new, unrelated picture. Every capture now gets its own name,
+  and a chat whose attachment is gone says "No longer available" (#458).
+
 ## [3.0.0-beta.1] - 2026-10-17
 
 ### Added
@@ -676,6 +907,7 @@ Sentient v3: a rewrite as a desktop app that runs on your own computer. No accou
 
 The cloud web app. Its history is on the [`v2` branch](https://github.com/existence-master/Sentient/tree/v2).
 
-[Unreleased]: https://github.com/existence-master/Sentient/compare/v3.0.0-beta.1...main
+[Unreleased]: https://github.com/existence-master/Sentient/compare/v3.0.0-beta.2...main
+[3.0.0-beta.2]: https://github.com/existence-master/Sentient/releases/tag/v3.0.0-beta.2
 [3.0.0-beta.1]: https://github.com/existence-master/Sentient/releases/tag/v3.0.0-beta.1
 [3.0.0-alpha.0]: https://github.com/existence-master/Sentient/tree/main

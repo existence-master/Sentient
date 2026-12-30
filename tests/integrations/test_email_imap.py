@@ -240,8 +240,8 @@ async def test_connect_validates_imap_and_smtp(app, keychain, monkeypatch, smtp)
     assert smtp.instances[0].sent == [] and smtp.instances[0].quit_called
     assert integ["auth_type"] == "manual" and integ["triggers"] == [{"event": "new_email", "label": "New email"}]
     assert {t["name"]: t["risk"] for t in integ["tools"]} == {
-        "email_imap_search": "read", "email_imap_read": "read", "email_imap_send": "send", "email_imap_reply": "send",
-        "email_imap_forward": "send"}
+        "email_imap_search": "read", "email_imap_read": "read", "email_imap_read_attachment": "read",
+        "email_imap_send": "send", "email_imap_reply": "send", "email_imap_forward": "send"}
     assert {f["key"] for f in integ["setup"]["fields"]} == {
         "host", "security", "port", "username", "password", "folders", "smtp_host", "smtp_port"}
     assert next(f for f in integ["setup"]["fields"] if f["key"] == "password")["secret"] is True

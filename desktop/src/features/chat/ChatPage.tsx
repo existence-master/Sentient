@@ -11,7 +11,7 @@ import { HelpersTray } from './HelpersTray'
 import { useBootstrap, useConfig, useMessages, useRuleProposals, useSessions, useSetChatModel, useSetChatScope, useSideQuestion } from '@/hooks/core'
 import { qk } from '@/hooks/queryKeys'
 import { api, errorMessage, isApiError } from '@/lib/api'
-import { foldTranscript, type AttachmentView, type TimelineItem } from '@/lib/chatFold'
+import { foldTranscript, resendable, type AttachmentView, type TimelineItem } from '@/lib/chatFold'
 import { chatModelLabel } from '@/lib/models'
 import { queryClient } from '@/lib/queryClient'
 import type { ApprovalDecision, Session } from '@/lib/types'
@@ -249,6 +249,8 @@ function ChatView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPrompt])
 
+  // not for a message another app wrote: sent from here, it would count as the user's own words (#594)
+  const canRetry = !!liveSession || !!resendable(messages.data ?? [], session?.channel)
   const onRetry = useCallback(() => {
     if (sessionId) void retry(sessionId)
   }, [retry, sessionId])
@@ -363,7 +365,7 @@ function ChatView({
                   assistantName={assistantName}
                   showThinking={showThinking}
                   isLast={i === lastAssistantIndex && i === items.length - 1}
-                  onRetry={onRetry}
+                  onRetry={canRetry ? onRetry : undefined}
                   onApprove={onApprove}
                   steers={liveSession && item.id === liveSession.turn.id ? liveSession.steers : undefined}
                   unsent={liveSession && item.id === liveSession.turn.id ? liveSession.unsent : undefined}

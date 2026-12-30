@@ -37,7 +37,7 @@ All carry `session_id` and `turn_id`.
 | `tool_call` | `call_id`, `name`, `arguments` |
 | `tool_progress` | `call_id`, `name`, `kind: stdout\|stderr\|status\|frame\|subagent`, `text?`, `image?`, `data?` (section 10) |
 | `tool_result` | `call_id`, `name`, `result`, `is_error`, `duration_ms` (a call the user declined has `result: {error, declined: true}`; a call a "Hand it to me" rule handed to the user has `result: HandOff`, section 2, #140), `check?: OutcomeCheck` (what code found the call really did, section 4 "Checking the outcome", #165; absent for calls that aren't checked) |
-| `approval_request` | `approval_id`, `call_id`, `name`, `arguments`, `risk: read\|write\|send\|exec` (effective risk), `reason` (a short plain label for the card: `risk_label` when it says more than the risk itself, such as `"Purchase"` or `"Unlocks a door"`, else `""`; never the tool's description, which is written for the model, #398), `risk_label?`, `target?`, `untrusted?` (section 10), `warning?` (what a second look found off, section 10, #143), `choices?: string[]` (the answers offered, in order, section 2 "Scoped answers"), `grant_minutes?` (how long `allow_timed` lasts), `preview?: ActionPreview` (what will be sent or changed, the way a person reads it, section 10, #142) |
+| `approval_request` | `approval_id`, `call_id`, `name`, `arguments`, `risk: read\|write\|send\|exec` (effective risk), `reason` (a short plain label for the card: `risk_label` when it says more than the risk itself, such as `"Purchase"` or `"Unlocks a door"`, else `""`; never the tool's description, which is written for the model, #398), `risk_label?`, `target?`, `untrusted?` (section 10), `warning?` (what a second look found off, #143, or the card, bank or ID numbers in the call, masked, #575; section 10), `choices?: string[]` (the answers offered, in order, section 2 "Scoped answers"), `grant_minutes?` (how long `allow_timed` lasts), `preview?: ActionPreview` (what will be sent or changed, the way a person reads it, section 10, #142) |
 | `undo_window` | `undo_id`, `call_id`, `name`, `seconds`, `until` (ISO time it ends), `preview?: ActionPreview`: an email, message or post waits `seconds` before it runs, so it can still be undone (section 10, #142). Its `tool_result` follows when the window ends; after Undo that result is `{error, undone: true}` and nothing was sent |
 | `user_interjection` | `text` (a steer message the model just received, section 10) |
 | `steer_ack` | `session_id`, `queued`, `client_id` (echo; no `turn_id`) |
@@ -104,6 +104,7 @@ Envelope: `{"type": "task.updated", "data": {...}, "ts": "..."}`
 | `config.updated` | `{sections: string[]}` |
 | `budget.updated` | **BudgetState** (section 2, "Cost meter"): spending crossed 80% or 100% of the monthly budget, or the user chose Keep going |
 | `voice.state` | `{state, session_id}` (mirrors voice socket for other windows) |
+| `voice.speech_pack` | SpeechPackStatus (section 9): the download of the speech pack moved on, or it was installed or removed |
 | `stop.updated` | **StopState** (section 17): Stop everything was turned on or off |
 | `sensors.updated` | **SensorState** (section 24): a microphone or camera turned on or off, here or on a paired device (#170) |
 | `model.busy` | **ModelBusy** (section 3, `GET /api/models/busy`): what the local model is doing changed (#149). Quick changes are published once (after 0.2 s), and only when something other than `since` changed |
@@ -220,7 +221,8 @@ applied in code before every call and take effect at once:
   that can send data out or a data-carrying address to a new site (section 10, ADR 0018); a delete or a move to the
   trash that another app asked for, through `sentient mcp` (#443) or the OpenAI-compatible API (#479); a call that changes, sends,
   deletes or runs something while an undecided rule proposal from that chat covers it (below); a call a second look
-  flagged (section 10, "Second look", #143, ADR 0024). `never` rules and Read only connections (section 5) refuse
+  flagged (section 10, "Second look", #143, ADR 0024); a call that would send a card, bank or ID number (section 10,
+  #575, ADR 0036). `never` rules and Read only connections (section 5) refuse
   instead of asking, and `hand_off` rules hand the call to the user.
 Engine helpers: `app.approvals.rule(tool)`, `app.approvals.is_never(tool)`, `app.approvals.is_hidden(tool)` (never
 rules plus Read only connections, section 5), `app.approvals.read_only_refusal(tool, risk, registry)`,
@@ -589,6 +591,8 @@ when `openai_api.allow_memory` is on too (below).
 - Errors carry `x-should-retry: false`, so OpenAI's SDKs don't retry a failed turn and run its tools again.
 - The chat list marks these chats "From another app (API)", and Activity says
   `From another app (API), in the chat "<name>"` for what they did.
+- The window's Retry never sends a message with this `name` again, nor any saved message of a chat started over MCP:
+  sent from the window, it would count as the user's own words (#594).
 
 ---
 
@@ -1636,12 +1640,20 @@ can't act.
 - `email_imap` ("Email (IMAP)", `auth_type: "manual"`): setup fields `host`, `security` (`ssl` default, port 993, or
   `starttls`, port 143), `port`, `username`, `password` (app password, secret), `folders` (comma-separated mailbox names
   to watch for new mail, default `INBOX`), optional `smtp_host`, `smtp_port`; connect signs in to IMAP (selecting every
-  watched folder) and SMTP when given, before saving. Tools `email_imap_search` (read), `email_imap_read` (read),
+  watched folder) and SMTP when given, before saving. Tools `email_imap_search` (read), `email_imap_read` (read), `email_imap_read_attachment` (read),
   `email_imap_send` (send), `email_imap_reply {message_id, body, reply_all=false, mailbox="INBOX"}` (send; who it goes
   to comes from the email's headers, below) and `email_imap_forward {message_id, to, note="", mailbox="INBOX"}` (send;
   the original's headers and text quoted under the note, attachments kept). Privacy filters like Gmail. Trigger
   `new_email`. The watcher's cursor per folder is `{uidvalidity, last_uid, searched: true}`; one at `last_uid` 0
   without `searched` (taken while searches came back empty, before #144) starts again from now, once.
+- **Attachments (#623).** `gmail_read_attachment {message_id, attachment="", max_chars=20000}` and
+  `email_imap_read_attachment` (the same plus `mailbox="INBOX"`) return one attachment as text:
+  `{filename, mime, size, content, truncated}`. `attachment` is a file name (a part is enough when only one matches) or a
+  number, and may be left out when there is one. PDF, Word, HTML, CSV and other text files up to 25 MB; a picture, a scan,
+  a locked or damaged file and any other kind give a plain error. The file is only turned into text in a temporary folder,
+  never opened or kept. Privacy filters look at all of the email and of the attachment's text, and a file too long to
+  check (5 million characters) stays hidden while a keyword filter is set; one-time codes are hidden as in
+  the email, and the result is outside content like the email itself.
 - **Replies and forwards (#144, ADR 0031).** `gmail_reply`, `email_imap_reply` and `gmail_forward
   {message_id, to, note=""}` work alike. A reply never takes a recipient argument: `integrations.mail.reply_targets`
   reads the original's headers (Reply-To, else From; the To of the user's own message, a nudge; the other To and Cc
@@ -1790,8 +1802,11 @@ Allow it?` and adds `source: "api"`.
 ```json
 {"approval_id": "...", "name": "<tool name>", "risk": "send|exec|write|read", "arguments": {},
  "session_id": "...", "channel": "mcp|api", "reason": "...", "untrusted": "an MCP app",
+ "warning": "This includes a card number ending 4242. Sentient always asks before sending that.",
  "status": "<the decision, once answered; expired when nobody answered in time or the turn ended first>"}
 ```
+`warning` is the request's `approval_request.warning`, else `null`; `message` ends with it. Card, bank and ID numbers in
+`arguments` are masked (#575).
 The notification center renders Allow/Deny from it and answers through `POST /api/approvals` with the same
 `approval_id` (the broker is one for the whole engine, so any surface's answer settles the waiting turn);
 messaging channels deliver it with Allow/Deny buttons of their own. Once answered, the loop sets
@@ -1843,6 +1858,30 @@ suggestions as soon as the event starts): `payload.status` becomes `expired` (`n
 The heartbeat (`heartbeat_minutes > 0`) looks at upcoming calendar events, tasks needing attention, expiring short-term
 memories, the time of day and `app.user_model.context_for`; the model answers `NO_REPLY` unless one nudge is worth it.
 It does not run during quiet hours and makes at most `proactivity.heartbeat_daily_cap` suggestions per day.
+
+**Ready-made errands** (`proactivity.errands`, on unless proactivity is off; English emails for now) are small chores
+that hide in mail and calendar. Every new email is first checked by code (`proactivity/errands.py`), before the filter that
+drops automatic mail, because that is where most of them arrive. An email that may hold one gets one short question to the
+`fast` model, `{errand, what, day, confidence}`; the suggestion and the task's rules are written by code.
+The only words of the email in them are a short name, copied from it and in quotes, its sender and its subject. A day counts
+only when the email names it, and a check-in, renewal or reservation without a
+day is dropped. An email without an errand goes on to the usual pipeline if the filter lets it through.
+
+| `suggestion_type` | Found in | What approving starts |
+|---|---|---|
+| `flight_check_in` | "Check-in is open" emails, and flights in the calendar (no model needed; a day before departure) | Checks in on the airline's own site, asks before paying |
+| `subscription_renewal` | A plan that renews or a trial that ends | Asks: keep or cancel |
+| `reservation_to_cancel` | A booking that can still be cancelled for free | Checks the calendar, asks: keep or cancel |
+| `refund_check` | A promised refund | Looks on the day it should be there, drafts a message if it isn't |
+| `price_drop` | Something the user watches or saved got cheaper | Compares prices, never buys without a yes |
+| `form_to_fill` | A person asks for an attached form | Prepares it and shows it first |
+| `invoice_to_send` | A person asks for an invoice | Prepares it and shows it first |
+
+They are ordinary suggestions: learned thresholds, quiet hours, "now or in the brief" and dismissing all work the same, and
+nothing happens until one is approved. `action_details` carries `action_type` and `instructions`; one from an email
+also `email_id` and `mail_app`, and `date` (`YYYY-MM-DD`) when the day is known. Renewals and refunds that ask the user to phone
+a number to cancel are how fake ones work: code leaves out the ones it recognizes and the model is told to, but neither
+catches them all.
 
 **Follow-ups** (`proactivity.followups`, on unless proactivity is off) notice dropped email threads in the email accounts
 listed in `followups.sources` (default `["gmail", "email_imap"]`; only accounts that are both listed and connected are read,
@@ -2473,7 +2512,7 @@ Server → client:
 Behaviour:
 - Server VAD: RMS energy with an adaptive noise floor; `voice.vad_silence_ms` of silence ends an utterance, sounds shorter than `voice.vad_min_speech_ms` are ignored, utterances are cut at `voice.vad_max_utterance_s`.
 - Reply text is split into sentences as it streams; each sentence is synthesized as soon as it is complete, so the first audio arrives while the model is still writing. The first chunk of a reply may end at a clause boundary (comma, semicolon, colon, dash) once it is `voice.tts_first_clause_chars` long (default 40, 0 = sentences only).
-- Opening a session warms up STT and TTS in the background; `voice.preload_on_start` loads them when Sentient starts. Loaded models stay in memory.
+- Opening a session warms up STT and TTS in the background; `voice.preload_on_start` loads them when Sentient starts. Loaded models stay in memory; in the installed app until ten minutes without use, unless `voice.preload_on_start` is on.
 - `interrupt`, or ~300 ms of the user speaking while `state` is `speaking` (when `voice.barge_in` is on), stops synthesis and sending immediately; the model's text keeps streaming and is saved.
 - A new utterance (or `text`) while a turn is still running cancels it (`done` with `cancelled: true`, then the new `transcript`). An utterance that ends while the previous one is still being transcribed is merged with it.
 - On `approval_request` the assistant also says "I need your approval to use <tool>. Say yes or no."; a spoken yes/no (or `approval.respond`) answers it. Other speech cancels the turn and starts a new one.
@@ -2495,7 +2534,7 @@ Behaviour:
   the Node in `scope["state"]["node"]` (the LAN listener does), that node is used without a second lookup.
 
 ### REST
-- `GET /api/voice/status` → `{sessions, stt: {provider, model, ready, device, compute_type?, note?, error?}, tts: {provider, voice, ready, voices: [{id, name, language}], backend?, downloaded?, variant?, error?}, wake: {engine, phrase, ready, model?, error?}, privacy: VoicePrivacy}`. Nothing is loaded by this call; `ready` means the model is in memory (local) or a key is set (cloud). `note` explains a CPU fallback.
+- `GET /api/voice/status` → `{sessions, stt: {provider, model, ready, device, compute_type?, note?, error?}, tts: {provider, voice, ready, voices: [{id, name, language}], backend?, downloaded?, variant?, error?}, wake: {engine, phrase, ready, model?, error?}, privacy: VoicePrivacy, speech_pack: SpeechPackStatus|null}`. Nothing is loaded by this call; `ready` means the model is in memory (local) or a key is set (cloud). `note` explains a CPU fallback.
   - **VoicePrivacy** (#170) `{audio_local, items: [{id: "dictation"|"wake"|"voice"|"voice_notes", label, local, where}],
     replies: {local, where}}`: where the sound from each microphone goes, read from the settings, shown in Settings >
     Voice. `dictation` (push to talk and dictation) and `wake` are always on this computer. `voice` (voice chats, also
@@ -2503,7 +2542,7 @@ Behaviour:
     `faster_whisper` or `models.local_only`, or with `openai` whose `api_base` is `localhost`/`127.0.0.1`/`::1`;
     otherwise `where` names the service (`Sent to OpenAI to be turned into text.`, or the `api_base` host). `replies`
     covers spoken replies, where only text goes out (`openai`/`elevenlabs` TTS without Local only). `audio_local` is
-    true when every item is local.
+    true when every item is local. In the installed app, `where` says so while the speech pack isn't there.
 - `POST /api/voice/transcribe` multipart `file` (wav/webm/ogg/m4a/mp3/flac) → `{text}` (dictation button). 415 unsupported type, 413 over 50 MB, 503 provider error.
 - `POST /api/voice/dictate` multipart `file`, optional form field `cleanup` (`raw`|`tidy`|`polish`, default
   `voice.dictation.cleanup`; push to talk sends `tidy`) → `{text, raw, cleanup, polished: bool}` (push to talk
@@ -2517,7 +2556,23 @@ Behaviour:
   Same 400/413/415/503 as `transcribe`; 409 `{detail: "Stopped by Stop everything."}` when Stop everything cancelled it.
   Engine API: `await app.voice.dictate(data, filename, cleanup=None) -> dict` (raises `DictationStopped`, a `VoiceError`).
 - `POST /api/voice/speak` `{text, voice?}` → `audio/wav` (markdown stripped first). 400 when nothing is speakable, 503 provider error.
-- `POST /api/voice/prepare` `{target?: "all"|"stt"|"tts"|"wake"}` (`all` = stt and tts) → NDJSON progress for local models, one object per line: `{stage: "download"|"loading"|"ready"|"error", component: "stt"|"tts"|"wake", progress: 0..1|null, file?, bytes?, total?, device?, note?, message?}`, ending with `{stage: "done", progress: 1, ok}`. Cloud providers report `ready` immediately. First use downloads and loads on demand too; `prepare` just lets the UI show progress.
+- `POST /api/voice/prepare` `{target?: "all"|"stt"|"tts"|"wake"}` (`all` = stt and tts) → NDJSON progress for local models, one object per line: `{stage: "download"|"loading"|"ready"|"error", component: "stt"|"tts"|"wake", progress: 0..1|null, file?, bytes?, total?, device?, note?, message?}`, ending with `{stage: "done", progress: 1, ok}`. Cloud providers report `ready` immediately. First use downloads and loads on demand too; `prepare` just lets the UI show progress. In the installed app only `prepare` downloads a model (a button the user pressed); opening voice or first use reports a missing one instead.
+
+### The speech pack (installed app, #605, [ADR 0037](adr/0037-speech-in-a-separate-program.md))
+The installed app listens, and speaks with Kokoro, through `sentient-speech`, a program in a separate download. Running
+from source doesn't use it. The routes below only ever get the one file this version was built with, from its own GitHub
+release, and refuse it when its SHA-256 differs. It lives in `<SENTIENT_HOME>/speech/`; backups leave it out.
+- **SpeechPackStatus** `{state, version, size, unpacked, downloaded, update, disk?, error?}`, sizes in bytes. `state`:
+  `absent` | `downloading` | `installing` | `installed` | `removing`; or only `{state: "unavailable", reason}` in a build
+  without a pack, and `{state: "not_needed"}` from source. `downloaded` above 0 while `absent`: a stopped download that
+  can continue. `update`: an older version's pack was here; it was deleted and never used. `disk`: all it
+  uses, with models downloaded later; while `absent`, only there when something other than a stopped download is left
+  (models of an older version's pack, or files a removal couldn't delete), which `DELETE` removes. `error`: why the last attempt failed, in plain words.
+- `GET /api/voice/speech-pack` → SpeechPackStatus. Contacts nobody.
+- `POST /api/voice/speech-pack/download` → SpeechPackStatus at once; starts the download or continues a stopped one.
+  `voice.speech_pack` events follow. 409 from source or without a pack.
+- `POST /api/voice/speech-pack/cancel` → stops and keeps what was downloaded.
+- `DELETE /api/voice/speech-pack` → deletes the pack, an unfinished download, and the models downloaded for it.
 
 ---
 
@@ -2760,6 +2815,32 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   Messaging-app approval messages add `**Check this:** <warning>`, and voice reads it out. A second look only ever
   adds a question; nothing it finds lowers a risk or skips another check.
 
+### Card, bank and ID numbers in outgoing calls (#575, ADR 0036)
+- `sentient.tools.sensitive.check(tool, risk, arguments, ctx) -> Check{refusal, warning}` reads every text and whole
+  number in the arguments of a call where `rules.sends_out` is true, nested ones and attachment names included, in
+  code only. It finds card numbers (issuer prefix, length and Luhn), IBANs (country length and mod 97), Aadhaar
+  (Verhoeff), PAN, US Social Security and passport numbers. The words
+  around a number, a prefix or the argument's name can add a finding but never remove one.
+- A match works like a second look's warning (above), whatever the mode, rules, "Allow for this chat" or grants say:
+  the call is raised to at least `send` and asks with `choices: ["allow", "deny"]` and `warning: "This includes a card
+  number ending 4242. Sentient always asks before sending that."` (`"This looks like a card number ..."` when only the
+  number's own look says so, as for an order number that passes the card check), followed by the second look's own warning when
+  there is one. A single task run pauses and asks; a one-call task (`fixed_call`) does too, before its call; helpers
+  and swarm workers hold the call; a script's call is refused. A try run notes it with `asks: true`.
+- `approval_request.arguments` holds the original text and `preview` a shortened selection of it, unmasked, except in a
+  voice session, where both (and `tool_call.arguments`) are masked. `undo_window.preview` is masked. So are, as
+  `[card number ending 4242]`: `messages.approval.target`, a task's `pending_question` (question and preview), the
+  approval notification, messaging-app approval and undo messages, and any notification delivered to a paired chat. The
+  transcript's tool call keeps the original arguments, as for every call.
+- A yes belongs to the run it was given in: retrying a run asks again.
+- `refusal` (a value Sentient keeps in the keychain) is the call's `{error}`; it never becomes a question.
+  `sensitive.holds_saved_secret(arguments)` decides it, and is always false until the register of known secrets
+  (#178) is there.
+- `browser_type` is checked too, whether or not it submits, because typing already reaches the page's scripts (#600):
+  its warning ends `"Sentient always asks before typing that into a web page."` What the browser refuses by itself (a
+  card number anywhere, anything in a password, card or ID field) isn't asked about first: the tool says so with
+  `Tool.refuses_fn` and must then keep to it, also when the page changes in between.
+
 ### Previews, undo windows and the trash (#142, ADR 0026)
 - **Preview.** `approval_request.preview`, `undo_window.preview` and a task's approval question
   (`pending_question.preview`, section 4) carry an `ActionPreview`, built in code from the call's tool name and
@@ -2847,12 +2928,23 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     could send data out, whose rule is Ask, Only if I asked or Hand it to me, that are hidden, the subagent tools, and
     an address that could carry data to a site a marked run hasn't visited, and, in a turn without memory (below), the
     memory and history tools. Tool selection offers it with any tool that reads outside content.
-- **Subagent** `{subagent_id, session_id, parent_call_id, goal, kind: "worker"|"reader", status: "running"|"completed"|"error"|"cancelled", background, summary, error, tool_calls, started_at, finished_at, events: [ProgressUpdate]}`.
+- **Subagent** `{subagent_id, session_id, parent_call_id, goal, kind: "worker"|"reader", status: "running"|"completed"|"error"|"cancelled", background, summary, error, tool_calls, files_created, started_at, finished_at, can_resume, events: [ProgressUpdate]}`.
   A reader (`kind: "reader"`) has `tool_calls: 0`, `goal` `"Read <source> for: <field names>"`, `summary` the JSON of
   the fields returned, and two events: `info` (the fields asked for, with their kinds) and `final_answer` (the fields
   returned), or `error`. `POST /api/subagents/{id}/cancel` stops a running reader (`status: "cancelled"`).
 - `GET /api/sessions/{id}/subagents` → `[Subagent]` newest first; `GET /api/subagents/{id}` → `Subagent`;
   `POST /api/subagents/{id}/cancel` → `Subagent`. Domain event `subagent.updated` → `Subagent` (without `events`).
+- **After a restart** (#577). A worker's transcript is saved before and after every tool call. One that was working when
+  Sentient closed or crashed becomes `status: "error"` with `can_resume: true`, and for one a chat started a notification
+  (`payload.event: "subagent_interrupted"`, `subagent_id`, `session_id`, `goal`; never sent to messaging apps) offers to
+  carry on. `POST /api/subagents/{id}/resume` → `Subagent` (404 unknown, 409 nothing to carry on or already working)
+  continues it in the background and adds its result to the chat. It keeps the limits of the turn that started it
+  (`origin`, outside content, memory off), its tools, and the steps, tokens and cost already used; the time limit starts
+  again. A finished step is never repeated. A look-up that was cut off is made again; for any other call that was running
+  the helper is told it may or may not have happened. (A helper can't send, buy, delete or run code, before or after.)
+  A task run that resumes finishes the helpers it was waiting on by itself (`SubagentManager.finish_for_run`) and reads
+  their results; those have `can_resume: false`. Incognito chats are deleted with their helpers, and a helper that was
+  stopped or finished keeps no transcript.
 - While a foreground subagent runs, the parent emits `tool_progress` with `kind: "subagent"` and `data: {subagent_id, message}`.
 - Subagents cannot spawn subagents, use the voice role, or run tools of effective risk `send` or `exec`; those calls are
   denied with an explanation the parent can relay.
@@ -2923,7 +3015,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   snapshots") say where it ran and what it was for.
   `allowed_tools`: tool names or plugin ids the script may call (`None` = every tool the policy allows).
   `on_output(kind, text)`: sync or async callback per output chunk. `read_only`: only effective risk `read` tool calls run.
-- Backends: `process` runs the engine's Python (`-I`, one process per run, killed as a whole tree on timeout) in an
+- Backends: `process` runs the engine's Python (`-I`; in an installed app the bundled `sentient-script`, isolated the
+  same way, with the standard library only; one process per run, killed as a whole tree on timeout) in an
   isolated working folder `~/.sentient/sandbox/<run_id>` (removed afterwards) with a scrubbed environment; tools are
   reached over a loopback-only HTTP endpoint with a one-time token. `docker` runs `sandbox.docker_image` (default
   `python:3.12-slim`) with the folder mounted, memory/CPU/pids limits and no capabilities; with
@@ -3237,7 +3330,11 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   `payload.subagent_id`. Text is a short, link-free summary. Buttons are replaced by the outcome when pressed, or when
   `notification.updated` shows the plan/suggestion was handled elsewhere. A background subagent (`subagent.updated`,
   `background: true`, `completed`/`error`) whose session belongs to a paired chat sends its summary to that chat once.
-  The Daily Brief (`kind: "brief"`, `payload.status: "active"`) is sent as its sections and lines, with links.
+  A follow-up shows its whole draft with its links, because **Approve** sends exactly that text (card and ID numbers in it
+  are still masked).
+  The Daily Brief (`kind: "brief"`, `payload.status: "active"`) is sent as its sections and lines, with links. The
+  suggestions it kept (`section: "held"`) follow it, each as its own message with **Approve** / **Dismiss** (#596), and the
+  brief says how many. One that couldn't be sent is listed as a plain line after them. With `channels.deliver_suggestions` off they are lines in the brief, without buttons.
   A "Make this a rule?" proposal (`rule_proposal.updated`, section 2) made in a paired chat goes back to that chat
   (whatever `deliver` says) with **Make it a rule** / **Not now** (`rp:a:<id>` / `rp:d:<id>`).
   Toggles: `channels.deliver_task_results`, `deliver_plans`, `deliver_suggestions`, `deliver_subagents`, `deliver_briefs`,
@@ -3539,7 +3636,7 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
     ("hi sentient"), split words and common mishearings ("hey sentence"). A leading greeting must be heard as a greeting.
   - `openwakeword`: streaming detector for pretrained phrases (`hey_jarvis`, `alexa`, `hey_mycroft`, `hey_rhasspy`) chosen by
     `voice.wake_model` or derived from `voice.wake_word`, or a custom `.onnx` model path in `voice.wake_model`. Model files
-    download once to `~/.sentient/models/openwakeword` on first use.
+    download once to `~/.sentient/models/openwakeword` on first use. Not in the installed app or its speech pack yet.
   - `voice.wake_sensitivity` (0..1, default 0.5): higher wakes more easily.
   If the engine cannot be used (e.g. no pretrained model for the phrase) `ready.wake.error` is set, a recoverable
   `error` follows `state: standby`, and the session stays in standby (client `wake` still works).

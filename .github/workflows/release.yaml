@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -35,8 +35,17 @@ jobs:
           # exactly the versions in uv.lock, which CI tested, into .venv
           # voice brings numpy, which the engine imports on start (sentient.voice); the heavy voice runtimes stay
           # out of the frozen engine through the EXCLUDES in packaging/sentient-engine.spec
+          if [ "$RUNNER_OS-$RUNNER_ARCH" = macOS-X64 ]; then
+            # cryptography has no Intel Mac wheels any more: build it, with OpenSSL inside instead of linked to
+            # Homebrew's. onnxruntime has none for new versions; uv.lock keeps the last one that has.
+            export OPENSSL_DIR="$(brew --prefix openssl@3)" OPENSSL_STATIC=1
+          fi
           uv sync --locked --python 3.12 --extra dev --extra voice --extra whatsapp
           uv pip freeze
+      # Before the engine: the engine is built with this file's name, size and SHA-256 and accepts no other (#605).
+      - name: Build speech pack
+        shell: bash
+        run: uv run --no-sync python packaging/build_speech.py
       - name: Build installer
         working-directory: desktop
         env:
@@ -51,6 +60,13 @@ jobs:
             desktop/dist/*.exe
             desktop/dist/*.dmg
             desktop/dist/*.AppImage
+          if-no-files-found: error
+      # its own artifact: the release job attaches it beside the installers
+      - uses: actions/upload-artifact@v7
+        with:
+          name: speech-pack-${{ matrix.os }}
+          path: packaging/dist/speech/*.zip
+          compression-level: 0
           if-no-files-found: error
 
   release:
@@ -79,6 +95,7 @@ jobs:
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then echo "::error::CHANGELOG.md has no section for $v"; exit 1; fi
           printf '\n---\nInstallers are not code-signed yet, so Windows SmartScreen and macOS Gatekeeper will warn the first time you open them.\n' >> notes.md
+          printf '\nThe Sentient-Speech files are for the app: it downloads the right one when you ask for it in Settings > Voice.\n' >> notes.md
       - uses: softprops/action-gh-release@v3
         with:
           draft: true

@@ -8,6 +8,7 @@ import json
 from fastapi.testclient import TestClient
 
 from sentient import paths
+from sentient.agent.subagents import _files_from
 from sentient.app import SentientApp
 from sentient.gateway.app import create_app
 from sentient.llm.events import ToolProgress, ToolResultEvent
@@ -344,3 +345,20 @@ async def test_files_come_from_any_tool_saving_into_the_files_folder(config, iso
         assert res["files_created"] == ["charts/steps.png"]
     finally:
         await s.stop()
+
+
+def test_files_from_browser_results(isolated_home):
+    """A screenshot (``file``) and downloads are relative names: reported when the file is really there (#497)."""
+    shot, report = "outputs/browser/shot.png", "downloads/report.txt"
+    for name in (shot, report):
+        saved = paths.files_dir() / name
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        saved.write_text("x", encoding="utf-8")
+    outside = paths.files_dir().parent / "outside.txt"
+    outside.write_text("x", encoding="utf-8")
+
+    assert _files_from({"file": shot, "url": "https://example.com"}) == [shot]
+    assert _files_from({"ok": True, "downloads": [report, "downloads/gone.txt", None]}) == [report]
+    assert _files_from({"file": shot, "downloads": [report], "files_created": ["made.csv"]}) == [shot, report, "made.csv"]
+    for other in ("../outside.txt", str(outside), str(paths.files_dir() / shot), "downloads", "gone.png", "", None, 3):
+        assert _files_from({"file": other, "downloads": other}) == []

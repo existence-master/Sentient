@@ -192,7 +192,10 @@ CREATE TABLE IF NOT EXISTS subagents (
     files_created  TEXT,                          -- JSON list of names under files/
     events         TEXT,                          -- JSON list of ProgressUpdate
     started_at     TEXT NOT NULL,
-    finished_at    TEXT
+    finished_at    TEXT,
+    run_id         TEXT,                          -- task run that spawned it (#577)
+    messages       TEXT,                          -- JSON transcript while it isn't finished, so it can carry on (#577)
+    state          TEXT                           -- JSON of what else it needs to carry on: limits, tools, counters (#577)
 );
 CREATE INDEX IF NOT EXISTS idx_subagents_session ON subagents(session_id, started_at);
 

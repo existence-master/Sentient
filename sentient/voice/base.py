@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,16 @@ log = logging.getLogger(__name__)
 
 class VoiceError(RuntimeError):
     """A provider could not do its job (missing key, model failed to load, HTTP error)."""
+
+
+class LocalSpeechMissing(VoiceError):
+    """The speech recogniser that runs on this computer isn't there."""
+
+
+def missing_extra(installed: str, source: str) -> str:
+    """The message for a local speech engine that isn't there. The installer leaves them out, and someone using the
+    installed app can't add a Python package, so they need different advice from someone running from source."""
+    return installed if getattr(sys, "frozen", False) else source
 
 
 def models_dir(*parts: str) -> Path:
@@ -96,7 +107,9 @@ class STTProvider:
     async def transcribe_file(self, path: str | Path) -> str:
         raise NotImplementedError
 
-    async def prepare(self) -> AsyncIterator[dict[str, Any]]:
+    async def prepare(self, download: bool = True) -> AsyncIterator[dict[str, Any]]:
+        """Load what the first request needs. ``download=False`` when the user didn't ask for it: the installed app then
+        reports a model that isn't here instead of fetching it."""
         yield {"stage": "ready", "component": "stt", "progress": 1.0}
 
     def status(self) -> dict[str, Any]:
@@ -131,7 +144,8 @@ class TTSProvider:
     async def voices(self) -> list[dict[str, Any]]:
         return []
 
-    async def prepare(self) -> AsyncIterator[dict[str, Any]]:
+    async def prepare(self, download: bool = True) -> AsyncIterator[dict[str, Any]]:
+        """See ``STTProvider.prepare``."""
         yield {"stage": "ready", "component": "tts", "progress": 1.0}
 
     async def status(self) -> dict[str, Any]:

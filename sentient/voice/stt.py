@@ -10,18 +10,21 @@ import os
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from sentient.speech.engines import cpu_threads, run_whisper, warm_up_whisper
 from sentient.voice.audio import pcm16_to_float, pcm16_to_wav, resample
 from sentient.voice.base import (
+    LocalSpeechMissing,
     STTProvider,
     VoiceError,
     has_key,
+    missing_extra,
     models_dir,
     raise_for_status,
     require_key,
@@ -127,6 +130,7 @@ def cuda_unavailable_reason() -> str | None:
 # ----------------------------------------------------------------------------- faster-whisper
 class FasterWhisperSTT(STTProvider):
     name = "faster_whisper"
+    missing = False  # True once loading found that the recogniser isn't in this copy of Sentient
 
     def __init__(
         self,
@@ -163,10 +167,13 @@ class FasterWhisperSTT(STTProvider):
             try:
                 from faster_whisper import WhisperModel
             except ImportError as exc:  # installed builds ship without the optional voice extras
-                raise VoiceError(
+                self.missing = True
+                raise LocalSpeechMissing(missing_extra(
+                    # the installed app listens with the speech pack instead (sentient.voice.program)
+                    "Listening on this computer needs the speech pack. Download it in Settings > Voice.",
                     "Speech to text needs the voice extras. Install them with: "
-                    "uv pip install -e .[voice] and restart Sentient."
-                ) from exc
+                    "uv pip install -e .[voice] and restart Sentient.",
+                )) from exc
 
             started = time.perf_counter()
             root = str(self._root())
@@ -198,7 +205,7 @@ class FasterWhisperSTT(STTProvider):
                         device="cpu",
                         compute_type="int8",
                         download_root=root,
-                        cpu_threads=max(1, min(8, (os.cpu_count() or 4) // 2)),
+                        cpu_threads=cpu_threads(),
                     )
                 except Exception as exc:
                     self.error = f"could not load faster-whisper '{self.model}': {exc}"
@@ -219,29 +226,10 @@ class FasterWhisperSTT(STTProvider):
 
     @staticmethod
     def _warmup(model: Any) -> None:
-        import numpy as np
-
-        segments, _info = model.transcribe(
-            np.zeros(16000, dtype=np.float32), beam_size=1, vad_filter=False, language="en"
-        )
-        list(segments)
+        warm_up_whisper(model)
 
     def _run(self, audio: Any, beam_size: int) -> str:
-        model = self._load()
-        segments, _info = model.transcribe(
-            audio,
-            language=self.language,
-            beam_size=beam_size,
-            vad_filter=True,
-            condition_on_previous_text=False,
-            without_timestamps=True,
-        )
-        parts = []
-        for seg in segments:
-            if seg.no_speech_prob > 0.6 and seg.avg_logprob < -1.0:
-                continue  # classic whisper hallucination on noise ("Thank you.")
-            parts.append(seg.text.strip())
-        return " ".join(p for p in parts if p).strip()
+        return run_whisper(self._load(), audio, self.language, beam_size)
 
     async def _submit(self, fn, *args) -> Any:
         loop = asyncio.get_running_loop()
@@ -257,7 +245,7 @@ class FasterWhisperSTT(STTProvider):
     async def transcribe_file(self, path: str | Path) -> str:
         return await self._submit(self._run, str(path), 5)
 
-    async def prepare(self) -> AsyncIterator[dict[str, Any]]:
+    async def prepare(self, download: bool = True) -> AsyncIterator[dict[str, Any]]:
         if self.ready:
             yield {"stage": "ready", "component": "stt", "progress": 1.0, "device": self.device}
             return
@@ -422,14 +410,18 @@ def stt_language(language: str) -> str | None:
     return lang.replace("_", "-").split("-")[0].lower()
 
 
-def build_stt(config: Any) -> STTProvider:
-    """``config`` is the root SentientConfig."""
+LocalSTT = Callable[[str, str, str | None], STTProvider]  # (model, device, language)
+
+
+def build_stt(config: Any, local: LocalSTT = FasterWhisperSTT) -> STTProvider:
+    """``config`` is the root SentientConfig. ``local`` makes the recogniser that runs on this computer: faster-whisper
+    in this process, or in the speech program of the installed app (sentient.voice.program)."""
     v = config.voice
     language = stt_language(v.stt_language or config.assistant.language)
     if v.stt_provider == "faster_whisper" or config.models.local_only:
         # Local only (#148): speech never goes to a cloud service; the local engine listens instead
         model = v.stt_model if v.stt_provider == "faster_whisper" else ""
-        return FasterWhisperSTT(model or "base", v.stt_device, language)
+        return local(model or "base", v.stt_device, language)
     if v.stt_provider == "openai":
         pc = config.models.providers.get("openai")
         return OpenAISTT(v.stt_model, language, pc.api_base if pc is not None else None)

@@ -37,6 +37,8 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from sentient.agent import preview
+from sentient.tools.sensitive import mask_in
 from sentient.voice.audio import pcm16_resample, wav_duration_s, wav_to_pcm16
 from sentient.voice.base import VoiceError
 from sentient.voice.text import SentenceSplitter
@@ -302,6 +304,15 @@ class VoiceSession:
         if wake_problem:
             await self._error(f"wake word unavailable: {wake_problem}")
         elif self.wake is not None and not self.wake.ready:
+            self._spawn(self._prepare_wake(self.wake))
+
+    def retry_wake(self) -> None:
+        """Speech recognition arrived on this computer: listen for the wake word if that had failed."""
+        if self.closed or self.wake is None or not self.wake.error or self.wake.streaming:
+            return
+        self.wake.close()
+        self.wake = self.service.make_wake_detector()
+        if not self.wake.error:
             self._spawn(self._prepare_wake(self.wake))
 
     async def _prepare_wake(self, detector: WakeDetector) -> None:
@@ -598,7 +609,12 @@ class VoiceSession:
                     self._approvals.pop(event.call_id, None)
                 elif etype in {"done", "error"}:
                     enqueue(splitter.flush())
-                await self.send(event.model_dump())
+                data = event.model_dump()
+                if etype in {"tool_call", "approval_request"}:  # they reach a phone or glasses before the user answers (#575)
+                    data["arguments"] = mask_in(event.arguments)
+                if etype == "approval_request":
+                    data["preview"] = preview.for_phone(event.name, event.arguments, event.preview)
+                await self.send(data)
         except asyncio.CancelledError:
             self._generating = False
             self._approvals = {}

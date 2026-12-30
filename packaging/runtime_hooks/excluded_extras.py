@@ -19,17 +19,13 @@ from importlib.abc import MetaPathFinder
 
 _MESSAGES = {
     "faster_whisper": (
-        "Speaking to Sentient needs the optional speech pack, which isn't part of this "
-        "installer. Open Settings -> Voice and choose a cloud speech provider (OpenAI, "
-        "Deepgram or ElevenLabs), or install Sentient from source with the 'voice' extra."
+        "Listening on this computer needs the speech pack. Download it in Settings -> Voice."
     ),
     "ctranslate2": (
-        "The optional speech pack isn't part of this installer. Choose a cloud speech "
-        "provider in Settings -> Voice, or install Sentient from source with the 'voice' extra."
+        "Listening on this computer needs the speech pack. Download it in Settings -> Voice."
     ),
     "kokoro_onnx": (
-        "The Kokoro voice isn't part of this installer. Open Settings -> Voice and pick the "
-        "system voice or a cloud voice instead."
+        "The Kokoro voice needs the speech pack. Download it in Settings -> Voice, or pick the system voice."
     ),
     "openwakeword": (
         "The neural wake-word detector isn't part of this installer. Open Settings -> Voice "

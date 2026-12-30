@@ -10,7 +10,7 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
 import { api, errorMessage, isApiError } from '@/lib/api'
-import { applyAgentEvent, emptyTurn, meterFrom, type AssistantTurnView, type AttachmentView, type TimelineItem, type UserMessageView } from '@/lib/chatFold'
+import { applyAgentEvent, emptyTurn, meterFrom, resendable, type AssistantTurnView, type AttachmentView, type TimelineItem, type UserMessageView } from '@/lib/chatFold'
 import { queryClient } from '@/lib/queryClient'
 import type { AgentEvent, ApprovalDecision, ChatEvent, ContextMeter, Session, TranscriptMessage, UndoAction, UndoWindowEvent } from '@/lib/types'
 import { uid } from '@/lib/utils'
@@ -425,7 +425,8 @@ export function isIncognito(sessionId: string | null | undefined): boolean {
 
 function lastUserDraft(sessionId: string): ChatRequestDraft | null {
   const rows = queryClient.getQueryData<TranscriptMessage[]>(qk.messages(sessionId)) ?? []
-  const lastUser = [...rows].reverse().find((r) => r.role === 'user')
+  const chats = queryClient.getQueryData<Session[]>(qk.sessions) ?? []
+  const lastUser = resendable(rows, chats.find((s) => s.id === sessionId)?.channel)
   return lastUser ? { text: lastUser.content ?? '', attachments: (lastUser.attachments ?? []).map((name) => ({ name })) } : null
 }
 

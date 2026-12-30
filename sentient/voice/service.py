@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import sys
 import tempfile
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -20,13 +21,21 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from sentient.services import Service, cancel_tasks
+from sentient.speech.pack import SpeechPack, shipped_pack
+from sentient.speech.process import SpeechProgram
 from sentient.voice.audio import MAX_AUDIO_BYTES, audio_suffix
-from sentient.voice.base import STTProvider, TTSProvider, VoiceError
+from sentient.voice.base import (
+    LocalSpeechMissing,
+    STTProvider,
+    TTSProvider,
+    VoiceError,
+)
 from sentient.voice.dictation import Cleanup, clean_dictation
+from sentient.voice.program import ProgramKokoro, ProgramSTT
 from sentient.voice.session import Abort, SendBytes, SendJSON, VoiceSession
 from sentient.voice.stt import FasterWhisperSTT, build_stt, stt_language
 from sentient.voice.text import clean_for_speech, is_speakable
-from sentient.voice.tts import build_tts
+from sentient.voice.tts import KokoroTTS, build_tts
 from sentient.voice.vad import EnergyVAD
 from sentient.voice.wake import OpenWakeWordDetector, WakeDetector, WhisperWakeDetector
 
@@ -61,6 +70,42 @@ class VoiceService(Service):
         self._warmed: tuple[int, int] | None = None
         self.sessions: set[VoiceSession] = set()
         self._tasks: set[asyncio.Task] = set()
+        # The installed app has no speech libraries of its own: it uses the speech pack's program (#605).
+        # From source both are None and the libraries run in this process.
+        self.pack: SpeechPack | None = None
+        self.program: SpeechProgram | None = None
+        if getattr(sys, "frozen", False):
+            self.use_pack(SpeechPack(shipped_pack()))
+
+    def use_pack(self, pack: SpeechPack) -> None:
+        """Listen and speak with ``pack`` instead of libraries in this process."""
+        self.pack = pack
+        self.program = SpeechProgram(pack.argv, stay=self._keep_program)
+        pack.on_change = self._pack_changed
+        pack.before_remove = self.program.stop
+
+    def _keep_program(self) -> bool:
+        """Preloading keeps the models in memory, but only while the settings use one of them."""
+        v = self.config
+        return v.preload_on_start and (
+            v.stt_provider == "faster_whisper" or self.app.config.models.local_only or v.tts_provider == "kokoro")
+
+    def _pack_changed(self, status: dict[str, Any]) -> None:
+        self.app.bus.publish("voice.speech_pack", status)
+        if status["state"] == "installed":
+            for session in list(self.sessions):
+                session.retry_wake()  # it gave up on the wake word when there was no pack
+
+    def _local_stt(self, model: str, device: str, language: str | None) -> STTProvider:
+        """The recogniser that runs on this computer. Never anything else, whatever is missing."""
+        if self.pack is not None and self.program is not None:
+            return ProgramSTT(self.pack, self.program, model, device, language)
+        return FasterWhisperSTT(model, device, language)
+
+    def _kokoro(self, voice: str, speed: float, variant: str) -> TTSProvider:
+        if self.pack is not None and self.program is not None:
+            return ProgramKokoro(self.pack, self.program, voice, speed, variant)
+        return KokoroTTS(voice, speed, variant)
 
     # ------------------------------------------------------------------ config / providers
     @property
@@ -102,7 +147,7 @@ class VoiceService(Service):
         if self._stt is None or sig != self._stt_sig:
             if self._stt is not None:
                 self._stt.close()
-            self._stt, self._stt_sig = build_stt(self.app.config), sig
+            self._stt, self._stt_sig = build_stt(self.app.config, self._local_stt), sig
         return self._stt
 
     @property
@@ -113,7 +158,7 @@ class VoiceService(Service):
         if self._tts is None or sig != self._tts_sig:
             if self._tts is not None:
                 self._tts.close()
-            self._tts, self._tts_sig = build_tts(self.app.config), sig
+            self._tts, self._tts_sig = build_tts(self.app.config, self._kokoro), sig
         # voice and speed are cheap to change in place (no model reload)
         self._tts.voice = self.config.tts_voice
         self._tts.speed = self.config.tts_speed
@@ -136,7 +181,7 @@ class VoiceService(Service):
             if self._wake_stt is not None:
                 self._wake_stt.close()
             language = stt_language(v.stt_language or self.app.config.assistant.language)
-            self._wake_stt, self._wake_stt_sig = FasterWhisperSTT(v.wake_whisper_model, "cpu", language), sig
+            self._wake_stt, self._wake_stt_sig = self._local_stt(v.wake_whisper_model, "cpu", language), sig
         return self._wake_stt
 
     def _dictation_language(self) -> str | None:
@@ -165,7 +210,7 @@ class VoiceService(Service):
         if self._dictation_stt is None or sig != self._dictation_stt_sig:
             if self._dictation_stt is not None:
                 self._dictation_stt.close()
-            self._dictation_stt, self._dictation_stt_sig = FasterWhisperSTT(*sig), sig
+            self._dictation_stt, self._dictation_stt_sig = self._local_stt(*sig), sig
         return self._dictation_stt
 
     def make_wake_detector(self) -> WakeDetector:
@@ -193,6 +238,8 @@ class VoiceService(Service):
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
+        if self.pack is not None:
+            await asyncio.to_thread(self.pack.clean_up)
         self._loops.append(asyncio.create_task(self._watch_config(), name="voice:config"))
         if self.config.preload_on_start and self.app.enable_background:
             self.warm(force=True)
@@ -222,6 +269,10 @@ class VoiceService(Service):
             if provider is not None:
                 with contextlib.suppress(Exception):
                     provider.close()
+        if self.pack is not None:
+            await self.pack.close()
+        if self.program is not None:
+            await self.program.stop()
         self._stt = self._tts = self._wake_stt = self._dictation_stt = None
         self._stt_sig = self._tts_sig = self._wake_stt_sig = self._dictation_stt_sig = None
 
@@ -252,14 +303,14 @@ class VoiceService(Service):
         except Exception as exc:
             log.debug("voice warm-up skipped: %s", exc)
             return
-        if key == self._warmed:
-            return
+        if key == self._warmed and (self.program is None or self.program.running):
+            return  # the speech program stops when idle, and then has to load the models again
         self._warmed = key
         self._warm_task = asyncio.get_running_loop().create_task(self._warm(), name="voice:warm")
         self.track(self._warm_task)
 
     async def _warm(self) -> None:
-        async for step in self.prepare("all"):
+        async for step in self.prepare("all", download=False):  # nobody pressed a button
             if step.get("stage") == "error":
                 log.warning("voice warm-up: %s %s", step.get("component"), step.get("message"))
 
@@ -289,7 +340,12 @@ class VoiceService(Service):
                           "ready": False, "voices": [], "error": str(exc)}
         out["wake"] = self.wake_status()
         out["privacy"] = self.privacy()
+        out["speech_pack"] = self.pack_status()
         return out
+
+    def pack_status(self) -> dict[str, Any] | None:
+        """**SpeechPackStatus**, or None when running from source, which has no use for the pack."""
+        return self.pack.status() if self.pack is not None else None
 
     def privacy(self) -> dict[str, Any]:
         """**VoicePrivacy**: where the sound from each microphone goes, read from the settings (#170).
@@ -300,6 +356,9 @@ class VoiceService(Service):
         v = cfg.voice
         local_only = cfg.models.local_only
         here = "Turned into text on this computer. The recording never leaves it."
+        if self.pack is not None and not self.pack.installed:
+            here = ("Needs the speech pack before it works. Your voice is not sent anywhere." if self.pack.info
+                    else "Not available in this app. Your voice is not sent anywhere.")
         chats_local, chats_where = True, here
         if v.stt_provider != "faster_whisper" and not local_only:
             service = {"openai": "OpenAI", "deepgram": "Deepgram", "elevenlabs": "ElevenLabs"}.get(v.stt_provider, v.stt_provider)
@@ -314,7 +373,8 @@ class VoiceService(Service):
         items = [
             {"id": "dictation", "label": "Push to talk and dictation", "local": True, "where": here},
             {"id": "wake", "label": "Listening for the wake word", "local": True,
-             "where": "Checked on this computer. What you say after it is handled like a voice chat."},
+             "where": here if self.pack is not None and not self.pack.installed
+             else "Checked on this computer. What you say after it is handled like a voice chat."},
             {"id": "voice", "label": "Voice chats, also from your phone and glasses", "local": chats_local,
              "where": chats_where},
             {"id": "voice_notes", "label": "Voice messages you send from a messaging app", "local": chats_local,
@@ -327,8 +387,9 @@ class VoiceService(Service):
             replies = {"local": True, "where": "Spoken on this computer."}
         return {"audio_local": all(i["local"] for i in items), "items": items, "replies": replies}
 
-    async def prepare(self, target: str = "all") -> AsyncIterator[dict[str, Any]]:
-        """Download and load local models, yielding progress dicts ``{stage, component, progress, ...}``.
+    async def prepare(self, target: str = "all", *, download: bool = True) -> AsyncIterator[dict[str, Any]]:
+        """Download and load local models, yielding progress dicts ``{stage, component, progress, ...}``. With
+        ``download=False`` the installed app only loads what is already here.
 
         ``all`` covers STT and TTS; the wake engine is only prepared when asked for (``wake``).
         """
@@ -341,7 +402,7 @@ class VoiceService(Service):
                     detector = self.make_wake_detector()
                     steps = detector.prepare_steps()
                 else:
-                    steps = (self.stt if name == "stt" else self.tts).prepare()
+                    steps = (self.stt if name == "stt" else self.tts).prepare(download)
                 async for step in steps:
                     ok = ok and step.get("stage") != "error"
                     yield step
@@ -413,7 +474,10 @@ class VoiceService(Service):
         return job.result()
 
     async def _dictate(self, data: bytes, filename: str, cleanup: Cleanup) -> dict[str, Any]:
-        raw = await self.transcribe_bytes(data, filename, stt=self.dictation_stt)
+        try:
+            raw = await self.transcribe_bytes(data, filename, stt=self.dictation_stt)
+        except LocalSpeechMissing as exc:  # a cloud service is no answer here: dictated speech stays on the computer
+            raise VoiceError(f"Dictation and push to talk turn speech into text on this computer. {exc}") from exc
         return await clean_dictation(self.app.llm, raw, cleanup)
 
     async def synthesize(self, sentence: str, voice: str | None = None) -> bytes:

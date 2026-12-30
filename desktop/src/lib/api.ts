@@ -164,6 +164,7 @@ import type {
   UserModelRefreshResult,
   VoicePrepareProgress,
   VoicePrepareTarget,
+  SpeechPackStatus,
   VoiceStatus,
   WorkspaceFileId,
   WorkspaceSnapshot
@@ -835,6 +836,13 @@ export const api = {
     speak: (text: string, voice?: string) => http.blob('POST', '/api/voice/speak', { body: { text, voice } }),
     prepare: (target: VoicePrepareTarget = 'all', signal?: AbortSignal) =>
       streamNdjson<VoicePrepareProgress>('POST', '/api/voice/prepare', { body: { target }, signal }),
+    /** The installed app's speech pack (#605). `voice.speech_pack` events follow a download. */
+    speechPack: {
+      status: () => http.get<SpeechPackStatus>('/api/voice/speech-pack'),
+      download: () => http.post<SpeechPackStatus>('/api/voice/speech-pack/download'),
+      cancel: () => http.post<SpeechPackStatus>('/api/voice/speech-pack/cancel'),
+      remove: () => http.delete<SpeechPackStatus>('/api/voice/speech-pack')
+    },
     /** `WS /ws/voice?token=` URL. */
     socketUrl: () => {
       const conn = connection
@@ -846,7 +854,8 @@ export const api = {
   subagents: {
     forSession: (sessionId: string) => http.get<Subagent[]>(`/api/sessions/${enc(sessionId)}/subagents`),
     get: (id: string) => http.get<Subagent>(`/api/subagents/${enc(id)}`),
-    cancel: (id: string) => http.post<Subagent>(`/api/subagents/${enc(id)}/cancel`)
+    cancel: (id: string) => http.post<Subagent>(`/api/subagents/${enc(id)}/cancel`),
+    resume: (id: string) => http.post<Subagent>(`/api/subagents/${enc(id)}/resume`)
   },
 
   // §11 code execution --------------------------------------------------------------

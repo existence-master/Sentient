@@ -185,6 +185,7 @@ RiskFn = Callable[[dict, ToolContext], "Risk | Awaitable[Risk | None] | None"]
 DescribeFn = Callable[[dict, ToolContext], "dict | Awaitable[dict | None] | None"]
 ExfilFn = Callable[[dict, ToolContext], bool]
 UrlFn = Callable[[dict, ToolContext], "str | None"]
+RefusesFn = Callable[[dict, ToolContext], bool]
 # Reads a call's effect back after it ran (#165): ``verify(arguments, result, ctx) -> {ok, detail?}`` (sync or async);
 # None or an exception means it couldn't tell, and the tool's own result stands. Code only, never a model.
 VerifyFn = Callable[[dict, Any, ToolContext], "dict | Awaitable[dict | None] | None"]
@@ -236,6 +237,9 @@ class Tool:
     verify: VerifyFn | None = None
     # Who a call goes to when its arguments don't name them (a reply: the thread's headers), see ``DestinationsFn``.
     destinations_fn: DestinationsFn | None = None
+    # True for a call the tool will refuse whatever the user says, so a card or ID number in it needs no question first
+    # (``sensitive.check``). A tool that says True must keep to it.
+    refuses_fn: RefusesFn | None = None
 
     def openai_schema(self) -> dict:
         schema = self.params_model.model_json_schema()
@@ -292,6 +296,8 @@ async def effective_risk(tool: Tool, arguments: dict, ctx: ToolContext) -> Risk:
 async def describe_call(tool: Tool, arguments: dict, ctx: ToolContext, risk: Risk) -> dict:
     """``{risk_label, target}`` for an approval prompt: ``tool.describe_fn`` when it gives them,
     else the label for the effective risk and no target. Never raises."""
+    from sentient.tools.sensitive import mask  # it imports this module
+
     out: dict[str, str | None] = {"risk_label": RISK_LABELS.get(Risk(risk), "Changes something"), "target": None}
     fn = getattr(tool, "describe_fn", None)
     if fn is None:
@@ -308,7 +314,7 @@ async def describe_call(tool: Tool, arguments: dict, ctx: ToolContext, risk: Ris
     if isinstance(value, dict):
         for key in ("risk_label", "target"):
             if value.get(key):
-                out[key] = str(value[key])[:120]
+                out[key] = mask(str(value[key]))[:120]  # before the cut: half a card number isn't recognised (#575)
     return out
 
 
