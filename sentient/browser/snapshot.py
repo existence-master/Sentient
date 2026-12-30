@@ -112,6 +112,10 @@ function nameOf(el, label) {
   if (tag === 'input' || tag === 'textarea' || tag === 'select') {
     return clip(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '', 80);
   }
+  // an editable box isn't named after what somebody typed into it; that is its value
+  if (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)) {
+    return clip(el.getAttribute('data-placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('title') || '', 80);
+  }
   let text = clip(el.innerText, 80);
   if (!text) { const img = el.querySelector('img[alt]'); if (img) text = clip(img.alt, 80); }
   return text || clip(el.getAttribute('title') || '', 80);

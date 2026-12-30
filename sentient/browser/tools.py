@@ -162,30 +162,65 @@ async def browser_screenshot(ctx: ToolContext) -> dict:
 
 
 @btool("browser_replay", risk=Risk.write)
-async def browser_replay(ctx: ToolContext, skill: str, inputs: dict | None = None, from_step: int = 1) -> dict:
+async def browser_replay(ctx: ToolContext, skill: str = "", inputs: dict | None = None, from_step: int = 1) -> dict:
     """Repeat a task the user showed once, step by step and without guessing. Only for a skill whose procedure says to use
     browser_replay. `inputs` holds the values for this time by input name; one you leave out keeps the value the user
     typed when showing it. It returns the final page, or stops at a step and says what to call next. `from_step` goes on
     after such a stop."""
-    lib = ctx.extra.get("skills")
-    found = lib.get(str(skill or "").strip().lower()) if lib is not None else None
+    service = service_from(ctx)
+    if not str(skill or "").strip():
+        if (left := _left(ctx)) is None:
+            return {"error": "Nothing was done: `skill` is missing. Name the skill whose task to repeat."}
+        if not left["acted"]:
+            return {"error": f"Nothing was done: the step it stopped at comes first. {left['then']}"}
+        skill, from_step, inputs = left["call"]["skill"], left["call"]["from_step"], left["call"].get("inputs")
+    found = _shown_skill(skill, ctx)
     if found is None:
         return {"error": f"There is no active skill called {skill}."}
     try:
         script = replay.load(found.dir)
-        run = replay.Replay(service_from(ctx), ctx, found.name, script, inputs)
+        run = replay.Replay(service, ctx, found.name, script, inputs)
         if found.browser_profile:
-            service_from(ctx).use_profile(ctx, found.browser_profile)
-        return await run.run(int(from_step or 1))
+            service.use_profile(ctx, found.browser_profile)
+        result = await run.run(int(from_step or 1))
     except replay.ReplayError as exc:
         return {"error": str(exc)}
+    service.replay_left = None if "done" in result else {
+        "chat": service._chat_of(ctx), "then": result["then"], "call": run.next_call,
+        "asks": "paused" in result, "acted": False}
+    return result
+
+
+def _left(ctx: Any) -> dict | None:
+    """The replay that stopped last in this chat. Models tend to leave every argument out when they go on (#166)."""
+    service = service_from(ctx)
+    left = service.replay_left
+    return left if left is not None and left["call"] and left["chat"] == service._chat_of(ctx) else None
+
+
+def _meant(arguments: dict | None, ctx: Any) -> dict:
+    """The arguments a call will run with: those of the stopped replay when it names no skill and may go on."""
+    args = arguments or {}
+    if str(args.get("skill") or "").strip():
+        return args
+    left = _left(ctx)
+    return left["call"] if left is not None and left["acted"] else args
+
+
+def _shown_skill(name: Any, ctx: Any) -> Any:
+    lib = (getattr(ctx, "extra", None) or {}).get("skills")
+    return lib.get(str(name or "").strip().lower()) if lib is not None else None
+
+
+def _replay_risk(arguments: dict | None, ctx: Any) -> Risk | None:
+    """Without a skill there is nothing to repeat, and nothing to ask the user about."""
+    return None if _shown_skill(_meant(arguments, ctx).get("skill"), ctx) is not None else Risk.read
 
 
 def _describe_replay(arguments: dict | None, ctx: Any) -> dict:
     """The approval card names the task and every value it will use, also those left as they were shown."""
-    args = arguments or {}
-    lib = (getattr(ctx, "extra", None) or {}).get("skills")
-    found = lib.get(str(args.get("skill") or "").strip().lower()) if lib is not None else None
+    args = _meant(arguments, ctx)
+    found = _shown_skill(args.get("skill"), ctx)
     if found is None:
         return {}
     try:
@@ -198,6 +233,8 @@ def _describe_replay(arguments: dict | None, ctx: Any) -> dict:
 
 
 browser_replay.describe_fn = _describe_replay  # type: ignore[attr-defined]
+browser_replay.risk_fn = _replay_risk  # type: ignore[attr-defined]
+browser_replay.exfiltrates = lambda arguments, ctx: _shown_skill(_meant(arguments, ctx).get("skill"), ctx) is not None
 
 
 @btool("browser_close", risk=Risk.read)

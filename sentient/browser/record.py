@@ -14,13 +14,14 @@ Nothing is written to disk until the user saves the recording as a skill.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from sentient.browser import safety
 from sentient.browser.snapshot import DESCRIBE_JS
@@ -43,10 +44,11 @@ WARNINGS = {
     "full": f"The recording stopped at {MAX_STEPS} steps.",
     "time": f"The recording stopped after {MAX_MINUTES} minutes.",
 }
-# address parameters that sign somebody in or prove who they are; never written into a script
+# address parameters that sign somebody in or prove who they are, without "_" and "-"; never written into a script
 _SECRET_PARAMS = {
-    "token", "code", "otp", "auth", "sig", "signature", "ticket", "nonce", "oobcode", "apikey", "api_key", "access_token",
-    "id_token", "auth_token", "login_token", "secret", "password", "session", "sessionid", "session_id", "sid", "state",
+    "token", "code", "otp", "auth", "sig", "signature", "ticket", "nonce", "oobcode", "apikey", "accesstoken",
+    "refreshtoken", "idtoken", "authtoken", "logintoken", "secret", "clientsecret", "password", "session", "sessionid",
+    "sessiontoken", "sid", "state",
 }
 
 # how the browser says that an address came from the user, not from a page
@@ -79,12 +81,7 @@ function signIn(el) {
   const form = el.form || el.closest('form');
   return !!form && Array.from(form.querySelectorAll('input')).some(i => inputType(i) === 'password' || wasPassword.has(i));
 }
-function nameFor(el) {
-  // an editable box without a label is named after its text, which is what the user typed
-  if (el.isContentEditable) return clip(el.getAttribute('aria-label') || labelFor(el) || el.getAttribute('data-placeholder') ||
-    el.getAttribute('aria-placeholder') || '', 80);
-  return nameOf(el, labelFor(el));
-}
+const nameFor = el => nameOf(el, labelFor(el));
 function target(el) {
   const role = roleOf(el), name = nameFor(el);
   const same = Array.from(document.querySelectorAll(SELECTOR)).filter(o => o === el ||
@@ -105,6 +102,7 @@ function flush() {
   dirty = null;
   if (el) typed(el, valueOf(el));
 }
+globalThis.__sentientRecorder = flush;
 function on(name, fn) {
   window.addEventListener(name, e => {
     if (!e.isTrusted) return;
@@ -193,6 +191,10 @@ window.addEventListener('pagehide', flush);
 
 
 # ----------------------------------------------------------------------------- the recording (pure, no browser)
+def _is_secret(param: str) -> bool:
+    return re.sub(r"[^a-z0-9]", "", param.lower()) in _SECRET_PARAMS
+
+
 def clean_url(url: str) -> str:
     """A web address without a user name, a password or parameters that sign somebody in."""
     parts = urlsplit(url or "")
@@ -200,10 +202,11 @@ def clean_url(url: str) -> str:
     query = parts.query
     if query:
         pairs = parse_qsl(query, keep_blank_values=True)
-        kept = [(k, v) for k, v in pairs if k.lower() not in _SECRET_PARAMS]
+        kept = [(k, v) for k, v in pairs if not _is_secret(k)]
         if len(kept) != len(pairs):
             query = urlencode(kept)
-    fragment = "" if re.search(r"(?:^|[&?])(?:access_token|id_token|token|code)=", parts.fragment) else parts.fragment
+    keys = [p.partition("=")[0] for p in re.split(r"[#&?;/]", unquote(parts.fragment)) if "=" in p]
+    fragment = "" if any(_is_secret(k) for k in keys) else parts.fragment
     return urlunsplit((parts.scheme, host, parts.path, query, fragment))
 
 
@@ -265,6 +268,7 @@ class Recording:
     start_url: str = ""
     started: float = field(default_factory=time.monotonic)
     active: bool = True
+    saving: bool = False  # a skill is being made of it
     steps: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     _tab: int = 0  # the tab a replay would be in at this point
@@ -353,7 +357,9 @@ class Recording:
         for step in steps:
             step = {k: v for k, v in step.items() if k != "who"}
             if target := step.get("target"):
-                step["target"] = {**target, "name": _slots(str(target.get("name") or ""), inputs)}
+                name = _slots(str(target.get("name") or ""), inputs)
+                also = _other_slots(name, inputs)
+                step["target"] = {**target, "name": name, **({"also": also} if also else {})}
             for key in ("text", "option"):
                 if step.get(key):
                     step[key] = "{" + _input(inputs, step["target"], step[key]) + "}"
@@ -391,6 +397,17 @@ def _slots(name: str, inputs: list[dict]) -> str:
         if len(example) >= 3:
             name = re.sub(rf"(?<![\w{{]){re.escape(example)}(?![\w}}])", "{" + item["name"] + "}", name, flags=re.IGNORECASE)
     return name
+
+
+def _other_slots(name: str, inputs: list[dict]) -> list[str]:
+    """``name`` with another input in the same place, when both held the same words: "Trains to Pune" after Pune was
+    typed in From and in To could follow either."""
+    def example(item: dict) -> str:
+        return " ".join(item["example"].split()).casefold()
+
+    used = [i for i in inputs if "{" + i["name"] + "}" in name]
+    return [name.replace("{" + i["name"] + "}", "{" + o["name"] + "}")
+            for i in used for o in inputs if o is not i and example(o) == example(i)]
 
 
 def _input(inputs: list[dict], target: dict, value: str) -> str:
@@ -459,6 +476,15 @@ class Recorder:
         before = len(self.recording.warnings)
         if self.recording.add(event, tab=tab, url=url) or len(self.recording.warnings) != before:
             self._changed()
+
+    async def flush(self) -> None:
+        """Send what was typed a moment ago and not noted yet. The answer comes after the steps it sends."""
+        for session in self._sessions:
+            with contextlib.suppress(Exception):  # a closed tab
+                frame = (await session.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+                world = await session.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": WORLD})
+                await session.send("Runtime.evaluate", {"expression": "globalThis.__sentientRecorder?.()",
+                                                        "contextId": world["executionContextId"]})
 
     async def _navigated(self, page: Any, tab: int, session: Any) -> None:
         """An address the user typed (or a bookmark) is a step; one a click led to is not."""

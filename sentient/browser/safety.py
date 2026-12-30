@@ -183,11 +183,21 @@ def type_risk(el: dict | None, submit: bool) -> Risk:
     return Risk.write
 
 
+# roles and tags that a key press activates
+_PRESSED = {"button", "a", "link", "summary", "menuitem", "option", "tab", "switch"}
+
+
 def press_risk(key: str, focused: dict | None) -> Risk:
-    """Enter on a focused field behaves like ``browser_type(..., submit=True)``."""
-    if str(key or "").strip().lower() in {"enter", "return", "numpadenter"}:
-        return type_risk(focused, True) if focused else Risk.write
-    return Risk.write
+    """Enter on a focused field behaves like ``browser_type(..., submit=True)``, and on a button or link like a click; so
+    does the space bar on a button."""
+    name = str(key or "").strip().lower() or "space"
+    enter = name in {"enter", "return", "numpadenter"}
+    if not focused or not (enter or name in {"space", "spacebar"}):
+        return Risk.write
+    risk = type_risk(focused, True) if enter else Risk.write
+    pressed = {str(focused.get("role") or ""), str(focused.get("tag") or "")} & _PRESSED or (
+        focused.get("tag") == "input" and focused.get("type") in {"submit", "button", "image", "reset"})
+    return max(risk, click_risk(focused)) if pressed else risk
 
 
 # ----------------------------------------------------------------------------- sensitive fields

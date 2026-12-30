@@ -71,10 +71,16 @@ async def recording_save(request: Request, body: RecordingDone | None = None):
     core = get_core(request)
     try:
         recording = await core.browser.finish_recording()
-        made = await core.evolution.skill_from_recording(recording, about=body.about if body else "")
-    except (BrowserError, LearnError) as exc:
+    except BrowserError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    await core.browser.discard_recording()
+    try:
+        made = await core.evolution.skill_from_recording(recording, about=body.about if body else "")
+    except BaseException as exc:
+        await core.browser.recording_not_saved(recording)  # it can be saved again
+        if isinstance(exc, LearnError):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise
+    await core.browser.discard_recording(recording)
     return made
 
 

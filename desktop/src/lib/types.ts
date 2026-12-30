@@ -1446,6 +1446,8 @@ export interface BrowserStatus {
 export interface BrowserRecording {
   /** False once the user closed the window or the time ran out: the steps wait to be saved. */
   active: boolean
+  /** A skill is being made of it. */
+  saving?: boolean
   /** What was seen so far, in plain words. */
   steps: string[]
   warnings: string[]

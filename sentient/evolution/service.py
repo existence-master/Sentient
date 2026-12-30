@@ -680,6 +680,8 @@ class EvolutionService(Service):
         site = (urlsplit(script["start_url"]).hostname or "a website").removeprefix("www.")
         about = " ".join(about.split())[:300]
         lines = [step_text(s) for s in steps]
+        # what the user typed isn't for the model that names the skill, and an address can hold a search
+        named = [f"Open {urlsplit(s['url']).hostname}" if s["do"] == "open" else line for s, line in zip(steps, lines, strict=True)]
         raw: Any = {}
         try:
             raw = await self.app.llm.complete_json("fast", [
@@ -687,7 +689,7 @@ class EvolutionService(Service):
                 {"role": "user", "content": prompts.RECORDING_USER.format(
                     about=f"The user says it is for: {about}\n" if about else "", site=site,
                     inputs=", ".join(i["label"] for i in inputs) or "nothing",
-                    steps=mark_outside("\n".join(f"{n}. {line}" for n, line in enumerate(lines, 1)), site))},
+                    steps=mark_outside("\n".join(f"{n}. {line}" for n, line in enumerate(named, 1)), site))},
             ])
         except Exception as exc:
             log.warning("naming a recorded skill failed, using the site's name: %s", exc)
@@ -727,18 +729,18 @@ class EvolutionService(Service):
         ])
         path = lib.write(name, description, body, author="assistant", tags=["browser", "shown"],
                          requires_tools=["browser"], pending=True,
-                         browser_profile=recording.profile if recording.profile != "default" else None)
+                         browser_profile=recording.profile)  # "default" too, or it would run in the chat's profile
         folder = path.parent
         try:
             (folder / FILE).write_text(json.dumps(script, indent=1, ensure_ascii=False), encoding="utf-8")
             vetting = vet.vet_folder(folder, source="shown", origin=script["start_url"])
             await vet.record_import(self.app.store, name, vetting)
+            await lib.record_patch(name, "pending_review", self.app.store)
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             with contextlib.suppress(Exception):
                 await vet.forget(self.app.store, name)
             raise
-        await lib.record_patch(name, "pending_review", self.app.store)
         await log_event(self.app.store, "skill_learned", {
             "name": name, "pending": True, "reason": f"You showed it on {site}", "source": "shown",
             "origin": script["start_url"], "verdict": vetting["verdict"], "steps": len(steps), "via": "app",

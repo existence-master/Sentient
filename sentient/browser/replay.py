@@ -2,7 +2,8 @@
 
 The script runs without a model: each step finds its element by the role and name it had when it was recorded and uses
 it through ``BrowserService``, so every rule of the browser tools holds. A replay never buys, sends, posts or deletes:
-it stops before such a step and names the ordinary tool for it, which asks the user about the page as it is now. It
+it stops before such a step and names the ordinary tool for it, which asks the user about the page as it is now (unless
+``browser.confirm_purchases`` is off, which turns these questions off for every browser tool). It
 also stops, with the page as it looks, when a step's element isn't there, so the model can take over and go on from the
 next step.
 """
@@ -20,6 +21,7 @@ from typing import Any
 
 from sentient.browser import safety
 from sentient.browser.record import KEYS, MAX_STEPS, VERSION, fill, step_text
+from sentient.browser.service import BrowserError
 from sentient.browser.snapshot import DESCRIBE_JS, ELEMENT_INFO_JS, REF_ATTR
 from sentient.tools.base import Risk
 
@@ -79,6 +81,8 @@ def _checked(script: Any) -> dict:
             raise ValueError(f"unknown step {step.get('do')}")
         if step["do"] in _WITH_TARGET and not isinstance(step.get("target"), dict):
             raise ValueError(f"a {step['do']} step without its element")
+        if any(not isinstance(name, str) for name in (step.get("target") or {}).get("also") or []):
+            raise ValueError("an element with a name that isn't text")
         if step["do"] == "press" and step.get("key") not in KEYS:
             raise ValueError(f"a key it doesn't press: {step.get('key')}")
     return {"version": VERSION, "start_url": str(script.get("start_url") or ""), "inputs": inputs, "steps": steps}
@@ -109,17 +113,20 @@ def find(elements: list[dict], target: dict) -> dict | None:
     of_role = [e for e in elements if e.get("role") == role]
     named = [e for e in of_role if _same(e.get("name"), name)] if name else [e for e in of_role if not e.get("name")]
     if len(named) > 1:
+        href = str(named[0].get("href") or "")
+        if role == "link" and 1 < len(href) < 100 and not href.startswith(("#", "javascript:")) and all(
+            e.get("href") == href for e in named
+        ):
+            return named[0]  # they all go to the same place
         for key in ("id", "name_attr", "label", "type"):  # the same name twice: something steadier tells them apart
             if target.get(key):
                 closer = [e for e in named if _same(e.get(key), target[key])]
                 if len(closer) == 1:
                     return closer[0]
-        nth = int(target.get("nth") or 0)
-        # by its place only when the page still has as many of them as it had
-        return named[nth] if len(named) == int(target.get("of") or 1) and 0 <= nth < len(named) else None
+        return None  # not by their order: a list can be sorted differently, and the button is then another product's
     if named:
         return named[0]
-    if target.get("tag") in {"input", "textarea", "select"}:  # a field whose words changed: its id or form name
+    if target.get("tag") in {"input", "textarea", "select"} or role == "textbox":  # a field whose words changed: its id or form name
         for key in ("id", "name_attr"):
             if target.get(key):
                 closer = [e for e in of_role if e.get(key) == target[key]]
@@ -140,6 +147,7 @@ class Replay:
         self.values, self.defaults = values_for(script, inputs)
         self.steps = script["steps"]
         self.downloads: dict[str, list] = {}
+        self.next_call: dict | None = None  # the arguments that go on after a stop
 
     async def run(self, from_step: int = 1) -> dict:
         total = len(self.steps)
@@ -152,7 +160,10 @@ class Replay:
             for number in range(from_step, total + 1):
                 step = self.steps[number - 1]
                 self.ctx.progress({"kind": "browser", "text": f"Step {number} of {total}: {step_text(step, self.values)}"})
-                await self._do(step, number)
+                try:
+                    await self._do(step, number)
+                except BrowserError as exc:  # an option that is gone, an address that can't be opened
+                    await self._gone(number, str(exc).rstrip("."))
         except _Stop as stop:
             return {**stop.result, **self.downloads}
         page = await self.service.snapshot(self.ctx)
@@ -189,7 +200,11 @@ class Replay:
 
     async def _click(self, step: dict, number: int, el: dict) -> None:
         if self._asks(safety.click_risk(el)):
-            await self._pause(number, f'browser_click with ref "{el["ref"]}"')
+            page = await self._page_text()  # the ref has to be the one in the page the model gets
+            now = self._on_page(await self._target(step, number))
+            if now is None:
+                await self._gone(number, "it was there a moment ago and isn't any more")
+            await self._pause(number, f'browser_click with ref "{now["ref"]}"', page)
         self._check(await self.service.click(self.ctx, el["ref"]), number)
 
     async def _type(self, step: dict, number: int, el: dict) -> None:
@@ -212,7 +227,7 @@ class Replay:
                 el = {**(await loc.evaluate(ELEMENT_INFO_JS)), "near": el.get("near"), "near_cut": el.get("near_cut")}
             self.service._focused = el
         if self._asks(safety.press_risk(key, el)):
-            await self._pause(number, f'browser_press with key "{key}"')
+            await self._pause(number, f'browser_press with key "{key}"', await self.service.snapshot(self.ctx))
         self._check(await self.service.press(self.ctx, key), number)
 
     async def _signed_in(self, step: dict, number: int) -> None:
@@ -227,8 +242,21 @@ class Replay:
             })
 
     # ------------------------------------------------------------------ finding, checking, stopping
+    async def _target(self, step: dict, number: int) -> dict:
+        target = step["target"]
+        name, *others = (fill(t, self.values) for t in (target.get("name"), *(target.get("also") or [])))
+        if other := next((o for o in others if not _same(o, name)), None):
+            await self._gone(number, f'two inputs had the same value when it was shown, so it can be "{name}" or "{other}"')
+        return {**target, "name": name}
+
+    def _on_page(self, target: dict) -> dict | None:
+        """The element in the last snapshot; words that can be clicked were found with it."""
+        if target.get("role") == "text":
+            return ((self.service._snap or {}).get("refs") or {}).get(_TEXT_REF)
+        return find(self.service.snapshot_elements(), target)
+
     async def _find(self, step: dict, number: int) -> dict:
-        target = {**step["target"], "name": fill(step["target"].get("name"), self.values)}
+        target = await self._target(step, number)
         deadline = time.monotonic() + FIND_TIMEOUT_S
         while True:  # a page may still be loading what the step needs
             page = await self.service.snapshot(self.ctx)
@@ -240,6 +268,8 @@ class Replay:
                 break
             await asyncio.sleep(0.3)
         why = "it can't be used right now" if el is not None else "it isn't on the page, or there are several like it"
+        if el is None and int(target.get("of") or 1) > 1:
+            why += f" (it was number {int(target.get('nth') or 0) + 1} of {target['of']} when the user showed it)"
         await self._gone(number, why)
         raise AssertionError("unreachable")
 
@@ -267,27 +297,31 @@ class Replay:
                     self.downloads[key].append(item)
 
     def _go_on(self, done: int) -> str:
+        self.next_call = None
         if done >= len(self.steps):
             return "That was the last step. Call browser_snapshot to check how it went."
         given = {n: v for n, v in self.values.items() if n not in self.defaults}
-        with_inputs = f", inputs {json.dumps(given, ensure_ascii=False)}" if given else ""
-        return f'To go on after that, call browser_replay with skill "{self.skill}", from_step {done + 1}{with_inputs}.'
+        self.next_call = {"skill": self.skill, "from_step": done + 1, **({"inputs": given} if given else {})}
+        return f"To go on after that, call browser_replay with {json.dumps(self.next_call, ensure_ascii=False)}."
 
-    async def _pause(self, number: int, call: str) -> None:
-        page = await self.service.snapshot(self.ctx) if "browser_press" in call else None
+    async def _pause(self, number: int, call: str, page: dict) -> None:
         what = step_text(self.steps[number - 1], self.values)
         raise _Stop({
             "paused": f"Nothing was bought, sent or deleted. Step {number} of {len(self.steps)} is: {what}. Only the user can "
                       f"allow that. Call {call} now; it asks them.",
-            "step": number, "then": self._go_on(number), "page": (page or await self._page_text())["text"],
+            "step": number, "then": self._go_on(number), "page": page["text"],
         })
 
     async def _gone(self, number: int, why: str) -> None:
+        try:
+            page = (await self._page_text())["text"]
+        except BrowserError as exc:  # no page to show either
+            page = str(exc)
         what = step_text(self.steps[number - 1], self.values)
         raise _Stop({
             "error": f"Stopped at step {number} of {len(self.steps)} ({what}): {why}. Do that step yourself with the browser "
                      "tools, using the page below, or skip it when the page is already past it.",
-            "step": number, "then": self._go_on(number), "page": (await self._page_text())["text"],
+            "step": number, "then": self._go_on(number), "page": page,
         })
 
     async def _page_text(self) -> dict:

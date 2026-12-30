@@ -11,7 +11,7 @@ from sentient.browser import replay
 from sentient.browser import tools as bt
 from sentient.browser.record import MAX_STEPS, Recording, clean_url, step_text
 from sentient.browser.service import BrowserError
-from sentient.tools.base import Risk, describe_call
+from sentient.tools.base import Risk, describe_call, effective_risk
 from tests.browser.conftest import make_ctx
 
 TRAINS = """<!doctype html><meta charset="utf-8"><title>Trains</title><main><h1>Find a train</h1>
@@ -31,6 +31,12 @@ SEAT = """<!doctype html><meta charset="utf-8"><title>Seat</title><main><h1>Choo
 <button onclick="this.textContent='Window chosen'">Window</button>
 <button onclick="document.getElementById('o').textContent='ordered'">Place order</button>
 <button onclick="document.getElementById('o').textContent+=' rated'">Rate us</button><p id="o">nothing ordered</p></main>"""
+LIST = """<!doctype html><meta charset="utf-8"><title>List</title><main><h1>Lamps</h1>
+<div class="card">Red lamp <button>Add</button></div><div class="card">Blue lamp <button>Add</button></div>
+<label for="speed">Speed</label><select id="speed"><option value="express">Standard</option><option value="standard">Economy</option></select>
+<div id="box" contenteditable="true" data-placeholder="Note" style="min-height:20px"></div>
+<div id="bare" contenteditable="true" style="min-height:20px"></div>
+<button id="del" onclick="document.title='gone'">Delete</button></main>"""
 LOGIN = """<!doctype html><meta charset="utf-8"><title>Sign in</title><main>
 <form action="/trains.html"><label>Email <input type="email" name="email"></label>
 <label>Password <input type="password" id="pw" name="password"></label>
@@ -42,7 +48,7 @@ LOGIN = """<!doctype html><meta charset="utf-8"><title>Sign in</title><main>
 def shop(site, tmp_path_factory):
     # the site fixture serves a folder: put this file's pages next to the others
     root = next(p for p in tmp_path_factory.getbasetemp().glob("site*") if (p / "index.html").exists())
-    for name, html in {"trains.html": TRAINS, "found.html": FOUND, "seat.html": SEAT, "login.html": LOGIN}.items():
+    for name, html in {"trains.html": TRAINS, "found.html": FOUND, "seat.html": SEAT, "login.html": LOGIN, "list.html": LIST}.items():
         (root / name).write_text(html, encoding="utf-8")
     return site
 
@@ -121,9 +127,22 @@ async def test_a_replay_stops_before_buying_and_goes_on_after(browser, shop, tmp
     ref = res["paused"].split('ref "')[1].split('"')[0]
     assert f'[{ref}] button "Place order"' in res["page"]  # the ref it names is the one on the page now
     assert browser.risk_for("click", {"ref": ref}).name == "send"  # so the ordinary tool asks
+    assert '{"skill": "find-trains", "from_step": 3}' in res["then"]
+    lost = await bt.browser_replay.call(ctx, {})  # haiku leaves the arguments out when it goes on
+    assert lost["error"].endswith(res["then"]) and await effective_risk(bt.browser_replay, {}, ctx) == Risk.read
+    assert await effective_risk(bt.browser_replay, {"skill": "find-trains"}, ctx) == Risk.write
+    await bt.browser_scroll.call(ctx, {})
+    await bt.browser_press.call(ctx, {"key": "Tab"})
+    assert "comes first" in (await bt.browser_replay.call(ctx, {}))["error"]  # that wasn't the order
+    await bt.browser_snapshot.call(ctx, {})
+    ref = next(e["ref"] for e in browser.snapshot_elements() if e["name"] == "Place order")
     await bt.browser_click.call(ctx, {"ref": ref})
-    assert 'from_step 3' in res["then"]
-    res = await bt.browser_replay.call(ctx, {"skill": "find-trains", "from_step": 3})
+    assert await effective_risk(bt.browser_replay, {}, ctx) == Risk.write  # now it may go on, and the card says with what
+    assert (await describe_call(bt.browser_replay, {}, ctx, Risk.write))["target"] == "find-trains"
+    ctx.session_id, mine = "another chat", ctx.session_id
+    assert "Name the skill" in (await bt.browser_replay.call(ctx, {}))["error"]
+    ctx.session_id = mine
+    res = await bt.browser_replay.call(ctx, {})
     assert res["done"] and "ordered rated" in res["page"]
 
 
@@ -136,7 +155,7 @@ async def test_a_replay_hands_over_when_the_page_changed(browser, shop, tmp_path
     ctx = replay_ctx(browser, tmp_path, script)
     res = await bt.browser_replay.call(ctx, {"skill": "find-trains", "inputs": {"to": "Goa"}})
     assert "step 2 of 3" in res["error"] and 'button "Window"' in res["page"]
-    assert 'from_step 3, inputs {"to": "Goa"}' in res["then"]
+    assert '"from_step": 3, "inputs": {"to": "Goa"}}' in res["then"]
 
 
 async def test_a_replay_waits_for_the_user_where_a_password_is_asked(browser, shop, tmp_path):
@@ -145,7 +164,7 @@ async def test_a_replay_waits_for_the_user_where_a_password_is_asked(browser, sh
         {"do": "user", "kind": "card", "target": {"role": "textbox", "name": "Card number"}}]}
     ctx = replay_ctx(browser, tmp_path, script)
     res = await bt.browser_replay.call(ctx, {"skill": "find-trains"})
-    assert "sign in" in res["needs_user"] and "from_step 2" in res["then"]
+    assert "sign in" in res["needs_user"] and '"from_step": 2' in res["then"]
     res = await bt.browser_replay.call(ctx, {"skill": "find-trains", "from_step": 3})
     assert "card details" in res["needs_user"]
 
@@ -179,6 +198,75 @@ async def test_words_that_can_be_clicked_and_a_new_tab(browser, shop, tmp_path):
     res = await bt.browser_replay.call(ctx, {"skill": "find-trains", "inputs": {"search": "ink"}})
     assert res.get("done"), res
     assert res["url"].endswith("/search.html?q=ink")
+
+
+async def test_the_last_letters_and_editable_boxes_are_noted(browser, shop, tmp_path):
+    await browser.start_recording(f"{shop}/list.html", visible=False)
+    page = browser._active
+    await page.click("#bare")
+    await page.keyboard.type("milk")
+    await page.keyboard.press("Enter")
+    await page.click("#box")
+    await page.keyboard.type("eggs and bread")
+    rec = await browser.finish_recording()  # right after the last letter
+    script = rec.script()
+    assert [s.get("text") for s in script["steps"]][-1] == "{note}" and script["inputs"][-1]["example"] == "eggs and bread"
+    assert script["steps"][-1]["target"]["name"] == "Note"
+    await browser.discard_recording()
+    ctx = replay_ctx(browser, tmp_path, script)
+    res = await bt.browser_replay.call(ctx, {"skill": "find-trains", "inputs": {"note": "jam"}})
+    assert res.get("done"), res
+    assert 'textbox "Note" value="jam"' in res["page"]
+
+
+async def test_a_replay_leaves_twins_and_missing_options_to_the_model(browser, shop, tmp_path, monkeypatch):
+    monkeypatch.setattr(replay, "FIND_TIMEOUT_S", 0.4)
+    add = {"role": "button", "name": "Add", "tag": "button", "nth": 1, "of": 2}
+    script = {"version": 1, "inputs": [], "steps": [
+        {"do": "open", "url": f"{shop}/list.html"}, {"do": "click", "target": add},
+        {"do": "choose", "target": {"role": "combobox", "name": "Speed"}, "option": "Overnight"}]}
+    ctx = replay_ctx(browser, tmp_path, script)
+    res = await bt.browser_replay.call(ctx, {"skill": "find-trains"})
+    assert "number 2 of 2 when the user showed it" in res["error"] and res["step"] == 2
+    res = await bt.browser_replay.call(ctx, {"skill": "find-trains", "from_step": 3})
+    assert "No option 'Overnight'" in res["error"] and res["step"] == 3 and "Lamps" in res["page"] and res["then"]
+
+
+async def test_an_option_is_first_taken_as_it_was_said(browser, shop):
+    ctx = make_ctx(browser.app, [])
+    await bt.browser_open.call(ctx, {"url": f"{shop}/list.html"})
+    await bt.browser_snapshot.call(ctx, {})
+    ref = next(e["ref"] for e in browser.snapshot_elements() if e.get("name") == "Speed")
+    for said, value in {"standard": "standard", "Standard": "express", "ECONOMY": "standard"}.items():
+        await bt.browser_select.call(ctx, {"ref": ref, "option": said})
+        assert await browser._active.eval_on_selector("#speed", "el => el.value") == value
+
+
+async def test_a_key_on_a_button_counts_as_a_click(browser, shop):
+    browser.app.config.tools.approvals.mode = "ask"
+    ctx = make_ctx(browser.app, [])
+    await bt.browser_open.call(ctx, {"url": f"{shop}/list.html"})
+    await browser._active.focus("#del")
+    for key in ("Enter", "Space"):
+        assert "looks like it would" in (await browser.press(ctx, key))["error"]
+    assert await browser._active.title() == "List"
+    assert not (await browser.press(ctx, "Tab")).get("error")
+
+
+async def test_a_new_recording_is_not_thrown_away_with_the_saved_one(browser, shop):
+    await browser.start_recording(f"{shop}/seat.html", visible=False)
+    with pytest.raises(BrowserError):
+        await browser.close_tool(make_ctx(browser.app, []))
+    first = await browser.finish_recording()
+    assert (await browser.status())["recording"]["saving"]
+    with pytest.raises(BrowserError, match="already saving"):
+        await browser.finish_recording()
+    await browser.start_recording(f"{shop}/trains.html", visible=False)
+    await browser.discard_recording(first)
+    assert browser.recording_active and browser._recording is not first
+    again = await browser.finish_recording()
+    await browser.recording_not_saved(again)
+    assert await browser.finish_recording() is again
 
 
 # ----------------------------------------------------------------------------- what is never written down
@@ -284,13 +372,41 @@ def test_changing_your_mind_keeps_the_last_value_and_long_recordings_stop():
 def test_clean_url():
     assert clean_url("https://me:pw@shop.example/a?q=1&token=x#access_token=y") == "https://shop.example/a?q=1"
     assert clean_url("https://shop.example/a?q=a%20b#part") == "https://shop.example/a?q=a%20b#part"
+    for secret in ("auth_token=x", "api_key=x", "/reset?password=x", "a=1&authToken=x", "api%5Fkey=x"):
+        assert clean_url(f"https://shop.example/a#{secret}") == "https://shop.example/a"
+    assert clean_url("https://shop.example/a?refreshToken=x&q=1#/list?page=2") == "https://shop.example/a?q=1#/list?page=2"
+
+
+async def test_a_name_that_could_follow_two_inputs_is_not_guessed():
+    rec = Recording("default")
+    for name in ("From", "To"):
+        rec.add({"do": "type", "target": field(name), "text": "Pune"})
+    rec.add({"do": "click", "target": {"role": "link", "name": "Trains to Pune"}})
+    script = rec.script()
+    target = script["steps"][-1]["target"]
+    assert {target["name"], *target["also"]} == {"Trains to {from}", "Trains to {to}"}
+    stopped = []
+
+    async def gone(number, why):
+        stopped.append(why)
+
+    run = replay.Replay(None, None, "x", script, {"from": "Mysore", "to": "Goa"})
+    run._gone = gone
+    await run._target(script["steps"][-1], 3)
+    assert len(stopped) == 1 and "Mysore" in stopped[0] and "Goa" in stopped[0]
+    run.values = {"from": "Goa", "to": "Goa"}
+    assert (await run._target(script["steps"][-1], 3))["name"] == "Trains to Goa" and len(stopped) == 1
 
 
 def test_find_tells_twins_apart_or_gives_up():
     twins = [{"role": "button", "name": "Add", "id": i} for i in ("a", "b")]
     assert replay.find(twins, {"role": "button", "name": "add", "id": "b"})["id"] == "b"
-    assert replay.find(twins, {"role": "button", "name": "Add", "nth": 1, "of": 2})["id"] == "b"
-    assert replay.find([*twins, {"role": "button", "name": "Add", "id": "c"}], {"role": "button", "name": "Add", "nth": 1, "of": 2}) is None
+    assert replay.find(twins, {"role": "button", "name": "Add", "nth": 1, "of": 2}) is None  # they may have changed places
+    links = [{"role": "link", "name": "Help", "href": "/help"}, {"role": "link", "name": "Help", "href": "/help"}]
+    assert replay.find(links, {"role": "link", "name": "Help"}) and not replay.find(
+        [*links, {"role": "link", "name": "Help", "href": "/other"}], {"role": "link", "name": "Help"})
+    typed_in = [{"role": "textbox", "name": "", "id": "a"}, {"role": "textbox", "name": "Note", "id": "b"}]
+    assert replay.find(typed_in, {"role": "textbox", "name": "Old", "tag": "div", "id": "b"})["name"] == "Note"
     renamed = [{"role": "textbox", "name": "Where to?", "name_attr": "to"}]
     assert replay.find(renamed, field("To", name_attr="to"))["name"] == "Where to?"
     assert replay.find([{"role": "button", "name": "Delete", "id": "go"}], {"role": "button", "name": "Save", "id": "go", "tag": "button"}) is None
@@ -309,6 +425,7 @@ def test_inputs_are_checked():
 @pytest.mark.parametrize("script", [
     [], {"version": 2, "steps": [{"do": "back"}]}, {"version": 1, "steps": []}, {"version": 1, "steps": [{"do": "run"}]},
     {"version": 1, "steps": [{"do": "click"}]}, {"version": 1, "steps": [{"do": "press", "key": "Control+w"}]},
+    {"version": 1, "steps": [{"do": "click", "target": {"role": "link", "name": "x", "also": [1]}}]},
     {"version": 1, "inputs": [{"name": "A b"}], "steps": [{"do": "back"}]},
 ])
 def test_a_file_that_was_tampered_with_is_refused(tmp_path, script):

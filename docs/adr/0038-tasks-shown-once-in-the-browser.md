@@ -21,7 +21,8 @@ everything the user types, so it could keep a password. A replay clicks without 
 - **Replaying needs no model.** Steps find their element by role and name, the way the browser tools show a page, and go
   through the same service as those tools, so site lists and refusals apply. What was typed or chosen is an input.
 - **A replay never buys, sends, posts or deletes.** It stops before such a step and names the ordinary tool for it, so the
-  approval card shows the page as it is now, not as it was when it was recorded.
+  approval card shows the page as it is now, not as it was when it was recorded. Turning off `browser.confirm_purchases`
+  turns this off too, as it does for the ordinary browser tools.
 - **When the page changed it stops** and hands the page to the model, which does that step and lets the replay go on.
   It never guesses between two elements that look the same.
 

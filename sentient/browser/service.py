@@ -276,6 +276,7 @@ class BrowserService(Service):
         self._recording: Recording | None = None  # a workflow the user is showing, or showed and hasn't saved (#166)
         self._recorder: Recorder | None = None
         self._recording_timer: asyncio.TimerHandle | None = None
+        self.replay_left: dict | None = None  # a replay that stopped: {chat, then, call, asks, acted}
         self.replay_tabs: list[Any] = []  # the tabs a replay opened, in order
 
     # ------------------------------------------------------------------ lifecycle
@@ -695,11 +696,15 @@ class BrowserService(Service):
         self._engine = None
         return context
 
-    async def _ensure(self, ctx: Any = None) -> Any:
-        """The context of the profile this call uses, switching profiles or launching (configured mode) when needed."""
-        if ctx is not None and self.recording_active:
+    def _not_while_recording(self) -> None:
+        if self.recording_active:
             raise BrowserError("The user is showing Sentient a task in the browser right now, so you can't use it. Wait until they "
                                "press Done in the Browser panel.")
+
+    async def _ensure(self, ctx: Any = None) -> Any:
+        """The context of the profile this call uses, switching profiles or launching (configured mode) when needed."""
+        if ctx is not None:
+            self._not_while_recording()
         want = self._wanted(ctx)
         async with self._life_lock:
             if self._context is not None and self._profile != want:
@@ -858,7 +863,7 @@ class BrowserService(Service):
         rec = self._recording
         if rec is None:
             return None
-        return {"active": rec.active, "steps": [step_text(s, {}) for s in rec.steps], "warnings": rec.warnings,
+        return {"active": rec.active, "saving": rec.saving, "steps": [step_text(s, {}) for s in rec.steps], "warnings": rec.warnings,
                 "profile": rec.profile, "max_minutes": MAX_MINUTES}
 
     async def start_recording(self, url: str | None = None, profile: str | None = None, *, visible: bool = True) -> dict:
@@ -888,23 +893,39 @@ class BrowserService(Service):
         if self._recording_timer is not None:
             self._recording_timer.cancel()
             self._recording_timer = None
-        if why and self.recording_active:
-            self._recording.warn(why)
-        if self._recording is not None:
-            self._recording.active = False
-        if self._recorder is not None:
-            recorder, self._recorder = self._recorder, None
+        rec, recorder = self._recording, self._recorder
+        self._recorder = None
+        if recorder is not None and rec is not None and rec.active:
+            with contextlib.suppress(TimeoutError):  # the last field the user typed in may not have been noted yet
+                await asyncio.wait_for(recorder.flush(), 2.0)
+        if rec is not None:
+            if why and rec.active:
+                rec.warn(why)
+            rec.active = False
+        if recorder is not None:
             await recorder.stop()
         await self._publish_status()
 
     async def finish_recording(self) -> Recording:
-        """The finished recording, for the skill. It stays until ``discard_recording``, so a failed draft can be retried."""
-        if self._recording is None:
+        """The finished recording, for the skill. It stays until ``discard_recording``, so a failed draft can be retried
+        after ``recording_not_saved``."""
+        rec = self._recording
+        if rec is None:
             raise BrowserError("Nothing is being recorded.")
+        if rec.saving:
+            raise BrowserError("Sentient is already saving this task.")
+        rec.saving = True
         await self._end_recording()
-        return self._recording
+        return rec
 
-    async def discard_recording(self) -> dict:
+    async def recording_not_saved(self, rec: Recording) -> None:
+        rec.saving = False
+        await self._publish_status()
+
+    async def discard_recording(self, only: Recording | None = None) -> dict:
+        """Forget the recording; with ``only``, unless the user has started another one meanwhile."""
+        if only is not None and self._recording is not only:
+            return await self.status()
         await self._end_recording()
         self._recording = None
         await self._publish_status()
@@ -1664,6 +1685,13 @@ class BrowserService(Service):
         except Exception:
             return await page.screenshot(type="jpeg", quality=quality, timeout=10_000)
 
+    def _did_step(self, ctx: Any, risk: Risk = Risk.write) -> None:
+        """The model did something on the page: it counts as the step a replay stopped at, but where that one asks the
+        user (an order), only something that asks too."""
+        left = self.replay_left
+        if left is not None and left["chat"] == self._chat_of(ctx) and (risk >= Risk.send or not left["asks"]):
+            left["acted"] = True
+
     async def _after_action(self, ctx: Any, page: Any) -> None:
         self._last_used = time.monotonic()
         if self.app.config.browser.live_view and page is not None and not page.is_closed():
@@ -1820,6 +1848,7 @@ class BrowserService(Service):
                     active = now
             await self._settle(active)
             await self._enforce_domains(active)
+            self._did_step(ctx, live_risk)
             out = {
                 "ok": True,
                 "clicked": format_element(info),
@@ -1886,6 +1915,7 @@ class BrowserService(Service):
             active = self._active or page
             await self._enforce_domains(active)
             described = format_element({k: v for k, v in info.items() if k != "value"})
+            self._did_step(ctx, live_risk)
             out = {"ok": True, "typed_into": described, "submitted": bool(submit), "url": active.url}
             await self._after_action(ctx, active)
             out = await self._include_downloads(
@@ -1905,7 +1935,9 @@ class BrowserService(Service):
             chosen = None
             asked = " ".join(option.split()).casefold()
             alike = [o for o in info.get("options") or [] if " ".join(str(o).split()).casefold() == asked]
-            if option not in alike and len(alike) == 1:  # "sleeper" for "Sleeper"
+            if option not in alike and len(alike) == 1 and not await loc.evaluate(
+                "(el, v) => Array.from(el.options).some(o => o.value === v || o.label === v)", option
+            ):  # "sleeper" for "Sleeper"
                 option = str(alike[0])
             attempts: list[dict] = [{"label": option}, {"value": option}]
             if option.strip().isdigit():
@@ -1920,6 +1952,7 @@ class BrowserService(Service):
                 opts = ", ".join(info.get("options") or [])
                 raise BrowserError(f"No option '{option}' in {format_element(info)}. Options: {opts}")
             await self._settle(page, 1_000)
+            self._did_step(ctx)
             out = {"ok": True, "selected": option, "in": format_element(info), "url": page.url}
             await self._after_action(ctx, page)
             out = await self._include_downloads(
@@ -1951,6 +1984,7 @@ class BrowserService(Service):
             await self._settle(page, 1_000)
             active = self._active or page
             await self._enforce_domains(active)
+            self._did_step(ctx, live_risk)
             out = {"ok": True, "pressed": name, "url": active.url}
             await self._after_action(ctx, active)
             out = await self._include_downloads(
@@ -2064,6 +2098,7 @@ class BrowserService(Service):
             return await self._include_downloads(result, downloads_before)
 
     async def close_tool(self, ctx: Any) -> dict:
+        self._not_while_recording()
         async with self._lock:
             downloads_before = self._download_tasks.copy()
             was_running = self._context is not None

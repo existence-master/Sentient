@@ -19,6 +19,7 @@ def shown(profile: str = "default") -> Recording:
     rec.add({"do": "open", "url": url}, url=url)
     box = {"role": "textbox", "name": "To", "tag": "input", "nth": 0, "of": 1}
     rec.add({"do": "type", "target": box, "text": "Pune"}, url=url)
+    rec.add({"do": "open", "url": "https://www.trains.example/s?q=PrivateCity"}, url=url)
     rec.add({"do": "click", "target": {"role": "button", "name": "Search trains"}}, url=url)
     rec.add({"do": "click", "target": {"role": "link", "name": "Trains to Pune"}}, url=url)
     return rec
@@ -45,7 +46,7 @@ async def test_a_recording_becomes_a_pending_skill(make):
     made = await app.evolution.skill_from_recording(shown("travel"), about="find a train")
     assert made["name"] == "find-trains" and made["inputs"] == [{"name": "to", "label": "To", "example": "Pune"}]
     asked = json.dumps(app.llm.calls, default=str)
-    assert "Pune" not in asked and "Trains to {to}" in asked and "find a train" in asked  # no typed value goes to a model
+    assert "Pune" not in asked and "PrivateCity" not in asked and "Trains to {to}" in asked and "find a train" in asked  # no typed value goes to a model
     skill = app.skills.get_pending("find-trains")
     assert skill.browser_profile == "travel" and skill.requires_tools == ["browser"]
     assert 'browser_replay` with skill "find-trains"' in skill.body and 'Type "{to}" in "To"' in skill.body
@@ -55,6 +56,21 @@ async def test_a_recording_becomes_a_pending_skill(make):
     assert script["steps"][-1]["target"]["name"] == "Trains to {to}"
     again = await app.evolution.skill_from_recording(shown())  # the model has no answer left: the site names it
     assert again["name"] == "task-on-trains-example"
+    assert app.skills.get_pending(again["name"]).browser_profile == "default"  # or it would run in the chat's profile
+
+
+async def test_a_failed_save_leaves_nothing_behind(make, monkeypatch):
+    app = await make()
+
+    async def fail(*_):
+        raise RuntimeError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(app.skills, "record_patch", fail)
+        with pytest.raises(RuntimeError):
+            await app.evolution.skill_from_recording(shown())
+    assert app.skills.list_pending() == []
+    assert (await app.evolution.skill_from_recording(shown()))["name"] == "task-on-trains-example"
 
 
 async def test_nothing_to_repeat_is_said_plainly(make):

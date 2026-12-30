@@ -307,8 +307,10 @@ class ToolSelector:
                 chosen.append(name)
         # "yes, go ahead" is about what the last reply was doing, and names none of it (#166)
         last = [n for n in last_tools or () if n in visible_names]
-        chosen += [n for n in last if n not in chosen][: max(0, budget - len(chosen))]
         going_on = {t.plugin for n in last if (t := registry.get(n)) is not None}
+        room = max(0, budget - len(chosen))
+        # a message that names another app needs room for that app's tools too
+        chosen += [n for n in last if n not in chosen][: room // 2 if named - going_on else room]
         # after the tools the user named, so those always fit first
         chosen += [n for n in ALWAYS_WHEN_AVAILABLE if n in visible_names and n not in chosen and len(chosen) < budget]
         scores: dict[str, float] = {}

@@ -260,6 +260,16 @@ async def test_yes_go_ahead_keeps_the_tools_of_the_last_reply():
     assert tools_of_last_turn([{"role": "user", "content": "hi"}], o.registry) == []
 
 
+async def test_an_app_the_message_names_gets_room_next_to_the_last_tools():
+    o = owner_with_browser(9)
+    notion = plugin("notion", "read and write notes", "notion_search", "notion_read", "notion_write")
+    notion.category = "productivity"
+    o.registry.register(notion)
+    names = await ToolSelector(o).select(
+        "Using Notion, read my notes", model="ollama_chat/qwen3:8b", recent_plugins={"browser"}, last_tools=list(BROWSER[:4]))
+    assert any(n.startswith("notion") for n in names) and set(BROWSER[:4]) & set(names) and len(names) <= 9
+
+
 async def test_a_tool_named_exactly_is_always_offered():
     o = owner_with_browser(7)  # no room beyond the core tools and one more
     model = "ollama_chat/qwen3:8b"

@@ -64,6 +64,7 @@ function Watching({ recording }: { recording: BrowserRecording }) {
   const [about, setAbout] = useState('')
   const list = useRef<HTMLOListElement>(null)
   const { active, steps, warnings } = recording
+  const saving = saveRecording.isPending || !!recording.saving // the panel may have been closed and opened meanwhile
 
   useEffect(() => {
     list.current?.scrollTo({ top: list.current.scrollHeight })
@@ -111,14 +112,14 @@ function Watching({ recording }: { recording: BrowserRecording }) {
         aria-label="What is it for?"
       />
       <div className="mt-2 flex gap-2">
-        <Button size="sm" variant="primary" className="flex-1" loading={saveRecording.isPending} disabled={steps.length < 2} onClick={save}>
+        <Button size="sm" variant="primary" className="flex-1" loading={saving} disabled={steps.length < 2} onClick={save}>
           {active ? 'Done' : 'Save as a skill'}
         </Button>
         <Button
           size="sm"
           variant="ghost"
           loading={discardRecording.isPending}
-          disabled={saveRecording.isPending}
+          disabled={saving}
           onClick={() => discardRecording.mutate(undefined, { onError: (e) => toast.error("Couldn't discard it", { description: errorMessage(e) }) })}
         >
           Discard
