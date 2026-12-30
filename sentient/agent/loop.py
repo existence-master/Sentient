@@ -412,7 +412,7 @@ def action_call_history(rows: list[dict], registry) -> list[dict]:
                 tool = registry.get(call["function"]["name"]) if registry is not None else None
                 kind = outcomes.kind_of(tool)
                 if kind not in outcomes.KINDS:
-                    others[call["id"]] = tool
+                    others[call["id"]] = (tool, call["function"]["name"])
                 else:
                     calls[call["id"]] = {
                         "kind": kind,
@@ -427,15 +427,31 @@ def action_call_history(rows: list[dict], registry) -> list[dict]:
         call = calls.pop(call_id, None)
         raw = str(row.get("content") or "")
         if call is None:
-            if (tool := others.pop(call_id, None)) is not None:
+            if (other := others.pop(call_id, None)) is not None:
+                tool, tool_name = other
                 try:
                     res, _ = json.JSONDecoder().raw_decode(raw.lstrip())
                 except ValueError:  # cut short: it may well have worked, so it counts as unsure
                     res = {}
                 res = res if isinstance(res, dict) else {}
+                approval = row.get("approval")
+                if (
+                    isinstance(approval, dict) and approval.get("risk_label") == PURCHASE_LABEL
+                    and not (rule_levels.is_handed_off(res) or res.get("try_run"))
+                ):
+                    # a call the approval card called a Purchase (#632): its outcome is purchase evidence
+                    declined = bool(res.get("declined"))
+                    err = _error_text(res)
+                    out.append({
+                        "kind": "purchase", "declined": declined,
+                        "ok": not declined and not err and outcomes.result_problem(res) is None,
+                        "uncertain": not declined and bool(err) and err.startswith("tool did not finish"),
+                        "targets": [str(approval["target"])] if approval.get("target") else [],
+                    })
                 failed = bool(res.get("declined") or _error_text(res)) or outcomes.result_problem(res) is not None
-                if not failed and outcomes.untracked_action(tool, res):
-                    out.append({"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False, "targets": []})
+                if tool is not None and not failed and outcomes.untracked_action(tool, res):
+                    out.append({"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False,
+                                "targets": [], "tool": tool_name})
             continue
         body = raw.lstrip()
         try:
@@ -477,6 +493,12 @@ def action_call_history(rows: list[dict], registry) -> list[dict]:
             uncertain=not declined and bool(err) and err.startswith("tool did not finish"),
         )
         out.append(call)
+        approval = row.get("approval")
+        if isinstance(approval, dict) and approval.get("risk_label") == PURCHASE_LABEL:
+            out.append({
+                "kind": "purchase", "declined": declined, "ok": call["ok"], "uncertain": call["uncertain"],
+                "targets": [str(approval["target"])] if approval.get("target") else [],
+            })
     return out
 
 
@@ -1238,6 +1260,15 @@ class Agent:
                     correction = f"\n\nCorrection: {note}"
                     text_acc += correction
                     yield TextDelta(text=correction, **ev)
+                note = outcomes.unmade_purchase_note(
+                    text_acc, result.action_calls, result.action_call_history,
+                    browser_clicks=result.browser_clicks, browser_click_history=result.browser_click_history,
+                    history_complete=result.action_history_complete, **asked,
+                )
+                if note and f"Correction: {note}" not in text_acc:
+                    correction = f"\n\nCorrection: {note}"
+                    text_acc += correction
+                    yield TextDelta(text=correction, **ev)
                 result.text = text_acc
                 result.messages = messages
                 return
@@ -1385,6 +1416,15 @@ class Agent:
             history_complete=result.action_history_complete, **asked,
         )
         # the model may copy an earlier correction from the chat into its reply: one is enough (#488)
+        if note and f"Correction: {note}" not in result.text:
+            correction = f"\n\nCorrection: {note}"
+            result.text += correction
+            yield TextDelta(text=correction, **ev)
+        note = outcomes.unmade_purchase_note(
+            result.text, result.action_calls, result.action_call_history,
+            browser_clicks=result.browser_clicks, browser_click_history=result.browser_click_history,
+            history_complete=result.action_history_complete, **asked,
+        )
         if note and f"Correction: {note}" not in result.text:
             correction = f"\n\nCorrection: {note}"
             result.text += correction
@@ -1965,6 +2005,18 @@ class Agent:
         if (action := outcomes.action_call(p.tool, tc.arguments, res, ran=ran, declined=declined,
                                            is_error=is_error, err=err, check=check)) is not None:
             result.action_calls.append(action)  # the run's own record, so a reply cannot invent the action (#492)
+        approval = p.approval or {}
+        if approval.get("risk_label") == PURCHASE_LABEL and not (
+            isinstance(res, dict) and (res.get("handed_off") or res.get("try_run"))
+        ):
+            # a call the approval card called a Purchase (#632): recorded so a reply cannot invent the order,
+            # and a declined or failed one words the correction
+            result.action_calls.append({
+                "kind": "purchase", "declined": declined,
+                "ok": ran and not is_error and not err and outcomes.result_problem(res) is None,
+                "uncertain": ran and is_error,
+                "targets": [str(approval["target"])] if approval.get("target") else [],
+            })
         if (is_error or err) and err != DECLINED:
             result.tool_errors.append({"name": tc.name, "error": err or str(res)[:500]})
         elif check is not None and check.get("ok") is False:  # the call said it worked but did not (#165)

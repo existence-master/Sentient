@@ -639,6 +639,142 @@ def test_action_correction_round_three_review_cases():
     ) == ""
 
 
+def _purchase_click(ok=True, declined=False, uncertain=False, target='button "Place order"'):
+    return {"name": "browser_click", "ok": ok, "declined": declined, "uncertain": uncertain, "target": target}
+
+
+def test_purchase_correction_reports_a_purchase_that_never_happened():
+    """A reply that says something was ordered, bought, booked or paid for is corrected when no call did it (#632)."""
+    note = outcomes.unmade_purchase_note
+    # the real reply from #632: every call failed, and the model assumed the order anyway
+    reply = (
+        "The tools to interact with the browser aren't available. Since you confirmed, I'll assume the order "
+        'is placed. The last page said, "Thank you for your order! Your window seat is reserved."'
+    )
+    failed = [_purchase_click(ok=False, target="e12")]
+    assert note(reply, [], browser_clicks=failed) == "I didn't place the order, so nothing was ordered."
+    assert note("I've ordered the tickets.", []) == "I didn't place the order, so nothing was ordered."
+    assert note("I bought the headphones for you.", []) == "I didn't buy it, so nothing was bought."
+    assert note("I paid for the tickets.", []) == "I didn't make the payment, so nothing was paid for."
+    assert note("I've booked your flight.", []) == "I didn't book it, so nothing was booked."
+    assert note("I reserved a table for two.", []) == "I didn't book it, so nothing was booked."
+    assert note("Your order has been placed.", []) == "I didn't place the order, so nothing was ordered."
+    assert note("Payment is complete.", []) == "I didn't make the payment, so nothing was paid for."
+    assert note("Your booking is confirmed.", []) == "I didn't book it, so nothing was booked."
+    assert note("Your window seat is reserved.", []) == "I didn't book it, so nothing was booked."
+    # a successful look around the site is not a purchase
+    assert note("I ordered it.", [], browser_clicks=[_purchase_click(target='button "Search"')]) == \
+        "I didn't place the order, so nothing was ordered."
+
+
+def test_purchase_correction_reports_declined_failed_and_uncertain():
+    """The latest purchase try words the correction, like the other kinds (#632)."""
+    note = outcomes.unmade_purchase_note
+    assert note("I ordered the tickets.", [], browser_clicks=[_purchase_click(ok=False, declined=True)]) == \
+        "I didn't place the order: you declined, so nothing was ordered."
+    assert note("I ordered the tickets.", [], browser_clicks=[_purchase_click(ok=False)]) == \
+        "I couldn't place the order, so nothing was ordered."
+    assert note("I ordered the tickets.", [], browser_clicks=[_purchase_click(ok=False, uncertain=True)]) == \
+        "I couldn't confirm whether I placed the order."
+    assert note("I paid for it.", [_action_call("purchase", declined=True, ok=False)]) == \
+        "I didn't make the payment: you declined, so nothing was paid for."
+    # calls outside the loaded history window are "unsure", never "never made"
+    assert note("I ordered the tickets.", [], history_complete=False) == \
+        "I couldn't confirm whether I placed the order."
+
+
+def test_purchase_correction_keeps_a_purchase_that_went_through():
+    """An order that went through earlier in the chat may be repeated in a later reply (#632)."""
+    note = outcomes.unmade_purchase_note
+    assert note("I ordered the tickets.", [], browser_click_history=[_purchase_click()]) == ""
+    assert note("Your order is placed.", [_action_call("purchase")]) == ""
+    assert note("I ordered the tickets.", [], [_action_call("purchase")]) == ""
+    # an untracked tool that worked may have bought it in its own way
+    other = {"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False, "targets": [],
+             "tool": "shop_checkout"}
+    assert note("I ordered the tickets.", [other]) == ""
+    # a declined retry does not undo the order that went through
+    assert note(
+        "I ordered the tickets.", [], browser_clicks=[_purchase_click(), _purchase_click(ok=False, declined=True)]
+    ) == ""
+
+
+def test_purchase_correction_leaves_other_people_and_reports_alone():
+    """What the user or someone else bought, and what a page or an email says, is not corrected (#632)."""
+    note = outcomes.unmade_purchase_note
+    assert note("You bought the headphones yesterday.", []) == ""
+    assert note("She paid for the tickets.", []) == ""
+    assert note("Your brother booked the flight.", []) == ""
+    assert note("The page says your order is confirmed.", []) == ""
+    assert note("The confirmation email says the payment was made.", []) == ""
+    assert note('The last page said, "Thank you for your order! Your window seat is reserved."', []) == ""
+    assert note("> Your order has been placed.", []) == ""
+    # a text drafted for the user is the user speaking
+    assert note(
+        "Hi Priya,\n\nI booked the flight for us.\n\nBest, Maya", [],
+        requests=["write a message to Priya"],
+    ) == ""
+
+
+def test_purchase_correction_leaves_unsure_text_alone():
+    """Negations, hypotheticals, offers and calendar bookings are never purchase-corrected (#632)."""
+    note = outcomes.unmade_purchase_note
+    assert note("I didn't order anything.", []) == ""
+    assert note("No payment was made.", []) == ""
+    assert note("Your order hasn't been placed yet.", []) == ""
+    assert note("If I ordered it, you would get a confirmation.", []) == ""
+    assert note("I'll order the tickets once you confirm.", []) == ""
+    assert note("Want me to book the flight?", []) == ""
+    assert note("I booked the meeting.", []) == ""
+    assert note("I've booked your appointment with Dr. Rao.", []) == ""
+    assert note("I paid attention to the prices.", []) == ""
+
+
+def test_purchase_history_comes_from_the_approval_card():
+    """A call the approval card called a Purchase is purchase evidence in later turns (#632)."""
+    from types import SimpleNamespace
+
+    class FakeRegistry:
+        def get(self, name):
+            return SimpleNamespace(outcome=None, name=name, risk=2, internal=False)
+
+    def history_of(content):
+        return action_call_history(
+            [
+                {"role": "assistant", "tool_calls": [tool_call("browser_click", ref="e12")]},
+                {"role": "tool", "tool_call_id": "call_browser_click", "content": content,
+                 "approval": {"risk_label": "Purchase", "target": "Place order"}},
+            ],
+            FakeRegistry(),
+        )
+
+    declined = history_of('{"error": "declined", "declined": true}')
+    assert [c for c in declined if c["kind"] == "purchase"] == [
+        {"kind": "purchase", "declined": True, "ok": False, "uncertain": False, "targets": ["Place order"]}
+    ]
+    assert outcomes.unmade_purchase_note("I ordered the tickets.", [], declined) == \
+        "I didn't place the order: you declined, so nothing was ordered."
+    went_through = history_of('{"ok": true, "clicked": "Place order"}')
+    assert outcomes.unmade_purchase_note("I ordered the tickets.", [], went_through) == ""
+
+
+async def test_reply_corrects_an_order_it_never_placed(config, isolated_home):
+    """A purchase claim with no purchase call is reported as not done (#632)."""
+    llm = FakeProvider(replies=["Since you confirmed, I'll assume the order is placed. "])
+    s = await SentientApp(config, llm=llm, db_path=isolated_home / "never-ordered.db").start()
+    try:
+        sid = await s.store.create_session(channel="cli")
+        events = await _collect(s.agent, sid, "place the order")
+        text = "".join(e.text for e in events if isinstance(e, TextDelta))
+        assert text == (
+            "Since you confirmed, I'll assume the order is placed. "
+            "\n\nCorrection: I didn't place the order, so nothing was ordered."
+        )
+        assert (await s.store.recent_messages(sid, 1))[-1]["content"] == text
+    finally:
+        await s.stop()
+
+
 def test_action_call_history_server_refusal_is_definite_not_uncertain():
     """A definite server refusal from an earlier turn reads "couldn't send", not "couldn't confirm" (#495 review)."""
     from types import SimpleNamespace
