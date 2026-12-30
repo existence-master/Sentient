@@ -347,3 +347,43 @@ async def test_one_change_then_nine_more_uses_at_most_two_model_calls(app):  # n
     open_rows = [r for r in await rows(app, "status, description") if r["status"] != "replaced"]
     assert len(open_rows) == 1
     assert "Design sync" in open_rows[0]["description"] and "10 events" in open_rows[0]["description"]
+
+
+async def test_a_group_left_with_one_change_can_grow_later(app):  # noqa: F811
+    """The user isn't going to one of the two, so one is left, and a third comes a minute later."""
+    pro = app.proactivity
+    original = series_events(count=3, first_day=MONDAY + timedelta(days=8, hours=1))
+    for ev in original:
+        assert await pro._mark_seen("gcalendar", ev)
+    moved = [{**ev, "start": (timing.parse_time(ev["start"]) + timedelta(days=1)).isoformat(),
+              "end": (timing.parse_time(ev["end"]) + timedelta(days=1)).isoformat()} for ev in original]
+    app.fake.json_replies.extend([{"q": "Design sync"}, {"actionable": False}])
+    await pro._process_batch("gcalendar", [moved[0], {**moved[1], "declined": True}], event_type="updated_event", now=MONDAY)
+    await pro._process_batch("gcalendar", moved[2:], event_type="updated_event", now=MONDAY + timedelta(minutes=1))
+    assert len(app.fake.calls) + len(app.fake.text_calls) <= 2
+    open_rows = [r for r in await rows(app, "status, description") if r["status"] != "replaced"]
+    assert len(open_rows) == 1 and "2 events" in open_rows[0]["description"]
+
+
+async def test_one_item_that_cannot_be_noted_does_not_lose_the_others(app, monkeypatch):  # noqa: F811
+    pro = app.proactivity
+    handled, mark = [], pro._mark_seen
+
+    async def mark_seen(source, item, *args):
+        if item["id"] == "b":
+            raise OSError("database is locked")
+        return await mark(source, item, *args)
+
+    async def handle_item(source, item, **_):
+        handled.append(item["id"])
+
+    monkeypatch.setattr(pro, "_mark_seen", mark_seen)
+    monkeypatch.setattr(pro, "handle_item", handle_item)
+    await pro._process_batch("gmail", [{"id": i, "subject": i} for i in "abc"], now=MONDAY)
+    assert handled == ["a", "c"]
+
+
+def test_a_series_and_its_instances_are_one_group():
+    series = {"id": "design-sync", "recurrence": ["RRULE:FREQ=WEEKLY"], "organizer_email": "jane@acme.com"}
+    instance = {"id": "design-sync_20270105T100000Z", "recurring_event_id": "design-sync", "organizer_email": "jane@acme.com"}
+    assert timing.calendar_group_key(series) == timing.calendar_group_key(instance) == "series:design-sync"

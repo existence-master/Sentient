@@ -148,10 +148,13 @@ def is_cancelled(item: dict) -> bool:
 
 
 def calendar_series_id(item: dict) -> str | None:
-    """Series id of a recurring calendar instance (explicit ``recurring_event_id`` or Google's ``<id>_YYYYMMDD...``)."""
+    """Series id of a recurring meeting or one of its instances (explicit ``recurring_event_id`` or Google's
+    ``<id>_YYYYMMDD...``)."""
     if item.get("recurring_event_id"):
         return str(item["recurring_event_id"]).strip() or None
     eid = str(item.get("id") or "").strip()
+    if item.get("recurrence"):  # the series itself
+        return eid or None
     m = _INSTANCE_RE.match(eid)
     return m.group(1) if m else None
 

@@ -373,7 +373,11 @@ class ProactiveEngine(Service):
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             item_ev = event_type or str(item.get("_event") or SOURCE_EVENTS.get(source, "new_item"))
-            if not await self._mark_seen(source, item, item_ev):
+            try:
+                if not await self._mark_seen(source, item, item_ev):
+                    continue
+            except Exception:  # the ones noted before it still have to be handled: they won't come again
+                log.exception("couldn't note %s item %s as seen", source, item.get("id"))
                 continue
             fresh.append((item, item_ev))
         if not fresh:
@@ -713,10 +717,11 @@ class ProactiveEngine(Service):
             return None
         if len(kept) == 1 and not replace_sid:
             ev = "cancelled_event" if timing.is_cancelled(kept[0]) else "updated_event"
+            calls_before = self._model_calls
             rec = await self.process_event(source, ev, kept[0], now=now)
             if group_key:
                 self._recent_cal_groups[group_key] = (
-                    now, bucket_updated, kept, rec["id"] if rec is not None else None
+                    now, bucket_updated, kept, rec["id"] if rec is not None else None, self._model_calls > calls_before
                 )
             return rec
 
