@@ -268,15 +268,16 @@ class VoiceSession:
         await self.send({"type": "error", "message": message, "recoverable": recoverable, "session_id": self.session_id})
 
     async def start(self, msg: dict[str, Any]) -> None:
-        if self._turn is not None:
-            speaking = self.state == "speaking"
-            await self._cancel_turn()
-            if speaking:  # the client is told, and goes quiet
-                self._spoken.stop(time.monotonic())
         self._current = self._next_request()  # what was said in the conversation before is not a request in this one
         self._judging = None
         for t in list(self._stop_side):
             t.cancel()
+        async with self._replacing:
+            if self._turn is not None:
+                speaking = self.state == "speaking"
+                await self._cancel_turn()
+                if speaking:  # the client is told, and goes quiet
+                    self._spoken.stop(time.monotonic())
         self._cancel_follow_up()
         self._close_wake()
         try:
@@ -685,7 +686,8 @@ class VoiceSession:
             turn.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await turn
-        self._turn = None
+        if self._turn is turn:  # else a newer one began meanwhile
+            self._turn = None
 
     async def stop_turn(self) -> bool:
         """Stop everything: cancel the reply being heard or spoken and go back to listening."""

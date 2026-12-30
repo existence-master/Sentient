@@ -377,6 +377,36 @@ async def test_two_requests_at_once_leave_one_turn_and_the_newer_one(config, iso
     assert ended == ["first", "third"]
 
 
+async def test_a_request_from_before_a_new_start_does_not_begin_after_it(config, isolated_home):
+    core = SentientApp(config, llm=FakeProvider(replies=["Hello."]), db_path=isolated_home / "voice.db", enable_background=False)
+    await core.store.open()
+
+    async def nowhere(_):
+        pass
+
+    session = VoiceSession(core.voice, nowhere, nowhere)
+    ran = []
+
+    async def pipeline(pcm, text, *_):
+        ran.append(text)
+        try:
+            await asyncio.sleep(30)
+        finally:
+            await asyncio.sleep(0.05)
+
+    session._pipeline = pipeline
+    await session._begin(None, text="first")
+    await asyncio.sleep(0)
+    asked = session._next_request()
+    waiting = asyncio.create_task(session._begin(None, text="said before", request=asked))
+    await asyncio.sleep(0)  # it waits for the first turn to end
+    await session.start({"type": "start", "sample_rate": 16000})
+    await waiting
+    await asyncio.sleep(0)
+    await core.store.close()
+    assert ran == ["first"] and session._turn is None
+
+
 def test_a_new_start_does_not_leave_the_reply_before_it_sounding(voice_client):
     llm = SlowProvider(replies=["The meeting is at three. " * 6, "Done."], chunk_delay=0.05)
     client = voice_client(llm=llm, stt_texts=["yeah"] * 9)
