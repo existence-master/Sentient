@@ -167,6 +167,7 @@ class VoiceSession:
         self._over_reply = False  # it began while Sentient could be heard
         self._checks = 0
         self._checked_ms = 0
+        self._replacing = asyncio.Lock()
         self._checking = self._checked_pause = False
         self._echo_ms = 0  # how much of the breath, from its start, was Sentient's own voice
         self._judge_lock = asyncio.Lock()
@@ -268,7 +269,10 @@ class VoiceSession:
 
     async def start(self, msg: dict[str, Any]) -> None:
         if self._turn is not None:
+            speaking = self.state == "speaking"
             await self._cancel_turn()
+            if speaking:  # the client is told, and goes quiet
+                self._spoken.stop(time.monotonic())
         self._current = self._next_request()  # what was said in the conversation before is not a request in this one
         self._judging = None
         for t in list(self._stop_side):
@@ -549,15 +553,21 @@ class VoiceSession:
     ) -> None:
         """``heard``: the metrics of a ``text`` that was spoken, ``started``: when its last word ended. ``request``: its
         place among what the user asked, when that was taken earlier."""
-        self._current = self._next_request() if request is None else request
-        await self._cancel_turn()
-        self._prefix = prefix
-        self._spoken = Spoken()  # the client drops what it was playing when the transcript arrives
-        metrics = heard or ({"wait_ms": wait_ms} if pcm is not None else {})
-        self._turn = asyncio.create_task(
-            self._pipeline(pcm, text, wake_hit, metrics, started), name=f"voice-turn:{self.session_id}"
-        )
-        self.service.track(self._turn)
+        request = self._next_request() if request is None else request
+        self._current = max(self._current, request)
+        async with self._replacing:  # two at once would both start a turn, and only one could be stopped
+            if request < self._current:  # something newer was asked while the turn before was ending
+                return
+            await self._cancel_turn()
+            if request < self._current:
+                return
+            self._prefix = prefix
+            self._spoken = Spoken()  # the client drops what it was playing when the transcript arrives
+            metrics = heard or ({"wait_ms": wait_ms} if pcm is not None else {})
+            self._turn = asyncio.create_task(
+                self._pipeline(pcm, text, wake_hit, metrics, started), name=f"voice-turn:{self.session_id}"
+            )
+            self.service.track(self._turn)
 
     def _next_request(self) -> int:
         self._requests += 1

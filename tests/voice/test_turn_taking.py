@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
 
+from sentient.app import SentientApp
 from sentient.voice.audio import pcm16_to_wav
+from sentient.voice.session import VoiceSession
 from sentient.voice.turns import Spoken, stops_mid_thought, what_was_it, without_echo, words
-from tests.conftest import tool_call
+from tests.conftest import FakeProvider, tool_call
 from tests.voice.conftest import SlowProvider, collect_until, frames, recv, silence, tone, types
 from tests.voice.test_ws_voice import _speak, _start
 
@@ -345,3 +348,49 @@ def test_a_first_word_nobody_could_place_is_kept(playing, monkeypatch):
             time.sleep(0.001)
         collect_until(ws, lambda m: m["type"] == "transcript")
     assert max(size for size, _ in client.stt.calls) / 32 >= 4600  # the whole breath, not only its last three seconds
+
+
+async def test_two_requests_at_once_leave_one_turn_and_the_newer_one(config, isolated_home):
+    core = SentientApp(config, llm=FakeProvider(replies=["Hello."]), db_path=isolated_home / "voice.db", enable_background=False)
+
+    async def nowhere(_):
+        pass
+
+    session = VoiceSession(core.voice, nowhere, nowhere)
+    ran, ended = [], []
+
+    async def pipeline(pcm, text, *_):
+        ran.append(text)
+        try:
+            await asyncio.sleep(30)
+        finally:
+            await asyncio.sleep(0.05)  # ending takes a moment
+            ended.append(text)
+
+    session._pipeline = pipeline
+    await session._begin(None, text="first")
+    await asyncio.sleep(0)
+    await asyncio.gather(*(session._begin(None, text=t) for t in ("second", "third")))
+    await asyncio.sleep(0)
+    assert ran == ["first", "third"] and ended == ["first"]
+    await session._cancel_turn()
+    assert ended == ["first", "third"]
+
+
+def test_a_new_start_does_not_leave_the_reply_before_it_sounding(voice_client):
+    llm = SlowProvider(replies=["The meeting is at three. " * 6, "Done."], chunk_delay=0.05)
+    client = voice_client(llm=llm, stt_texts=["yeah"] * 9)
+
+    async def long_wav(text, voice=None):
+        return pcm16_to_wav(b"\x00\x00" * 16000 * 8, 16000)
+
+    client.tts.synthesize = long_wav
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "tell me about today"})
+        collect_until(ws, lambda m: m["type"] == "audio")
+        ws.send_json({"type": "start", "sample_rate": 16000})
+        collect_until(ws, lambda m: m["type"] == "ready")
+        _speak(ws, ms=400, tail_ms=900)
+        heard = collect_until(ws, lambda m: m["type"] in ("transcript", "done"))[-1]
+    assert heard["text"] == "yeah"
