@@ -968,7 +968,8 @@ class BrowserService(Service):
 
     # ------------------------------------------------------------------ what a replay needs (replay.py)
     def snapshot_elements(self) -> list[dict]:
-        return list((self._snap or {}).get("refs", {}).values())
+        # Replay counts matches in the main document, just as the recorder does.
+        return [el for el in (self._snap or {}).get("refs", {}).values() if "frames" not in el]
 
     def add_snapshot_element(self, el: dict) -> None:
         if self._snap is not None:
@@ -1654,7 +1655,11 @@ class BrowserService(Service):
         if not clean:
             raise BrowserError(f"'{ref}' isn't a valid ref. Refs look like e12; take them from browser_snapshot.")
         page = await self._page(ctx)
-        loc = page.locator(f'[{REF_ATTR}="{clean}"]')
+        snap_el = dict((self._snap or {}).get("refs", {}).get(clean) or {})
+        root = page
+        for frame in snap_el.get("frames", []):
+            root = root.frame_locator(f'iframe[data-sentient-frame="{frame}"]')
+        loc = root.locator(f'[{REF_ATTR}="{clean}"]')
         count = 0
         with contextlib.suppress(Exception):
             count = await loc.count()
@@ -1666,7 +1671,6 @@ class BrowserService(Service):
                 "Call browser_snapshot again to get fresh refs."
             )
         loc = loc.first
-        snap_el = dict((self._snap or {}).get("refs", {}).get(clean) or {})
         live: dict = {}
         with contextlib.suppress(Exception):
             live = await loc.evaluate(ELEMENT_INFO_JS)

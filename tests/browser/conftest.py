@@ -47,6 +47,15 @@ INDEX = """<!doctype html><html><head><title>Test Shop</title></head><body>
 
 PAGES = {
     "index.html": INDEX,
+    "widgets.html": """<!doctype html>
+  <iframe srcdoc="<button onclick='this.textContent = &quot;Frame clicked&quot;'>Frame</button>
+                  <input aria-label='Card number' autocomplete='cc-number'>"></iframe>
+  <div id="widget"></div>
+  <script>
+    const root = document.querySelector('#widget').attachShadow({mode: 'open'});
+    root.innerHTML = '<button>Shadow</button>';
+    root.querySelector('button').onclick = e => e.target.textContent = 'Shadow clicked';
+  </script>""",
     "search.html": "<!doctype html><title>Results</title><main><h1>Results page</h1><p>Search results here.</p></main>",
     "help.html": "<!doctype html><title>Help</title><main><h1>Help center</h1></main>",
     "download.html": '<!doctype html><title>Downloads</title><a href="/report.txt" download>Download report</a>',

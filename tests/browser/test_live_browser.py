@@ -58,6 +58,23 @@ async def test_open_type_click_extract_screenshot(browser, site):
     assert jpeg and jpeg[:2] == b"\xff\xd8"
 
 
+async def test_iframe_and_shadow_refs(browser, site):
+    ctx = make_ctx(browser.app)
+    text = (await bt.browser_open.call(ctx, {"url": f"{site}/widgets.html"}))["text"]
+    frame = ref_of(text, 'button "Frame"')
+    shadow = ref_of(text, 'button "Shadow"')
+    assert frame != shadow
+    for ref in (frame, shadow):
+        assert (await bt.browser_click.call(ctx, {"ref": ref}))["ok"]
+    text = (await bt.browser_snapshot.call(ctx, {}))["text"]
+    assert 'button "Frame clicked"' in text and 'button "Shadow clicked"' in text
+
+    card = ref_of(text, 'textbox "Card number"')
+    assert "card" in (await bt.browser_type.call(ctx, {"ref": card, "text": "1"}))["error"]
+    assert (await bt.browser_click.call(ctx, {"ref": card}))["ok"]
+    assert "card" in (await bt.browser_press.call(ctx, {"key": "1"}))["error"]
+
+
 async def test_download_is_saved_and_reported(browser, site):
     ctx = make_ctx(browser.app)
     snap = await bt.browser_open.call(ctx, {"url": f"{site}/download.html"})

@@ -57,9 +57,34 @@ function mainRoot() {
 }
 """
 
+_LABEL_JS = r"""
+function renderedChild(node) {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+  if (node.nodeType !== Node.ELEMENT_NODE) return '';
+  const style = getComputedStyle(node);
+  if (style.display === 'none' || style.visibility !== 'visible' || style.contentVisibility === 'hidden' || style.opacity === '0') return '';
+  if (node.tagName === 'SLOT') return node.assignedNodes({flatten: true}).map(renderedChild).join('');
+  return controlText(node);
+}
+function controlText(el) {
+  if (!el.querySelector('slot')) return el.innerText || '';
+  return Array.from(el.childNodes, renderedChild).join('');
+}
+function labelFor(el) {
+  let text = '';
+  if (el.labels && el.labels.length) text = Array.from(el.labels, controlText).join(' ');
+  const by = el.getAttribute('aria-labelledby');
+  if (!text && by) {
+    const root = el.isConnected ? el.getRootNode() : el.ownerDocument;
+    text = by.split(/\s+/).map(id => root.getElementById(id)?.innerText || '').join(' ');
+  }
+  return clip(text, 80);
+}
+"""
+
 # How one element is described. Shared by the snapshot and by the recorder (record.py), so what was recorded can be found
 # again by the same role and name (replay.py).
-DESCRIBE_JS = r"""
+DESCRIBE_JS = _LABEL_JS + r"""
 const SELECTOR = [
   'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary', '[contenteditable=""]',
   '[contenteditable=true]', '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]', '[role=tab]',
@@ -67,19 +92,12 @@ const SELECTOR = [
   '[role=combobox]', '[role=textbox]', '[role=searchbox]', '[role=slider]', '[role=spinbutton]', '[role=treeitem]'
 ].join(',');
 const clip = (s, n) => { s = (s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-function visible(el) {
+function visible(el, host = false) {
   const r = el.getBoundingClientRect();
-  if (r.width < 1 || r.height < 1) return false;
+  if (!host && (r.width < 1 || r.height < 1)) return false;
   const cs = window.getComputedStyle(el);
   if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) return false;
   return !el.closest('[aria-hidden=true], [hidden], [inert]');
-}
-function labelFor(el) {
-  let text = '';
-  if (el.labels && el.labels.length) text = Array.from(el.labels).map(l => l.innerText).join(' ');
-  const by = el.getAttribute('aria-labelledby');
-  if (!text && by) text = by.split(/\s+/).map(id => { const n = document.getElementById(id); return n ? n.innerText : ''; }).join(' ');
-  return clip(text, 80);
 }
 function roleOf(el) {
   const explicit = el.getAttribute('role');
@@ -116,7 +134,7 @@ function nameOf(el, label) {
   if (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)) {
     return clip(el.getAttribute('data-placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('title') || '', 80);
   }
-  let text = clip(el.innerText, 80);
+  let text = clip(controlText(el), 80);
   if (!text) { const img = el.querySelector('img[alt]'); if (img) text = clip(img.alt, 80); }
   return text || clip(el.getAttribute('title') || '', 80);
 }
@@ -131,7 +149,7 @@ function formInfo(el) {
     return pay.test([f.name, f.id, f.getAttribute('placeholder'), f.getAttribute('aria-label')].join(' '));
   });
   const submits = Array.from(form.querySelectorAll('button:not([type=button]):not([type=reset]), input[type=submit], input[type=image]'));
-  const submitText = clip(submits.map(b => b.innerText || b.value || b.getAttribute('aria-label') || '').join(' | '), 120);
+  const submitText = clip(submits.map(b => controlText(b) || b.value || b.getAttribute('aria-label') || '').join(' | '), 120);
   return { in_form: true, form_payment: payment, form_submit_text: submitText };
 }
 // The text around a sign-up looking element (its card or form), so a price beside a "Subscribe" button is seen (#378).
@@ -142,10 +160,18 @@ const OFFER = /\b(subscribe|sign ?up|follow|notify me|join|buy|purchase|pay|orde
 const CLICKABLE = 'button, a[href], input[type=submit], input[type=button], input[type=image], [role=button], [role=link]';
 function otherOffer(node, el) {
   return Array.from(node.querySelectorAll(CLICKABLE)).some(o => o !== el && !o.contains(el) && !el.contains(o) &&
-    OFFER.test(o.innerText || o.value || o.getAttribute('aria-label') || ''));
+    OFFER.test(controlText(o) || o.value || o.getAttribute('aria-label') || ''));
 }
 function windowText(node, el, before) {
-  const r = document.createRange();
+  if (node.getRootNode().host) {
+    const side = before ? 'previousSibling' : 'nextSibling';
+    const parts = [];
+    for (let child = el; child !== node; child = child.parentNode) {
+      for (let n = child[side]; n; n = n[side]) parts.push(renderedChild(n));
+    }
+    return (before ? parts.reverse() : parts).join(' ').replace(/\s+/g, ' ').trim();
+  }
+  const r = el.ownerDocument.createRange();
   if (before) { r.setStart(node, 0); r.setEndBefore(el); } else { r.setStartAfter(el); r.setEnd(node, node.childNodes.length); }
   return r.toString().replace(/\s+/g, ' ').trim();
 }
@@ -154,19 +180,28 @@ function nearText(el, d) {
   if (!SIGNUP.test(own)) return { near: '', cut: false };
   // cut: the climb stopped early (another offer button, or a container too big to read), so a price may be out of reach
   let near = '', cut = false;
-  let node = el.parentElement;
-  for (let i = 0; i < 4 && node && node !== document.documentElement; i++) {
-    const huge = node === document.body || (node.textContent || '').length > 20000;
+  let node = el.parentNode, inside = '';
+  for (let i = 0; i < 4 && node && node !== el.ownerDocument.documentElement; i++) {
+    const shadow = node.nodeType === Node.DOCUMENT_FRAGMENT_NODE;
+    const rendered = shadow ? Array.from(node.childNodes, renderedChild).join(' ') :
+      node.getRootNode().host ? controlText(node) : null;
+    const length = (rendered ?? node.textContent ?? '').length;
+    const huge = node === el.ownerDocument.body || length > 20000;
     if (i > 0 && !huge && otherOffer(node, el)) { cut = true; break; }
-    const text = (node.textContent || '').length > 4000 ? '' : (node.innerText || '').replace(/\s+/g, ' ').trim();
+    const text = length > 4000 ? '' : (rendered ?? node.innerText ?? '').replace(/\s+/g, ' ').trim();
     if (!text || text.length > 400) {
       // a larger card or section: keep the text just before and after the element inside it
       if (huge) cut = true;
       else near = [windowText(node, el, true).slice(-400), near, windowText(node, el, false).slice(0, 200)].join(' ');
       break;
     }
-    near = text;
-    node = node.parentElement;
+    near = inside + text;
+    if (shadow) {
+      inside = near + ' ';
+      el = node.host;
+      node = el;
+    }
+    node = node.parentNode;
   }
   return { near: clip(near, 700), cut };
 }
@@ -201,8 +236,16 @@ function describe(el, ref) {
   const around = nearText(el, d);
   d.near = around.near;
   d.near_cut = around.cut;
-  d.focused = document.activeElement === el;
   return d;
+}
+"""
+
+_FOCUS_JS = """
+let focused = document.activeElement;
+while (focused) {
+  const inner = focused.tagName === 'IFRAME' ? focused.contentDocument?.activeElement : focused.shadowRoot?.activeElement;
+  if (!inner) break;
+  focused = inner;
 }
 """
 
@@ -210,23 +253,49 @@ SNAPSHOT_JS = (
     "(args) => {\n"
     + _READABLE_JS
     + DESCRIBE_JS
+    + _FOCUS_JS
     + r"""
 const REF = 'data-sentient-ref';
-document.querySelectorAll('[' + REF + ']').forEach(el => el.removeAttribute(REF));
+const FRAME = 'data-sentient-frame';
 const els = [];
-let n = 0;
 const max = args.maxElements || 300;
-for (const el of document.querySelectorAll(SELECTOR)) {
-  if (els.length >= max) break;
-  if (!visible(el)) continue;
-  const ref = 'e' + (++n);
-  el.setAttribute(REF, ref);
-  els.push(describe(el, ref));
+let frameId = 0, unreadable = false;
+function visit(root, frames, shown) {
+  root.querySelectorAll('[' + REF + ']').forEach(el => el.removeAttribute(REF));
+  if (shown) {
+    for (const el of root.querySelectorAll(SELECTOR)) {
+      if (els.length >= max) break;
+      if (!visible(el)) continue;
+      const ref = 'e' + (els.length + 1);
+      el.setAttribute(REF, ref);
+      const d = describe(el, ref);
+      if (root !== document) d.frames = frames;
+      d.focused = el === focused;
+      els.push(d);
+    }
+  }
+  for (const el of root.querySelectorAll('*')) {
+    if (el.shadowRoot) {
+      visit(el.shadowRoot, frames, shown && visible(el, true));
+    } else if (el.tagName === 'IFRAME') {
+      el.removeAttribute(FRAME);
+      const show = shown && visible(el);
+      if (!el.contentDocument) {
+        if (show) unreadable = true;
+        continue;
+      }
+      const id = ++frameId;
+      if (show) el.setAttribute(FRAME, id);
+      visit(el.contentDocument, [...frames, id], show);
+    }
+  }
 }
+visit(document, [], true);
 const root = mainRoot();
 return {
   url: location.href, title: document.title, elements: els,
-  text: readable(root || document.body).slice(0, args.maxText || 20000),
+  text: ((unreadable ? "Sentient can't read an embedded frame on this page.\n" : '') +
+    readable(root || document.body)).slice(0, args.maxText || 20000),
   scroll: { y: Math.round(window.scrollY), height: Math.round(document.documentElement.scrollHeight), view: window.innerHeight },
 };
 }"""
@@ -242,12 +311,11 @@ return { url: location.href, title: document.title, text: readable(root || docum
 )
 
 # Live descriptor for one element (used right before acting on it, fresher than the snapshot).
-ELEMENT_INFO_JS = r"""(el) => {
+ELEMENT_INFO_JS = "(el) => {" + _LABEL_JS + r"""
   const clip = (s, n) => { s = (s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) : s; };
   const tag = el.tagName.toLowerCase();
   const type = (el.getAttribute('type') || '').toLowerCase();
-  let label = '';
-  if (el.labels && el.labels.length) label = Array.from(el.labels).map(l => l.innerText).join(' ');
+  const label = labelFor(el);
   const form = el.form || el.closest('form');
   let payment = false, submitText = '';
   if (form) {
@@ -257,11 +325,11 @@ ELEMENT_INFO_JS = r"""(el) => {
       return /(^|\s)cc-/.test(ac) || pay.test([f.name, f.id, f.getAttribute('placeholder'), f.getAttribute('aria-label')].join(' '));
     });
     submitText = clip(Array.from(form.querySelectorAll('button:not([type=button]):not([type=reset]), input[type=submit]'))
-      .map(b => b.innerText || b.value || '').join(' | '), 120);
+      .map(b => controlText(b) || b.value || '').join(' | '), 120);
   }
   let name = el.getAttribute('aria-label') || '';
   if (!name && (tag === 'input' || tag === 'textarea' || tag === 'select')) name = label || el.getAttribute('placeholder') || '';
-  if (!name) name = el.innerText || el.value || el.getAttribute('title') || '';
+  if (!name) name = controlText(el) || el.value || el.getAttribute('title') || '';
   return {
     role: el.getAttribute('role') || tag, tag, type, name: clip(name, 80), label: clip(label, 80),
     aria_label: clip(el.getAttribute('aria-label'), 80), title: clip(el.getAttribute('title'), 80),
@@ -275,7 +343,10 @@ ELEMENT_INFO_JS = r"""(el) => {
   };
 }"""
 
-FOCUSED_INFO_JS = "() => { const el = document.activeElement; return el && el !== document.body ? (" + ELEMENT_INFO_JS + ")(el) : null; }"
+FOCUSED_INFO_JS = (
+    "() => {" + _FOCUS_JS + "return focused && focused !== focused.ownerDocument.body ? ("
+    + ELEMENT_INFO_JS + ")(focused) : null; }"
+)
 
 
 # ----------------------------------------------------------------------------- formatting (pure)
