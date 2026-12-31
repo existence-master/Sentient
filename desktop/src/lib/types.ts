@@ -673,6 +673,24 @@ export interface FileEntry extends UploadedFile {
   modified_at: ISODate
 }
 
+/** What a file looks like (#183): `page` is shown in a frame without scripts, `pdf` and `image` from the file itself. */
+export interface FilePreview {
+  name: string
+  bytes: number
+  modified_at: ISODate
+  kind: 'page' | 'text' | 'pdf' | 'image' | 'none'
+  html?: string
+  text?: string
+  /** One plain sentence: what is left out, or why there is no preview. */
+  note: string | null
+}
+
+/** An earlier version of a file, the newest first. */
+export interface FileVersions {
+  versions: Array<{ id: string; saved_at: ISODate; replaced_at: ISODate; bytes: number }>
+  keep_days: number
+}
+
 export type Risk = 'read' | 'write' | 'send' | 'exec'
 
 export interface ToolInfo {

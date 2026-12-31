@@ -31,6 +31,65 @@ def is_image(path: Path) -> bool:
     return path.suffix.lower() in IMAGE_SUFFIXES
 
 
+def checked_zip(path: Path) -> None:
+    """A Word, Excel or PowerPoint file is a zip: one that unpacks to far more than a document holds is refused."""
+    with zipfile.ZipFile(path) as zf:
+        if sum(i.file_size for i in zf.infolist()) > MAX_UNPACKED:
+            raise ValueError("this file unpacks to far more than a document holds")
+
+
+def _plain(value: Any) -> str:
+    """A cell as the sheet shows it, near enough: 18.0 is 18, and a day has no midnight."""
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return f"{value:.10g}"
+    return str(value).removesuffix(" 00:00:00") if hasattr(value, "year") else str(value)
+
+
+def _sheets_text(path: Path, max_chars: int) -> str:
+    """Every sheet's cells, a line for each row; a formula without a saved result as the formula."""
+    import openpyxl
+
+    values = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
+    typed = openpyxl.load_workbook(str(path), read_only=True)
+    lines: list[str] = []
+    total = 0
+    try:
+        for ws in values.worksheets:
+            lines.append(f"[sheet {ws.title}]")
+            for row, said in zip(ws.iter_rows(values_only=True), typed[ws.title].iter_rows(values_only=True), strict=False):
+                cells = [_plain(b if a in (None, "") and isinstance(b, str) else a) for a, b in zip(row, said, strict=False)]
+                line = " | ".join(cells).rstrip(" |")
+                if line:
+                    lines.append(line)
+                    total += len(line)
+                if total > max_chars:
+                    return "\n".join(lines)
+    finally:
+        values.close()
+        typed.close()
+    return "\n".join(lines)
+
+
+def _slides_text(path: Path) -> str:
+    from pptx import Presentation
+
+    lines: list[str] = []
+    for i, slide in enumerate(Presentation(str(path)).slides, 1):
+        lines.append(f"[slide {i}]")
+        for shape in slide.shapes:
+            if getattr(shape, "has_table", False) and shape.has_table:
+                lines += [" | ".join(" ".join(c.text.split()) for c in row.cells) for row in shape.table.rows]
+            elif shape.has_text_frame and shape.text_frame.text.strip():
+                lines.append(shape.text_frame.text.strip())
+        if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
+            said = slide.notes_slide.notes_text_frame.text.strip()
+            if said:
+                lines.append(f"[notes] {said}")
+    return "\n".join(lines)
+
+
 def _cells(row: Any) -> list[Any]:
     """A table row's cells, each once: python-docx gives a merged one for every column it covers."""
     cells = list(row.cells)
@@ -66,9 +125,7 @@ def extract_text(path: Path, max_chars: int = 200_000) -> str:
     elif suffix == ".docx":
         import docx
 
-        with zipfile.ZipFile(path) as zf:
-            if sum(i.file_size for i in zf.infolist()) > MAX_UNPACKED:
-                raise ValueError("this Word file unpacks to far more than a document holds")
+        checked_zip(path)
         d = docx.Document(str(path))
         lines: list[str] = []
         for block in d.iter_inner_content():  # in reading order: forms and invoices keep their words in tables
@@ -78,6 +135,12 @@ def extract_text(path: Path, max_chars: int = 200_000) -> str:
             else:
                 lines.append(block.text)
         text = "\n".join(lines)
+    elif suffix in {".xlsx", ".xlsm"}:
+        checked_zip(path)
+        text = _sheets_text(path, max_chars)
+    elif suffix == ".pptx":
+        checked_zip(path)
+        text = _slides_text(path)
     else:
         raise ValueError(f"cannot read {suffix or 'this'} files as text")
     if len(text) > max_chars:

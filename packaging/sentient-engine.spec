@@ -114,7 +114,7 @@ for name in (
 ):
     add_all(name)
 
-for name in ("tiktoken", "docx", "ddgs", "feedparser", "segno", "pypdf", "truststore", "soundfile"):
+for name in ("tiktoken", "docx", "pptx", "ddgs", "feedparser", "segno", "pypdf", "truststore", "soundfile"):
     add_data(name)
 
 # Version lookups at import time (importlib.metadata) need the .dist-info.
@@ -160,6 +160,10 @@ hiddenimports += [
     "segno",
     "pypdf",
     "docx",
+    "pptx",
+    "openpyxl",
+    "xlsxwriter",
+    "markdown_it",
     "json_repair",
     "multipart",
     "python_multipart",

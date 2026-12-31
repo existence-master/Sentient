@@ -1,12 +1,11 @@
-import { IconAlertCircle, IconBox, IconChevronRight, IconCode, IconCpu, IconExternalLink, IconFile, IconFileSpreadsheet, IconTerminal2 } from '@tabler/icons-react'
+import { IconAlertCircle, IconBox, IconChevronRight, IconCode, IconCpu, IconTerminal2 } from '@tabler/icons-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import { Badge, JsonView, Markdown, Tooltip } from '@/components/ui'
-import { api } from '@/lib/api'
 import { wasDenied, type ToolCallView } from '@/lib/chatFold'
 import type { SandboxResult } from '@/lib/types'
 import { cn, formatDuration } from '@/lib/utils'
-import { fileBase, IMAGE_FILE_RE, openOutputFile, outputPath } from '../files'
+import { FileChip } from '../../files/FileChip'
 import { toolStatusLabel } from '../toolMeta'
 import { asRecord, DeclinedText, Shimmer, StatTiles, StatusGlyph } from './bits'
 
@@ -154,33 +153,5 @@ export function CodeRunCard({ tool }: { tool: ToolCallView }) {
         </>
       )}
     </div>
-  )
-}
-
-function FileChip({ name }: { name: string }) {
-  const base = fileBase(name)
-  const image = IMAGE_FILE_RE.test(base)
-  const sheet = /\.(csv|xlsx?|tsv)$/i.test(base)
-  return (
-    <button
-      type="button"
-      onClick={() => void openOutputFile(name)}
-      title={`Open ${base}`}
-      className="group flex h-11 max-w-64 items-center gap-2.5 rounded-lg border border-border bg-elevated/50 pl-1.5 pr-3 text-left transition-colors hover:border-border-strong hover:bg-elevated"
-    >
-      {image ? (
-        <img src={api.files.contentUrl(outputPath(name))} alt="" className="size-8 rounded-md border border-border object-cover" />
-      ) : (
-        <span className="flex size-8 items-center justify-center rounded-md bg-accent/10 text-accent-text">
-          {sheet ? <IconFileSpreadsheet size={16} /> : <IconFile size={16} />}
-        </span>
-      )}
-      <span className="min-w-0">
-        <span className="block truncate text-xs font-medium text-fg">{base}</span>
-        <span className="flex items-center gap-1 text-2xs text-fg-subtle group-hover:text-accent-text">
-          Open <IconExternalLink size={10} />
-        </span>
-      </span>
-    </button>
   )
 }

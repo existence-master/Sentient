@@ -3,7 +3,7 @@
 Code Sentient runs can change files: a command on this computer (``terminal_run``), a script run as a local process
 (``execute_code``) and ``file_write`` in Sentient's own files. Before one of them runs, ``guard`` copies the files it
 could change into ``<home>/snapshots/<id>/``: for a command or a script, every file in the user's allowed folders
-(Settings > Terminal) and Sentient's files folder; for ``file_write``, the one file. When it is done, the copies of
+(Settings > Terminal) and Sentient's files folder; for ``file_write`` and ``document_create``, the one file, which is then copied whatever its type (#183). When it is done, the copies of
 files that didn't change are dropped at once. If something changed, a row in ``file_snapshots`` lists what (changed,
 deleted, made) and the Activity timeline offers **Restore**, which puts the kept copies back (``restore``). Restore
 itself keeps copies of what it replaces first, so it can be undone the same way.
@@ -170,6 +170,7 @@ class Capture:
     started: float = 0.0
     entries: dict[str, _Entry] = field(default_factory=dict)
     complete: bool = True
+    any_type: bool = False  # copy files that aren't text too: one named file, not whole folders
     too_many: bool = False  # over the limits: nothing was copied (decided from stat alone)
     snapshot_id: str | None = None
 
@@ -187,7 +188,7 @@ def _copy_all(cap: Capture, cfg: Any) -> None:
         cap.entries[_key(path)] = entry
         if st.st_size > max_file:
             entry.note = "big"
-        elif os.path.splitext(path)[1].lower() in BINARY_SUFFIXES:
+        elif not cap.any_type and os.path.splitext(path)[1].lower() in BINARY_SUFFIXES:
             entry.note = "binary"
         else:
             wanted.append(entry)
@@ -201,7 +202,7 @@ def _copy_all(cap: Capture, cfg: Any) -> None:
     for entry in wanted:
         path = entry.path
         try:
-            if not _is_text(path):
+            if not cap.any_type and not _is_text(path):
                 entry.note = "binary"
                 continue
             folder.mkdir(parents=True, exist_ok=True)
@@ -315,16 +316,18 @@ class FileSnapshots(Service):
     @contextlib.asynccontextmanager
     async def guard(
         self, roots: Iterable[Path | str], ctx: Any = None, *, source: str, what: str = "", origin: dict | None = None,
+        any_type: bool = False,
     ) -> AsyncIterator[Capture | None]:
         """Copy what ``roots`` hold before the body runs and keep the copies of what changed after it, even when the
-        body fails or is cancelled. Yields None when nothing is copied (turned off, an incognito chat)."""
+        body fails or is cancelled. Yields None when nothing is copied (turned off, an incognito chat). ``any_type``: a
+        document or picture is copied too, not only text."""
         if origin is None:
             origin = await self.origin_of(ctx)
         if not self.config.enabled or origin is None:
             yield None
             return
         cap = Capture(id=new_id(), source=source, what=str(what or "")[:500], origin=origin,
-                      roots=[Path(r) for r in roots], started=time.time())
+                      roots=[Path(r) for r in roots], started=time.time(), any_type=any_type)
         self._active.add(cap.id)
         copied = True
         try:
@@ -411,7 +414,7 @@ class FileSnapshots(Service):
         count = len(files)
         what = f"{count} file{'s' if count != 1 else ''}"
         try:
-            async with self.guard([f["path"] for f in files], source="restore", what=what, origin=origin) as cap:
+            async with self.guard([f["path"] for f in files], source="restore", what=what, origin=origin, any_type=True) as cap:
                 done = await asyncio.to_thread(_put_back, folder, files)
         except BaseException as exc:
             await self.app.store.execute("UPDATE file_snapshots SET restoring_at = NULL WHERE id = ?", (snapshot_id,))
@@ -424,6 +427,46 @@ class FileSnapshots(Service):
         )
         log.info("snapshots: put back %d file(s) from %s", done, snapshot_id)
         return {"ok": True, "restored": done, "message": f"Put back {done} file{'s' if done != 1 else ''}."}
+
+    # ------------------------------------------------------------------ earlier versions of one file (#183)
+    async def versions(self, path: Path) -> list[dict]:
+        """Copies kept of this file, the newest first: ``[{id, saved_at, replaced_at, bytes}]``. ``saved_at`` is when
+        that version was written, ``replaced_at`` when another took its place."""
+        rows = await self.app.store.fetchall(
+            "SELECT s.id, s.created_at, json_extract(f.value, '$.copy') AS copy, json_extract(f.value, '$.path') AS path,"
+            " json_extract(f.value, '$.bytes') AS bytes FROM file_snapshots s, json_each(s.files) f"
+            " WHERE json_extract(f.value, '$.copy') IS NOT NULL AND s.restoring_at IS NULL ORDER BY s.created_at DESC, s.rowid DESC"
+        )
+        wanted = _key(str(path))
+        out = []
+        for r in rows:
+            if _key(str(r["path"])) != wanted:
+                continue
+            with contextlib.suppress(OSError):  # its folder was removed by hand
+                written = (store_dir() / r["id"] / r["copy"]).stat().st_mtime  # copy2 keeps the file's own time
+                out.append({"id": r["id"], "saved_at": datetime.fromtimestamp(written, UTC).isoformat(),
+                            "replaced_at": r["created_at"], "bytes": int(r["bytes"] or 0)})
+        return out
+
+    async def version_file(self, version_id: str, path: Path) -> Path | None:
+        """The kept copy of ``path`` in this snapshot, or None when there is none."""
+        snap = await self.get(version_id)
+        for f in (snap or {}).get("files") or []:
+            if f.get("copy") and _key(str(f.get("path"))) == _key(str(path)):
+                kept = store_dir() / version_id / f["copy"]
+                return kept if kept.is_file() else None
+        return None
+
+    async def use_version(self, version_id: str, path: Path) -> bool:
+        """Put this version of the file back. What it replaces is kept as a version too."""
+        kept = await self.version_file(version_id, path)
+        if kept is None:
+            return False
+        snap = await self.get(version_id) or {}
+        origin = {k: snap.get(k) for k in ("session_id", "task_id", "run_id")}
+        async with self.guard([path], source="restore", what=path.name, origin=origin, any_type=True):
+            await asyncio.to_thread(_put_back, kept.parent, [{"path": str(path), "copy": kept.name}])
+        return True
 
     async def repair(self) -> int:
         """Restores cut short by a crash or a stop (``restoring_at`` set, ``restored_at`` not): they can be restored

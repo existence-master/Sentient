@@ -814,7 +814,7 @@ def _written_files(messages: list[dict]) -> list[str]:
     for m in messages or []:
         for tc in m.get("tool_calls") or []:
             fn = tc.get("function") or {}
-            if fn.get("name") != "file_write":
+            if fn.get("name") not in {"file_write", "document_create"}:
                 continue
             try:
                 args = json.loads(fn.get("arguments") or "{}")

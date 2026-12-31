@@ -1,0 +1,302 @@
+"""Finished files from Markdown, their previews and their earlier versions (#183)."""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from sentient import paths
+from sentient.app import SentientApp
+from sentient.files import documents, formulas, preview
+from sentient.files.extract import extract_text
+from sentient.files.markdown import blocks
+from sentient.gateway.app import create_app
+from sentient.tools.base import ToolContext
+from sentient.tools.builtin import files_tool
+from tests.conftest import FakeProvider
+
+PLAN = """# Garden plan
+
+For **Maya**, see the [guide](https://example.com/g) and [this](file:///c:/x).
+
+1. Clear the beds
+2. Add compost
+   - two bags
+3. Plant
+
+Later:
+
+1. Water
+
+| Plant | Cost |
+|:--|--:|
+| Tomato | $18.00 |
+
+![Sun](outputs/sun.webp)
+
+<script>alert(1)</script>
+"""
+
+
+@pytest.fixture
+async def app(config):
+    core = SentientApp(config, llm=FakeProvider(), enable_background=False)
+    await core.start()
+    yield core
+    await core.stop()
+
+
+def ctx(app) -> ToolContext:
+    return app.agent.tool_context("chat-1", "desktop")
+
+
+def picture(name: str) -> None:
+    p = paths.files_dir() / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    out = io.BytesIO()
+    Image.new("RGB", (60, 30), "green").save(out, "WEBP")
+    p.write_bytes(out.getvalue())
+
+
+async def make(app, name, content):
+    return await files_tool.document_create.fn(ctx(app), name=name, content=content)
+
+
+# ------------------------------------------------------------------ Word
+async def test_a_word_document_has_the_text_tables_pictures_and_lists_that_start_over(app):
+    import docx
+
+    picture("outputs/sun.webp")
+    res = await make(app, "plan.docx", PLAN)
+    assert res["saved"] == "plan.docx" and res["kind"] == "Word document"
+    d = docx.Document(res["path"])
+    assert [p.text for p in d.paragraphs if p.style.name in {"Title", "List Number", "List Bullet 2"}] == [
+        "Garden plan", "Clear the beds", "Add compost", "two bags", "Plant", "Water"]
+    numbered = [p._p.pPr.numPr.numId.val for p in d.paragraphs if p.style.name == "List Number"]
+    assert numbered[0] == numbered[1] == numbered[2] != numbered[3]
+    assert [c.text for c in d.tables[0].rows[1].cells] == ["Tomato", "$18.00"]
+    assert len(d.inline_shapes) == 1  # a WebP picture, which Word can't hold, was changed to PNG
+    links = [r.target_ref for r in d.part.rels.values() if r.is_external]
+    assert links == ["https://example.com/g"]  # an address of a file on the computer isn't a link
+
+
+async def test_the_preview_of_a_word_document_counts_on_after_a_list_inside_the_list(app):
+    await make(app, "plan.docx", PLAN)
+    page = preview.preview(paths.files_dir() / "plan.docx")["html"]
+    assert '<li value="3">Plant</li>' in page and '<li value="1">Water</li>' in page
+    assert "<script>" not in page and "&lt;script&gt;" in page
+
+
+# ------------------------------------------------------------------ spreadsheet
+SHEET = """## Costs
+| Item | Count | Price | Total |
+|---|---|---|---|
+| Tomato | 6 | $3.00 | =B2*C2 |
+| Compost | 1,200 | $4.50 | =B3*C3 |
+| Phone | 0041791234567 |  | =HYPERLINK("https://x.example") |
+| Total | =SUM(B2:B3) |  | =SUM(D2:D3) |
+
+## Days/when
+| Day |
+|---|
+| 2027-04-01 |
+"""
+
+
+async def test_a_spreadsheet_saves_numbers_dates_and_formulas_with_their_results(app):
+    import openpyxl
+
+    res = await make(app, "costs.xlsx", SHEET)
+    assert "HYPERLINK" in res["note"]
+    said = openpyxl.load_workbook(res["path"])
+    seen = openpyxl.load_workbook(res["path"], data_only=True)
+    assert said.sheetnames == ["Costs", "Days when"]
+    ws, values = said["Costs"], seen["Costs"]
+    assert ws["D5"].value == "=SUM(D2:D3)" and values["D5"].value == 5418
+    assert ws["D2"].number_format == '"$"#,##0.00' and values["B3"].value == 1200
+    assert ws["B4"].value == "0041791234567"  # an id or phone number keeps its zeros
+    assert ws["D4"].data_type == "s"  # what reaches outside the file stays text
+    assert seen["Days when"]["A2"].value.isoformat()[:10] == "2027-04-01"
+    page = preview.preview(paths.files_dir() / "costs.xlsx")["html"]
+    assert "$5,418.00" in page and "1,206" in page
+    assert "Total | 1206 |  | 5418" in extract_text(paths.files_dir() / "costs.xlsx")
+
+
+async def test_csv_makes_a_spreadsheet_and_plain_text_does_not(app):
+    res = await make(app, "a.xlsx", "name,age\nAda,36\nBob,41")
+    assert "Ada | 36" in extract_text(paths.files_dir() / res["saved"])
+    assert "table" in (await make(app, "b.xlsx", "Just a sentence."))["error"]
+    assert not (paths.files_dir() / "b.xlsx").exists()
+
+
+@pytest.mark.parametrize(("text", "result"), [
+    ("=A1+A2*2", 7.0), ("=(A1+A2)/2", 2.0), ("=SUM(A1:A3)", 4.0), ("=AVERAGE(A1:A2)", 2.0), ("=A1^2-1", 0.0), ("=10%*A2", 0.3),
+    ("=MAX(A1,A2)-MIN(A1;A2)", 2.0), ("=A2/0", None), ("=VLOOKUP(A1,A1:A2,1)", None), ("=B1", None), ("=A3+1", None), ("=Other!A1", None),
+])
+def test_the_result_of_a_simple_formula(text, result):
+    cells = {(0, 0): 1, (1, 0): 3, (2, 0): "text", (0, 1): text}
+    assert formulas.Sheet(lambda r, c: cells.get((r, c))).result(0, 1) == (None if result is None else pytest.approx(result))
+
+
+@pytest.mark.parametrize("text", ["=cmd|'/C calc'!A0", '=WEBSERVICE("http://x")', "=[other.xlsx]Sheet1!A1", '=IMPORTXML("http://x","//a")'])
+def test_a_formula_that_reaches_outside_the_file_is_not_written(text):
+    assert not formulas.allowed(text)
+
+
+def test_a_cell_keeps_what_was_written():
+    assert documents.value_of("-$1,250.50") == (-1250.5, '"$"#,##0.00')
+    assert documents.value_of("12.5%") == (0.125, "0.0%")
+    for text in ("007", "1234567890123456", "+41 79", "3-4", "1.2.3", "2027-13-01", ""):
+        assert documents.value_of(text) == (text, "")
+
+
+# ------------------------------------------------------------------ slides
+async def test_slides_start_at_headings_and_go_on_when_they_are_full(app):
+    from pptx import Presentation
+
+    rows = "\n".join(f"| P{i} | {i} |" for i in range(1, 15))
+    text = f"# Plan\nFor us\n\n## First\n- one\n- **two**\n\nNotes: say hello\n\n## Costs\n| A | B |\n|---|---|\n{rows}\n"
+    res = await make(app, "deck.pptx", text)
+    deck = Presentation(res["path"])
+    assert res["slides"] == len(deck.slides) == 4
+    assert [s.shapes.title.text for s in deck.slides] == ["Plan", "First", "Costs", "Costs (continued)"]
+    assert deck.slides[1].notes_slide.notes_text_frame.text == "say hello" and "hello" not in deck.slides[1].placeholders[1].text
+    counts = [len(sh.table.rows) for s in deck.slides for sh in s.shapes if sh.has_table]
+    assert counts == [12, 4]  # the header comes again on the second
+    for s in deck.slides:
+        for sh in s.shapes:
+            assert sh.left >= 0 and sh.left + sh.width <= deck.slide_width and sh.top + sh.height <= deck.slide_height
+    page = preview.preview(paths.files_dir() / "deck.pptx")["html"]
+    assert page.count('class="slide"') == 4 and "say hello" in page
+
+
+# ------------------------------------------------------------------ web page and PDF
+async def test_a_web_page_holds_its_pictures_and_no_script_from_the_text(app):
+    picture("outputs/sun.webp")
+    res = await make(app, "plan.html", PLAN)
+    page = (paths.files_dir() / res["saved"]).read_text(encoding="utf-8")
+    assert "data:image/webp;base64," in page and "<script>" not in page and "file:///" not in page.replace("](file:///", "")
+
+
+async def test_only_pictures_in_the_files_folder_are_used(app, tmp_path):
+    outside = tmp_path / "secret.png"
+    Image.new("RGB", (5, 5)).save(outside)
+    for src in (outside.as_posix(), "../../secret.png", "https://example.com/a.png"):
+        assert files_tool._picture_file(src) is None
+
+
+async def test_a_pdf_is_printed_from_the_page(app, monkeypatch):
+    from sentient.browser import service
+
+    if not service.installed_engines("chrome"):
+        pytest.skip("Chrome isn't installed")
+    app.config.browser.engine = "chrome"
+    res = await make(app, "plan.pdf", PLAN)
+    if "couldn't start" in str(res.get("error")):
+        pytest.skip("Chrome can't start here")
+    assert "Garden plan" in extract_text(paths.files_dir() / res["saved"])
+    assert preview.preview(paths.files_dir() / "plan.pdf") == {"kind": "pdf"}
+
+
+async def test_without_a_browser_a_pdf_says_what_to_do_and_keeps_the_old_file(app, monkeypatch):
+    from sentient.browser import service
+
+    monkeypatch.setattr(service, "installed_engines", lambda preference="auto": [])
+    old = paths.files_dir() / "a.pdf"
+    old.write_bytes(b"old")
+    assert "Edge or Google Chrome" in (await make(app, "a.pdf", "# Hi"))["error"]
+    assert old.read_bytes() == b"old" and [p.name for p in paths.files_dir().iterdir() if p.name.startswith(".")] == []
+
+
+# ------------------------------------------------------------------ the tool
+async def test_the_name_must_be_a_kind_it_makes_and_stay_in_the_folder(app):
+    assert ".docx" in (await make(app, "notes.odt", "x"))["error"]
+    assert "empty" in (await make(app, "a.docx", "  "))["error"]
+    with pytest.raises(ValueError, match="escapes"):
+        await make(app, "../a.docx", "x")
+
+
+async def test_the_check_after_it_opens_the_file_again(app):
+    res = await make(app, "a.docx", "# Hi")
+    assert files_tool._document_there({}, res, ctx(app)) == {"ok": True}
+    (paths.files_dir() / "a.docx").write_bytes(b"broken")
+    assert files_tool._document_there({}, res, ctx(app))["ok"] is False
+
+
+def test_blocks_keep_one_bullet_for_an_item_of_several_paragraphs():
+    kinds = [(b.kind, b.text) for b in blocks("- one\n\n  more\n- two\n\n> said")]
+    assert kinds == [("item", "one"), ("paragraph", "more"), ("item", "two"), ("quote", "said")]
+
+
+# ------------------------------------------------------------------ earlier versions
+async def test_making_a_file_again_keeps_the_version_before(app):
+    assert "earlier_version_kept" not in await make(app, "a.docx", "# First")
+    assert (await make(app, "a.docx", "# Second"))["earlier_version_kept"] is True
+    path = paths.files_dir() / "a.docx"
+    [kept] = await app.snapshots.versions(path)
+    copy = await app.snapshots.version_file(kept["id"], path)
+    assert "First" in preview.preview(copy, ".docx")["html"]
+    # going back keeps what it replaces, so it can be undone, and works again and again
+    for want in ("First", "Second", "First"):
+        found = [v for v in await app.snapshots.versions(path)
+                 if want in extract_of(await app.snapshots.version_file(v["id"], path), ".docx")]
+        assert await app.snapshots.use_version(found[0]["id"], path)
+        assert want in extract_text(path)
+    assert await app.snapshots.version_file(kept["id"], paths.files_dir() / "b.docx") is None
+
+
+def extract_of(copy, suffix) -> str:
+    named = copy.with_name(copy.name + suffix)
+    named.write_bytes(copy.read_bytes())
+    try:
+        return extract_text(named)
+    finally:
+        named.unlink()
+
+
+async def test_a_picture_another_run_changes_is_still_not_copied(app):
+    """Only a file named by the tool is copied whatever its type; a script's folders keep to text."""
+    pic = paths.files_dir() / "p.png"
+    pic.write_bytes(b"\x89PNG one")
+    async with app.snapshots.guard([paths.files_dir()], ctx(app), source="code"):
+        pic.write_bytes(b"\x89PNG number two")
+    assert await app.snapshots.versions(pic) == []
+
+
+# ------------------------------------------------------------------ routes
+def test_the_routes_show_a_file_and_its_versions(config, monkeypatch):
+    monkeypatch.setenv("SENTIENT_GATEWAY_TOKEN", "test-token")
+    core = SentientApp(config, llm=FakeProvider(), enable_background=False)
+    with TestClient(create_app(core)) as client:
+        client.headers["Authorization"] = "Bearer test-token"
+        client.portal.call(make, core, "sub/a b.docx", "# First")
+        client.portal.call(make, core, "sub/a b.docx", "# Second")
+        now = client.get("/api/files/preview/sub/a%20b.docx").json()
+        assert now["kind"] == "page" and "Second" in now["html"]
+        [v] = client.get("/api/files/versions/sub/a%20b.docx").json()["versions"]
+        assert "First" in client.get("/api/files/preview/sub/a%20b.docx", params={"version": v["id"]}).json()["html"]
+        kept = client.get("/api/files/content/sub/a%20b.docx", params={"version": v["id"]})
+        assert zipfile.is_zipfile(io.BytesIO(kept.content))
+        assert client.post("/api/files/use-version", json={"name": "sub/a b.docx", "version": v["id"]}).json() == {"ok": True}
+        assert "First" in client.get("/api/files/preview/sub/a%20b.docx").json()["html"]
+        assert client.get("/api/files/preview/sub/a%20b.docx", params={"version": "nope"}).status_code == 404
+        assert client.get("/api/files/preview/gone.docx").status_code == 404
+        assert client.post("/api/files/use-version", json={"name": "../x", "version": v["id"]}).status_code == 400
+
+
+def test_a_damaged_or_unknown_file_says_so():
+    d = paths.files_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "bad.xlsx").write_bytes(b"not a zip")
+    (d / "x.bin").write_bytes(b"\x00")
+    (d / "own.html").write_text("<html><head></head><body><a href='https://e.example'>x</a><script>1</script>", encoding="utf-8")
+    assert "damaged" in preview.preview(d / "bad.xlsx")["note"]
+    assert preview.preview(d / "x.bin")["kind"] == "none"
+    own = preview.preview(d / "own.html")
+    assert '<base target="_blank">' in own["html"] and "Scripts" in own["note"]
+    json.dumps(own)

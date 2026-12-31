@@ -1,0 +1,193 @@
+"""The results of simple spreadsheet formulas (#183). Excel works them out when it opens a file, but previews (this app's,
+a phone's, a mail program's) show only what is saved in it, so the common ones are saved with their result: sums,
+averages, ``+ - * /``, percentages and references to cells of the same sheet. Anything else is None, and shown as the formula."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable
+
+# Formulas Sentient writes: arithmetic and functions over cells. Nothing that reaches outside the file (links to other
+# workbooks, web addresses, programs through DDE).
+_ALLOWED = re.compile(r"=[A-Za-z0-9_+\-*/^().,:;$%&<>= \"'!]+")
+_OUTSIDE = re.compile(r"\b(?:HYPERLINK|WEBSERVICE|FILTERXML|ENCODEURL|IMAGE|RTD|DDE|CALL|EXEC|REGISTER|INDIRECT|IMPORT\w*)\b", re.I)
+_TOKEN = re.compile(r"\s*(?:(\d+\.?\d*|\.\d+)|(\$?[A-Za-z]{1,3}\$?\d{1,7})(?![\w(])|([A-Za-z]+)(?=\()|([-+*/^(),;:%]))")
+_FUNCTIONS: dict[str, Callable[[list[float]], float]] = {
+    "SUM": sum, "MIN": lambda v: min(v, default=0.0), "MAX": lambda v: max(v, default=0.0), "COUNT": lambda v: float(len(v)),
+    "AVERAGE": lambda v: sum(v) / len(v), "PRODUCT": math.prod,
+}
+MAX_RANGE = 100_000
+MAX_DEPTH = 60
+
+Cell = tuple[int, int]  # row and column, from 0
+
+
+def allowed(text: str) -> bool:
+    return bool(_ALLOWED.fullmatch(text)) and not _OUTSIDE.search(text) and len(text) <= 1000
+
+
+def cell(ref: str) -> Cell:
+    letters, digits = re.fullmatch(r"\$?([A-Za-z]+)\$?(\d+)", ref).groups()  # type: ignore[union-attr]
+    col = 0
+    for ch in letters.upper():
+        col = col * 26 + ord(ch) - 64
+    return int(digits) - 1, col - 1
+
+
+class _Unknown(Exception):
+    pass
+
+
+class Sheet:
+    """``value(row, col)`` gives a cell: a number, text, a formula (``=...``) or None."""
+
+    def __init__(self, value: Callable[[int, int], object]):
+        self._value = value
+        self._done: dict[Cell, float | None] = {}
+        self._open: set[Cell] = set()
+
+    def result(self, row: int, col: int) -> float | None:
+        """The result of the formula in this cell, or None when it isn't a simple one."""
+        key = (row, col)
+        if key not in self._done:
+            if key in self._open or len(self._open) > MAX_DEPTH:  # it needs itself, or goes on too long
+                return None
+            self._open.add(key)
+            try:
+                self._done[key] = _Reader(str(self._value(row, col))[1:], self).all()
+            except (_Unknown, ZeroDivisionError, OverflowError, ValueError, TypeError, RecursionError):
+                self._done[key] = None
+            finally:
+                self._open.discard(key)
+        return self._done[key]
+
+    def number(self, key: Cell, *, in_range: bool = False) -> float | None:
+        """A cell as a number. Text in a range is left out, as Excel does (None); text on its own is not known."""
+        value = self._value(*key)
+        if isinstance(value, str) and value.startswith("="):
+            value = self.result(*key)
+            if value is None:
+                raise _Unknown
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            if in_range:
+                return None
+            if value in (None, ""):
+                return 0.0
+            raise _Unknown
+        return float(value)
+
+
+class _Reader:
+    def __init__(self, text: str, sheet: Sheet):
+        self.sheet = sheet
+        self.tokens: list[tuple[str, str]] = []
+        at = 0
+        text = text.strip()
+        while at < len(text):
+            m = _TOKEN.match(text, at)
+            if not m:
+                raise _Unknown
+            kind = ("number", "cell", "name", "sign")[(m.lastindex or 1) - 1]
+            self.tokens.append((kind, m.group(m.lastindex or 1)))
+            at = m.end()
+        self.at = 0
+        self.depth = 0
+
+    def _peek(self) -> str:
+        return self.tokens[self.at][1] if self.at < len(self.tokens) else ""
+
+    def _take(self) -> tuple[str, str]:
+        if self.at >= len(self.tokens):
+            raise _Unknown
+        self.at += 1
+        return self.tokens[self.at - 1]
+
+    def _expect(self, sign: str) -> None:
+        if self._take()[1] != sign:
+            raise _Unknown
+
+    def all(self) -> float:
+        value = self._sum()
+        if self.at != len(self.tokens):
+            raise _Unknown
+        return value
+
+    def _sum(self) -> float:
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise _Unknown
+        value = self._product()
+        while self._peek() in {"+", "-"}:
+            value = value + self._product() if self._take()[1] == "+" else value - self._product()
+        self.depth -= 1
+        return value
+
+    def _product(self) -> float:
+        value = self._power()
+        while self._peek() in {"*", "/"}:
+            value = value * self._power() if self._take()[1] == "*" else value / self._power()
+        return value
+
+    def _power(self) -> float:
+        value = self._signed()
+        while self._peek() == "^":
+            self._take()
+            power = self._signed()
+            if abs(power) > 64:
+                raise _Unknown
+            value = value**power
+            if isinstance(value, complex):
+                raise _Unknown
+        return value
+
+    def _signed(self) -> float:
+        sign = 1.0
+        while self._peek() in {"+", "-"}:
+            sign = -sign if self._take()[1] == "-" else sign
+        value = self._one()
+        while self._peek() == "%":
+            self._take()
+            value /= 100
+        return sign * value
+
+    def _one(self) -> float:
+        kind, text = self._take()
+        if kind == "number":
+            return float(text)
+        if kind == "cell":
+            return self.sheet.number(cell(text)) or 0.0
+        if text == "(":
+            value = self._sum()
+            self._expect(")")
+            return value
+        if kind == "name" and text.upper() in _FUNCTIONS:
+            self._expect("(")
+            values: list[float] = []
+            while True:
+                values += self._argument()
+                sign = self._take()[1]
+                if sign == ")":
+                    return float(_FUNCTIONS[text.upper()](values))
+                if sign not in {",", ";"}:
+                    raise _Unknown
+        raise _Unknown
+
+    def _argument(self) -> list[float]:
+        if self.at + 2 < len(self.tokens) and self.tokens[self.at][0] == "cell" and self.tokens[self.at + 1][1] == ":":
+            first = cell(self._take()[1])
+            self._expect(":")
+            kind, text = self._take()
+            if kind != "cell":
+                raise _Unknown
+            last = cell(text)
+            rows = range(min(first[0], last[0]), max(first[0], last[0]) + 1)
+            cols = range(min(first[1], last[1]), max(first[1], last[1]) + 1)
+            if len(rows) * len(cols) > MAX_RANGE:
+                raise _Unknown
+            found = (self.sheet.number((r, c), in_range=True) for r in rows for c in cols)
+            return [v for v in found if v is not None]
+        if self.at + 1 < len(self.tokens) and self.tokens[self.at][0] == "cell" and self.tokens[self.at + 1][1] in {",", ";", ")"}:
+            value = self.sheet.number(cell(self._take()[1]), in_range=True)
+            return [] if value is None else [value]
+        return [self._sum()]
