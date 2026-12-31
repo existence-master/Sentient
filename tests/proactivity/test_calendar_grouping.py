@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from sentient.proactivity import timing
+from sentient.proactivity.service import ProactiveEngine
 from tests.proactivity.conftest import ACTIONABLE
 from tests.proactivity.test_held import app, notes, rows  # noqa: F401
 
@@ -383,7 +384,12 @@ async def test_one_item_that_cannot_be_noted_does_not_lose_the_others(app, monke
     assert handled == ["a", "c"]
 
 
-def test_a_series_and_its_instances_are_one_group():
-    series = {"id": "design-sync", "recurrence": ["RRULE:FREQ=WEEKLY"], "organizer_email": "jane@acme.com"}
-    instance = {"id": "design-sync_20270105T100000Z", "recurring_event_id": "design-sync", "organizer_email": "jane@acme.com"}
-    assert timing.calendar_group_key(series) == timing.calendar_group_key(instance) == "series:design-sync"
+def test_a_series_joins_the_group_of_its_dates_and_else_its_organizers():
+    def series(sid):
+        return {"id": sid, "recurrence": ["RRULE:FREQ=WEEKLY"], "organizer_email": "jane@acme.com"}, "updated_event"
+
+    date = {"id": "sync_20270105T100000Z", "recurring_event_id": "sync", "organizer_email": "jane@acme.com"}, "updated_event"
+    group = ProactiveEngine._group_calendar_changes
+    assert [(key, len(items)) for key, _, items in group([series("sync"), date])] == [("series:sync", 2)]
+    assert [key for key, _, _ in group([series("sync")], {"series:sync"})] == ["series:sync"]  # a date came a moment ago
+    assert [(key, len(items)) for key, _, items in group([series("sync"), series("retro")])] == [("organizer:jane@acme.com", 2)]

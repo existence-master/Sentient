@@ -41,6 +41,7 @@ import json
 import logging
 import re
 import sqlite3
+from collections.abc import Collection
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
@@ -408,7 +409,7 @@ class ProactiveEngine(Service):
             await self.handle_item(source, item, event_type=item_ev, now=now)
 
         self._prune_recent_cal_groups(now)
-        for group_key, bucket_updated, group in self._group_calendar_changes(grouped_changes):
+        for group_key, bucket_updated, group in self._group_calendar_changes(grouped_changes, self._recent_cal_groups):
             try:
                 is_series = bool(group_key and group_key.startswith("series:"))
                 recent = (
@@ -481,12 +482,15 @@ class ProactiveEngine(Service):
 
     @staticmethod
     def _group_calendar_changes(
-        changes: list[tuple[dict, str]],
+        changes: list[tuple[dict, str]], recent: Collection[str] = (),
     ) -> list[tuple[str | None, datetime | None, list[tuple[dict, str]]]]:
-        """Group calendar changes by series, or by same organizer within ``CALENDAR_GROUP_WINDOW``."""
+        """Group calendar changes by series, or by same organizer within ``CALENDAR_GROUP_WINDOW``. A repeating meeting
+        itself joins the group of its own dates when some changed too, now or a moment ago (``recent`` group keys)."""
+        series = {*recent, *(f"series:{sid}" for item, _ in changes if (sid := timing.calendar_series_id(item)))}
         buckets: list[tuple[str | None, datetime | None, list[tuple[dict, str]]]] = []
         for item, item_ev in changes:
-            key = timing.calendar_group_key(item)
+            own = f"series:{item.get('id')}"
+            key = own if item.get("recurrence") and own in series else timing.calendar_group_key(item)
             updated = timing.parse_time(item.get("updated"))
             is_series = bool(key and key.startswith("series:"))
             placed = False
