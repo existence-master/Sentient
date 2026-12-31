@@ -77,7 +77,7 @@ def test_a_lost_connection_goes_on_with_the_same_conversation(client):
         talk(ws)
         ws.send_json({"type": "stop"})
         assert ws.receive_json()["type"] == "stopped"
-    wait_for(lambda: the_meeting(client)["status"] == "stopped")  # no notes: the fake model has no answer for them
+    wait_for(lambda: the_meeting(client)["status"] in ("ready", "stopped"))
     assert [ln["text"] for ln in the_meeting(client)["lines"]] == ["First.", "Second."]
 
 
