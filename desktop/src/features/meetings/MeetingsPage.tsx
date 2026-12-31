@@ -253,6 +253,9 @@ function MeetingView({ id }: { id: string }) {
           {m.summary && (
             <Section title="Summary">
               <p className="whitespace-pre-wrap text-sm leading-relaxed text-fg">{m.summary}</p>
+              {!m.others && (
+                <p className="mt-2 text-xs text-fg-subtle">One microphone heard everybody, so check who promised what in this summary.</p>
+              )}
             </Section>
           )}
           {m.decisions.length > 0 && (
