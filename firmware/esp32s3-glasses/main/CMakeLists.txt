@@ -10,6 +10,7 @@ idf_component_register(
         "audio.c"
         "camera.c"
         "voice.c"
+        "capture.c"
         "button.c"
         "battery.c"
     INCLUDE_DIRS "."

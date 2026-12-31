@@ -52,6 +52,7 @@ from sentient.llm.hardware import HardwareProbe
 from sentient.llm.jobs import ModelJobs, as_kind
 from sentient.llm.provider import LiteLLMProvider, LLMProvider
 from sentient.llm.spending import Spending
+from sentient.meetings import MeetingService
 from sentient.memory.dreaming import DreamingService
 from sentient.memory.facts import FactMemory
 from sentient.memory.usermodel import UserModelService
@@ -148,6 +149,7 @@ class SentientApp:
         self.dreaming = DreamingService(self)
         self.backups = BackupService(self)
         self.folders = FolderService(self)  # folders and Obsidian vaults as searchable notes (#176)
+        self.meetings = MeetingService(self)  # meeting notes, recorded on this computer (#160)
         self.memory_imports = MemoryImports(self)  # memory from ChatGPT, Claude and OpenClaw exports (#156)
         self.incognito = IncognitoSweeper(self)  # incognito chats are deleted when closed (#154)
         self.timeline = Timeline(self)  # what Sentient did and will do, read from the other packages' tables (#147)
@@ -165,7 +167,7 @@ class SentientApp:
         return [
             self.notifications, self.integrations, self.snapshots, self.subagents, self.sandbox, self.terminal, self.browser, self.nodes,
             self.tasks, self.reminders, self.proactivity, self.evolution, self.user_model, self.dreaming, self.voice, self.channels,
-            self.backups, self.folders,
+            self.backups, self.folders, self.meetings,
             self.incognito,
         ]
 

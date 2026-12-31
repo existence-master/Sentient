@@ -478,6 +478,10 @@ class NodeService(Service):
         if row is None:
             return False
         await self.app.store.execute("UPDATE nodes SET revoked = 1, token_hash = NULL WHERE id = ?", (node_id,))
+        try:
+            await self.app.meetings.forget_device(node_id)
+        except Exception:  # the device is revoked already: the rest of removing it must not be left undone
+            log.exception("nodes: ending what %s was recording failed", node_id)
         conn = self._conns.get(node_id)
         if conn is not None:
             await self._close_conn(conn, CLOSE_CODES["revoked"], ("revoked", "This device was removed in Sentient."))

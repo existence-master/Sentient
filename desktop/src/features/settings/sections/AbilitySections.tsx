@@ -266,7 +266,7 @@ export function WakeWordSection({ query }: SectionProps) {
           )}
         </FormSection>
       )}
-      <SchemaForm section="voice" title="Wake word" include={WAKE_KEYS} filter={query} />
+      <SchemaForm section="voice" title="Wake word" include={WAKE_KEYS} filter={query} quiet />
     </div>
   )
 }

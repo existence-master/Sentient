@@ -8,15 +8,19 @@ treated exactly like a task by email:
 - its plan always waits for the user's approval, whatever ``tasks.require_plan_approval`` says;
 - every run is marked from the start with the app's name, so anything that sends asks first;
 - its brief is not the user's own words to the second look.
+
+A task made from a meeting's action item (#160) is the same: the user pressed the button, but other people on the call
+said the words.
 """
 
 from __future__ import annotations
 
 SOURCE = "mcp"  # tasks.source and original_context.source of a task an MCP app made
+MEETING = "meeting"  # the same for a task made from a meeting's action item
 
 
 def is_mcp_task(task: dict | None) -> bool:
-    return isinstance(task, dict) and (task.get("original_context") or {}).get("source") == SOURCE
+    return isinstance(task, dict) and (task.get("original_context") or {}).get("source") in (SOURCE, MEETING)
 
 
 def app_name(task: dict) -> str:

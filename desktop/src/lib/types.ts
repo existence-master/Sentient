@@ -1306,6 +1306,8 @@ export interface DomainEventMap {
   'backup.updated': BackupUpdated
   // §22
   'folders.updated': FoldersUpdated
+  // §25
+  'meetings.updated': MeetingsUpdated
   // §23
   'reminder.updated': Reminder
   'import.updated': MemoryImportJob
@@ -3469,4 +3471,61 @@ export interface Reminder {
 export interface SnoozedAlarm {
   stopped: Reminder
   reminder: Reminder
+}
+
+// §25 meeting notes (#160) ------------------------------------------------------------------------------------------
+/** `you`: the microphone. `others`: the sound the computer plays, so everyone else on the call. */
+export type MeetingTrack = 'you' | 'others'
+export type MeetingStatus = 'recording' | 'transcribing' | 'summarizing' | 'ready' | 'stopped'
+
+export interface MeetingAction {
+  id: string
+  what: string
+  /** "You", a name that was said, or empty. */
+  who: string
+  /** The day or time that was said, or empty. */
+  due: string
+  /** The task made from it, if any. */
+  task_id: string | null
+}
+
+export interface Meeting {
+  id: string
+  title: string
+  status: MeetingStatus
+  started_at: ISODate
+  ended_at: ISODate | null
+  minutes: number | null
+  /** False when only the microphone was recorded. */
+  others: boolean
+  /** The paired device that recorded it (#171); null: this computer. */
+  device: string | null
+  summary: string
+  decisions: string[]
+  actions: MeetingAction[]
+  /** Speech that could not be turned into text. */
+  missed_seconds: number
+  error: string | null
+}
+
+export interface MeetingDetail extends Meeting {
+  lines: Array<{ track: MeetingTrack; at_ms: number; text: string }>
+}
+
+export interface MeetingsOverview {
+  meetings: Meeting[]
+  recording: string | null
+  /** The model that writes the notes, and whether it runs on this computer. */
+  notes_model: {
+    model: string
+    here: boolean
+    /** Backup models in the cloud, which get the text when `model` fails. */
+    cloud_backups: string[]
+  }
+}
+
+export interface MeetingsUpdated {
+  id: string
+  recording: string | null
+  removed?: boolean
 }

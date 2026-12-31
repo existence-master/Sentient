@@ -32,7 +32,7 @@ SCHEMA_VERSION = MIGRATIONS[-1].number
 # Feature packages own their tables. Each file must be idempotent. Order matters for foreign keys.
 PACKAGE_SCHEMAS = [
     "tasks", "integrations", "proactivity", "evolution", "voice", "memory", "nodes", "channels", "browser", "sandbox",
-    "folders", "reminders", "snapshots",
+    "folders", "reminders", "snapshots", "meetings",
 ]
 
 
