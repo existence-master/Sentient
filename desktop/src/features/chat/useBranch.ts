@@ -25,7 +25,7 @@ export const rewindToast = (sessionId: string) => `rewind-${sessionId}`
 /** "Sentient did 2 things after that message..." for the notice after going back; nothing when it did none. */
 export function stayedDone(done: number): string | undefined {
   if (!done) return undefined
-  return `Sentient did ${done === 1 ? 'one thing' : `${done} things`} after it, like sending or changing something. That stays done.`
+  return `Sentient did ${done === 1 ? 'one thing' : `${done} things`} after it, like setting a reminder or sending something. That stays done.`
 }
 
 export function useBranch(sessionId: string | undefined, opts: { incognito: boolean; inject: (i: Inject) => void; attach: (names: string[]) => void }) {
@@ -48,6 +48,7 @@ export function useBranch(sessionId: string | undefined, opts: { incognito: bool
           id: rewindToast(sessionId),
           description: stayedDone(res.done),
           duration: 12_000,
+          position: 'top-center', // the usual corner covers the Send button, which is what comes next
           action: {
             label: 'Undo',
             onClick: () =>

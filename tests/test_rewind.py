@@ -148,6 +148,15 @@ async def test_where_a_chat_cant_be_rewound(app, monkeypatch):
         await rewind.fork(app, mcp)
 
 
+async def test_it_counts_what_stays_done(app):
+    sid = await app.store.create_session(channel="desktop")
+    first = await app.store.add_message(sid, "user", "Do all that")
+    for name, result in {"set_reminder": "{}", "memory_remember": "{}", "memory_search": "{}", "delegate_task": "{}",
+                         "post_note": '{"error": "no"}', "gone_tool": "{}"}.items():
+        await app.store.add_message(sid, "tool", result, name=name, tool_call_id=name)
+    assert (await rewind.rewind(app, sid, first))["done"] == 2
+
+
 async def test_a_summary_written_meanwhile_doesnt_bring_the_turns_back(app):
     app.config.chat.compress_after_messages = 10
     app.config.chat.history_window = 4

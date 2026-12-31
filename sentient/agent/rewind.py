@@ -96,9 +96,9 @@ async def rewind(app: Any, session_id: str, message_id: str) -> dict:
 
 
 def _did_something(app: Any, row: Any) -> bool:
-    """A tool result that changed something outside Sentient (sent, wrote, ran), and didn't fail."""
+    """A tool result that changed something (sent, wrote, ran, set a reminder, saved a memory), and didn't fail."""
     tool = app.registry.get(str(row["name"] or ""))
-    if tool is None or tool.internal or tool.risk < Risk.write:
+    if tool is None or tool.risk < Risk.write or tool.name.startswith("delegate_"):  # what a helper only read is no change
         return False
     try:
         result = json.loads(row["content"] or "")
