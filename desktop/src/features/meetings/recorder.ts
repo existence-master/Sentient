@@ -51,6 +51,8 @@ interface Session {
   ended: Set<string>
   /** Canceled, stopped, or ended by the engine: whatever is still being set up is turned off again. */
   over: boolean
+  /** Stop was pressed: nothing new is heard, and Stop reports what was lost. */
+  stopping: boolean
   /** Speech the engine never got, in ms. */
   lostMs: number
 }
@@ -184,6 +186,7 @@ function clear(session: Session): void {
 function giveUp(session: Session): void {
   if (session.over) return
   clear(session)
+  if (session.stopping) return
   void Promise.all(session.tracks.map((t) => t.finish()))
     .then(() => (session.id && session.lostMs ? api.meetings.stop(session.id, Math.round(session.lostMs)) : undefined))
     .catch(() => undefined)
@@ -212,15 +215,15 @@ const level = (name: MeetingTrack, value: number) =>
 async function openMic(session: Session, you: Track): Promise<MicCapture> {
   const mic = await startMic(
     (pcm, l) => {
-      if (session.id) you.push(pcm, l)
+      if (session.id && !session.stopping) you.push(pcm, l)
       if (!session.over) level('you', l)
     },
     () => {
-      if (session.over || you.capture !== mic) return
+      if (session.over || session.stopping || you.capture !== mic) return
       mic.stop()
       void openMic(session, you)
         .then((next) => {
-          if (session.over) next.stop()
+          if (session.over || session.stopping) next.stop()
           else you.capture = next
         })
         .catch(() => lost(session, 'Your microphone was disconnected'))
@@ -245,7 +248,7 @@ function lost(session: Session, what: string): void {
 /** Throws a plain sentence when it can't start (StartCanceled after Cancel); then nothing is recorded. */
 export async function startRecording(title: string): Promise<string> {
   if (current) throw new Error('A meeting is already being recorded.')
-  const session: Session = { id: '', t0: 0, tracks: [], sound: null, ended: new Set(), over: false, lostMs: 0 }
+  const session: Session = { id: '', t0: 0, tracks: [], sound: null, ended: new Set(), over: false, stopping: false, lostMs: 0 }
   current = session
   useRecorder.setState({ starting: true, problem: null })
   const others = canHearOthers()
@@ -294,6 +297,7 @@ export function cancelStarting(): void {
 export async function stopRecording(): Promise<void> {
   const session = current
   if (!session || !useRecorder.getState().id || useRecorder.getState().stopping) return
+  session.stopping = true
   useRecorder.setState({ stopping: true })
   try {
     await Promise.all(session.tracks.map((t) => t.finish()))

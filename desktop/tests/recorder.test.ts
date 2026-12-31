@@ -254,3 +254,33 @@ test('stop does not wait forever for an upload that never ends', async (t) => {
   assert.equal(calls.at(-1), 'stop A 2000')
   assert.equal(fake.on.size, 0)
 })
+
+test('the engine ends it while Stop sends the rest: lost speech is reported once', async () => {
+  fake.audio = async () => {
+    throw new ApiError(409)
+  }
+  await startRecording('')
+  fake.push.you!(new ArrayBuffer(SECOND * 2), 0.1)
+  await stopRecording()
+  await wait(10)
+  assert.deepEqual(calls.filter((c) => c.startsWith('stop')), ['stop A 2000'])
+})
+
+test('a next microphone that opens after Stop is turned off at once', async () => {
+  const opened = held(null)
+  await startRecording('')
+  fake.mics = async () => void (await opened.promise)
+  fake.lost!()
+  const upload = held(null)
+  fake.audio = async () => void (await upload.promise)
+  fake.push.others!(new ArrayBuffer(SECOND), 0.1)
+  const stopping = stopRecording()
+  opened.go()
+  await wait(10)
+  assert.ok(!fake.on.has('mic'))
+  fake.push.you!(new ArrayBuffer(SECOND), 0.1)
+  upload.go()
+  await stopping
+  assert.equal(calls.filter((c) => c.startsWith('audio A you')).length, 0)
+  assert.equal(fake.on.size, 0)
+})
