@@ -1236,6 +1236,10 @@ class Agent:
                 return
             # a delete for good becomes its app's trash version unless the user asked for it to be permanent (#142);
             # swapped before the call is saved, so the transcript, approvals and second look all see the trash call
+            for i, tc in enumerate(tool_calls):
+                tool = self.registry.get(tc.name)
+                if tool is not None and tool.fill_fn is not None and (args := tool.fill_fn(tc.arguments, ctx)) is not None:
+                    tool_calls[i] = ToolCall(id=tc.id, name=tc.name, arguments=args)
             made.update(_call_key(tc.name, tc.arguments) for tc in tool_calls)
             swapped = self._prefer_trash(tool_calls, messages, ctx)
             if swapped and tool_names is not None:

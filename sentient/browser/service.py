@@ -276,7 +276,7 @@ class BrowserService(Service):
         self._recording: Recording | None = None  # a workflow the user is showing, or showed and hasn't saved (#166)
         self._recorder: Recorder | None = None
         self._recording_timer: asyncio.TimerHandle | None = None
-        self.replay_left: dict | None = None  # a replay that stopped: {chat, then, call, asks, acted}
+        self.replay_left: dict | None = None  # a replay that stopped: {run, then, call, asks_for, done}
         self.replay_tabs: list[Any] = []  # the tabs a replay opened, in order
 
     # ------------------------------------------------------------------ lifecycle
@@ -1685,12 +1685,19 @@ class BrowserService(Service):
         except Exception:
             return await page.screenshot(type="jpeg", quality=quality, timeout=10_000)
 
-    def _did_step(self, ctx: Any, risk: Risk = Risk.write) -> None:
-        """The model did something on the page: it counts as the step a replay stopped at, but where that one asks the
-        user (an order), only something that asks too."""
+    @staticmethod
+    def run_of(ctx: Any) -> tuple[str, str]:
+        """The task run or chat a call belongs to."""
+        extra = getattr(ctx, "extra", None) or {}
+        if task := str(extra.get("task_id") or ""):
+            return task, str(extra.get("run_id") or "")
+        return "", str(getattr(ctx, "session_id", None) or "")
+
+    def _did(self, ctx: Any, *what: Any) -> None:
+        """Note that the step a replay stopped at was done: only exactly what the user had to allow counts."""
         left = self.replay_left
-        if left is not None and left["chat"] == self._chat_of(ctx) and (risk >= Risk.send or not left["asks"]):
-            left["acted"] = True
+        if left is not None and left["run"] == self.run_of(ctx) and left["asks_for"] == what:
+            left["done"] = True
 
     async def _after_action(self, ctx: Any, page: Any) -> None:
         self._last_used = time.monotonic()
@@ -1848,7 +1855,7 @@ class BrowserService(Service):
                     active = now
             await self._settle(active)
             await self._enforce_domains(active)
-            self._did_step(ctx, live_risk)
+            self._did(ctx, "click", info.get("role"), info.get("name"))
             out = {
                 "ok": True,
                 "clicked": format_element(info),
@@ -1915,7 +1922,6 @@ class BrowserService(Service):
             active = self._active or page
             await self._enforce_domains(active)
             described = format_element({k: v for k, v in info.items() if k != "value"})
-            self._did_step(ctx, live_risk)
             out = {"ok": True, "typed_into": described, "submitted": bool(submit), "url": active.url}
             await self._after_action(ctx, active)
             out = await self._include_downloads(
@@ -1952,7 +1958,6 @@ class BrowserService(Service):
                 opts = ", ".join(info.get("options") or [])
                 raise BrowserError(f"No option '{option}' in {format_element(info)}. Options: {opts}")
             await self._settle(page, 1_000)
-            self._did_step(ctx)
             out = {"ok": True, "selected": option, "in": format_element(info), "url": page.url}
             await self._after_action(ctx, page)
             out = await self._include_downloads(
@@ -1984,7 +1989,8 @@ class BrowserService(Service):
             await self._settle(page, 1_000)
             active = self._active or page
             await self._enforce_domains(active)
-            self._did_step(ctx, live_risk)
+            if live_risk >= Risk.send:
+                self._did(ctx, "press", name)
             out = {"ok": True, "pressed": name, "url": active.url}
             await self._after_action(ctx, active)
             out = await self._include_downloads(

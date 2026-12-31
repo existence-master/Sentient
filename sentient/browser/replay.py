@@ -148,6 +148,7 @@ class Replay:
         self.steps = script["steps"]
         self.downloads: dict[str, list] = {}
         self.next_call: dict | None = None  # the arguments that go on after a stop
+        self.asks_for: tuple | None = None  # what the user has to allow first: ("click", role, name) or ("press", key)
 
     async def run(self, from_step: int = 1) -> dict:
         total = len(self.steps)
@@ -204,6 +205,7 @@ class Replay:
             now = self._on_page(await self._target(step, number))
             if now is None:
                 await self._gone(number, "it was there a moment ago and isn't any more")
+            self.asks_for = ("click", now.get("role"), now.get("name"))
             await self._pause(number, f'browser_click with ref "{now["ref"]}"', page)
         self._check(await self.service.click(self.ctx, el["ref"]), number)
 
@@ -227,6 +229,7 @@ class Replay:
                 el = {**(await loc.evaluate(ELEMENT_INFO_JS)), "near": el.get("near"), "near_cut": el.get("near_cut")}
             self.service._focused = el
         if self._asks(safety.press_risk(key, el)):
+            self.asks_for = ("press", key)
             await self._pause(number, f'browser_press with key "{key}"', await self.service.snapshot(self.ctx))
         self._check(await self.service.press(self.ctx, key), number)
 
@@ -245,7 +248,7 @@ class Replay:
     async def _target(self, step: dict, number: int) -> dict:
         target = step["target"]
         name, *others = (fill(t, self.values) for t in (target.get("name"), *(target.get("also") or [])))
-        if other := next((o for o in others if not _same(o, name)), None):
+        if (other := next((o for o in others if not _same(o, name)), None)) is not None:
             await self._gone(number, f'two inputs had the same value when it was shown, so it can be "{name}" or "{other}"')
         return {**target, "name": name}
 

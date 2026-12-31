@@ -131,18 +131,24 @@ async def test_a_replay_stops_before_buying_and_goes_on_after(browser, shop, tmp
     lost = await bt.browser_replay.call(ctx, {})  # haiku leaves the arguments out when it goes on
     assert lost["error"].endswith(res["then"]) and await effective_risk(bt.browser_replay, {}, ctx) == Risk.read
     assert await effective_risk(bt.browser_replay, {"skill": "find-trains"}, ctx) == Risk.write
-    await bt.browser_scroll.call(ctx, {})
+    fill = bt.browser_replay.fill_fn
     await bt.browser_press.call(ctx, {"key": "Tab"})
-    assert "comes first" in (await bt.browser_replay.call(ctx, {}))["error"]  # that wasn't the order
     await bt.browser_snapshot.call(ctx, {})
-    ref = next(e["ref"] for e in browser.snapshot_elements() if e["name"] == "Place order")
-    await bt.browser_click.call(ctx, {"ref": ref})
-    assert await effective_risk(bt.browser_replay, {}, ctx) == Risk.write  # now it may go on, and the card says with what
-    assert (await describe_call(bt.browser_replay, {}, ctx, Risk.write))["target"] == "find-trains"
+    refs = {e["name"]: e["ref"] for e in browser.snapshot_elements()}
+    await bt.browser_click.call(ctx, {"ref": refs["Rate us"]})
+    assert fill({}, ctx) is None  # neither of these was the order
+    await bt.browser_click.call(ctx, {"ref": refs["Place order"]})
+    assert fill({}, ctx) == {"skill": "find-trains", "from_step": 3} and fill({"skill": "other"}, ctx) is None
+    lost = await bt.browser_replay.call(ctx, {})  # nothing runs that the user wasn't asked about
+    assert "Nothing was done" in lost["error"]
     ctx.session_id, mine = "another chat", ctx.session_id
-    assert "Name the skill" in (await bt.browser_replay.call(ctx, {}))["error"]
+    assert fill({}, ctx) is None and "Name the skill" in (await bt.browser_replay.call(ctx, {}))["error"]
     ctx.session_id = mine
-    res = await bt.browser_replay.call(ctx, {})
+    ctx.extra.update(task_id="t1", run_id="r1")
+    assert fill({}, ctx) is None and "Name the skill" in (await bt.browser_replay.call(ctx, {}))["error"]  # a task's run
+    for key in ("task_id", "run_id"):
+        ctx.extra.pop(key)
+    res = await bt.browser_replay.call(ctx, {"skill": "find-trains", "from_step": 3})
     assert res["done"] and "ordered rated" in res["page"]
 
 
@@ -394,8 +400,11 @@ async def test_a_name_that_could_follow_two_inputs_is_not_guessed():
     run._gone = gone
     await run._target(script["steps"][-1], 3)
     assert len(stopped) == 1 and "Mysore" in stopped[0] and "Goa" in stopped[0]
+    run.values = {"from": "Mysore", "to": ""}  # an empty value differs too
+    await run._target(script["steps"][-1], 3)
+    assert len(stopped) == 2
     run.values = {"from": "Goa", "to": "Goa"}
-    assert (await run._target(script["steps"][-1], 3))["name"] == "Trains to Goa" and len(stopped) == 1
+    assert (await run._target(script["steps"][-1], 3))["name"] == "Trains to Goa" and len(stopped) == 2
 
 
 def test_find_tells_twins_apart_or_gives_up():

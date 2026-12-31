@@ -169,11 +169,11 @@ async def browser_replay(ctx: ToolContext, skill: str = "", inputs: dict | None 
     after such a stop."""
     service = service_from(ctx)
     if not str(skill or "").strip():
-        if (left := _left(ctx)) is None:
+        # nothing runs here that the user wasn't asked about: ``_fill_replay`` puts the arguments in before that
+        left = service.replay_left
+        if left is None or left["run"] != service.run_of(ctx):
             return {"error": "Nothing was done: `skill` is missing. Name the skill whose task to repeat."}
-        if not left["acted"]:
-            return {"error": f"Nothing was done: the step it stopped at comes first. {left['then']}"}
-        skill, from_step, inputs = left["call"]["skill"], left["call"]["from_step"], left["call"].get("inputs")
+        return {"error": f"Nothing was done: the arguments are missing. First do the step it stopped at, if you haven't. {left['then']}"}
     found = _shown_skill(skill, ctx)
     if found is None:
         return {"error": f"There is no active skill called {skill}."}
@@ -185,26 +185,20 @@ async def browser_replay(ctx: ToolContext, skill: str = "", inputs: dict | None 
         result = await run.run(int(from_step or 1))
     except replay.ReplayError as exc:
         return {"error": str(exc)}
-    service.replay_left = None if "done" in result else {
-        "chat": service._chat_of(ctx), "then": result["then"], "call": run.next_call,
-        "asks": "paused" in result, "acted": False}
+    service.replay_left = {
+        "run": service.run_of(ctx), "then": result["then"], "call": run.next_call, "asks_for": run.asks_for, "done": False,
+    } if run.next_call else None
     return result
 
 
-def _left(ctx: Any) -> dict | None:
-    """The replay that stopped last in this chat. Models tend to leave every argument out when they go on (#166)."""
+def _fill_replay(arguments: dict, ctx: Any) -> dict | None:
+    """The arguments of a replay that goes on, when the model left them all out (haiku often does, #166): those the stop
+    named, once the user allowed that step and it was done. After any other stop it isn't clear what was done."""
     service = service_from(ctx)
     left = service.replay_left
-    return left if left is not None and left["call"] and left["chat"] == service._chat_of(ctx) else None
-
-
-def _meant(arguments: dict | None, ctx: Any) -> dict:
-    """The arguments a call will run with: those of the stopped replay when it names no skill and may go on."""
-    args = arguments or {}
-    if str(args.get("skill") or "").strip():
-        return args
-    left = _left(ctx)
-    return left["call"] if left is not None and left["acted"] else args
+    if str(arguments.get("skill") or "").strip() or left is None or left["run"] != service.run_of(ctx) or not left["done"]:
+        return None
+    return dict(left["call"])
 
 
 def _shown_skill(name: Any, ctx: Any) -> Any:
@@ -214,12 +208,12 @@ def _shown_skill(name: Any, ctx: Any) -> Any:
 
 def _replay_risk(arguments: dict | None, ctx: Any) -> Risk | None:
     """Without a skill there is nothing to repeat, and nothing to ask the user about."""
-    return None if _shown_skill(_meant(arguments, ctx).get("skill"), ctx) is not None else Risk.read
+    return None if _shown_skill((arguments or {}).get("skill"), ctx) is not None else Risk.read
 
 
 def _describe_replay(arguments: dict | None, ctx: Any) -> dict:
     """The approval card names the task and every value it will use, also those left as they were shown."""
-    args = _meant(arguments, ctx)
+    args = arguments or {}
     found = _shown_skill(args.get("skill"), ctx)
     if found is None:
         return {}
@@ -232,9 +226,10 @@ def _describe_replay(arguments: dict | None, ctx: Any) -> dict:
     return {"risk_label": "Repeats a task you showed", "target": f"{found.name} ({used})" if used else found.name}
 
 
+browser_replay.fill_fn = _fill_replay  # type: ignore[attr-defined]
 browser_replay.describe_fn = _describe_replay  # type: ignore[attr-defined]
 browser_replay.risk_fn = _replay_risk  # type: ignore[attr-defined]
-browser_replay.exfiltrates = lambda arguments, ctx: _shown_skill(_meant(arguments, ctx).get("skill"), ctx) is not None
+browser_replay.exfiltrates = lambda arguments, ctx: _shown_skill((arguments or {}).get("skill"), ctx) is not None
 
 
 @btool("browser_close", risk=Risk.read)

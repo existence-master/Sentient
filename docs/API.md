@@ -3108,7 +3108,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     steps, url, page, recorded_values_used?}`, or it stops at a step: `{paused, step, then, page}` before a click or an Enter
     that would be `send` (it never does those itself, unless `browser.confirm_purchases` is off: `paused` names the `browser_click` or `browser_press` to call, which asks
     the user), `{error, step, then, page}` when a step's element isn't there or can't be told apart, or `{error, needs_user,
-    step, then}` where the user has to sign in or fill in a private field. `then` says how to go on (`from_step`). Without `skill` it goes on with the replay that stopped last in this chat, once another browser tool has done that step. An unknown
+    step, then}` where the user has to sign in or fill in a private field. `then` says how to go on (`from_step`). Without `skill` it does nothing and, after a stop in the same chat or task run, repeats that `then`. When the user allowed the step it paused at and it was done, the engine puts the arguments of that `then` in before the call is saved and approved. An unknown
     input, or a placeholder such as `<To>`, is an error. Counts as typing for the outside-content rules (ADR 0018).
   - `browser_close()` read → `{ok, message}`: closes the whole browser, or disconnects from an attached one (it reopens
     on the next tool call).
