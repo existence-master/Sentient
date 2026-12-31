@@ -240,6 +240,9 @@ class Tool:
     # True for a call the tool will refuse whatever the user says, so a card or ID number in it needs no question first
     # (``sensitive.check``). A tool that says True must keep to it.
     refuses_fn: RefusesFn | None = None
+    # The arguments of a call that left them out, when code knows them (``fill_fn(arguments, ctx) -> dict | None``). The
+    # loop puts them in before the call is saved, checked and approved, so everyone sees what runs.
+    fill_fn: Callable[[dict, ToolContext], dict | None] | None = None
 
     def openai_schema(self) -> dict:
         schema = self.params_model.model_json_schema()

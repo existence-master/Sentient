@@ -32,6 +32,7 @@ import type {
   BrowserProfilePatch,
   BrowserProfiles,
   BrowserStatus,
+  RecordedSkill,
   Channel,
   ChannelPairing,
   ClaudeCodeStatus,
@@ -888,6 +889,10 @@ export const api = {
     updateProfile: (name: string, patch: BrowserProfilePatch) => http.patch<BrowserProfiles>(`/api/browser/profiles/${enc(name)}`, patch),
     deleteProfile: (name: string) => http.delete<BrowserProfiles>(`/api/browser/profiles/${enc(name)}`),
     close: () => http.post<BrowserStatus>('/api/browser/close'),
+    /** Opens a window where the user does a task once while Sentient writes down the steps (#166). */
+    startRecording: (url?: string, profile?: string) => http.post<BrowserStatus>('/api/browser/recording', { ...(url ? { url } : {}), ...(profile ? { profile } : {}) }),
+    saveRecording: (about: string) => http.post<RecordedSkill>('/api/browser/recording/save', { about }),
+    discardRecording: () => http.delete<BrowserStatus>('/api/browser/recording'),
     screenshotUrl: (bust?: number) => authedUrl('/api/browser/screenshot', { t: bust })
   },
 

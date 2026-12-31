@@ -15,6 +15,7 @@ import { api, errorMessage, isNotImplemented } from '@/lib/api'
 import { cn, relativeTime } from '@/lib/utils'
 import { previewMode } from '@/features/devices/preview'
 import { hostOf, prettyUrl } from '@/features/chat/cards/bits'
+import { ShowTask } from './ShowTask'
 import { useBrowserActions, useBrowserProfiles, useBrowserStatus, useBrowserView } from './state'
 
 export const BROWSER_PANEL_WIDTH = 420
@@ -127,6 +128,8 @@ function PanelBody({ onClose }: { onClose: () => void }) {
               </Alert>
             )}
 
+            {s?.recording && <ShowTask recording={s.recording} />}
+
             <div className="overflow-hidden rounded-xl border border-border bg-sunken">
               <div className="flex h-8 items-center gap-1.5 border-b border-border bg-elevated/60 px-2.5 text-xs text-fg-muted">
                 {shownUrl?.startsWith('https:') ? <IconLock size={12} className="shrink-0 text-fg-subtle" /> : <IconWorldWww size={12} className="shrink-0 text-fg-subtle" />}
@@ -186,6 +189,8 @@ function PanelBody({ onClose }: { onClose: () => void }) {
                 </div>
               </section>
             )}
+
+            {s && !s.recording && <ShowTask profile={profileList.length > 1 ? profile : undefined} disabled={s.available === false} />}
 
             <section className="rounded-xl border border-border bg-elevated/40 p-4">
               <div className="flex items-start gap-3">
