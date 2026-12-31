@@ -355,17 +355,30 @@ _MEMORY_CLAIM_WORDS = frozenset({
 _CLAIM_DETAIL_SKIP = frozenset({"i", "i've", "i'll", "i'm", "am", "pm", "yes", "got", "sure"})
 
 
+def _browser_submit(name: str, arguments: dict) -> bool:
+    """A browser call that can itself submit a page: a click, an Enter press, or typing with submit.
+    Recorded with the clicks so a purchase completed by a button that does not sound like buying
+    ("Confirm", "Kaufen") is never corrected as unmade (#632 review)."""
+    if name == "browser_click":
+        return True
+    if name == "browser_press":
+        return str(arguments.get("key") or "").strip().lower() in {"enter", "return", "numpadenter"}
+    return name == "browser_type" and bool(arguments.get("submit"))
+
+
 def browser_click_history(rows: list[dict]) -> list[dict]:
-    """Completed browser-click outcomes in stored chat history, oldest first (#402)."""
+    """Completed browser-click outcomes in stored chat history, oldest first (#402). Enter presses and
+    ``browser_type`` submits are recorded too, under their own names (#632 review)."""
     calls: dict[str, dict] = {}
     out: list[dict] = []
     for row in rows:
         if row.get("role") == "assistant":
             for call in _normalize_tool_calls(row.get("tool_calls")):
-                if call["function"]["name"] == "browser_click":
+                arguments = _arguments(call["function"].get("arguments"))
+                if _browser_submit(call["function"]["name"], arguments):
                     calls[call["id"]] = {
-                        "name": "browser_click",
-                        "target": _arguments(call["function"].get("arguments")).get("ref", ""),
+                        "name": call["function"]["name"],
+                        "target": arguments.get("ref", "") or arguments.get("key", ""),
                     }
             continue
         if row.get("role") != "tool":
@@ -1977,7 +1990,7 @@ class Agent:
         if ran and p.host:
             ctx.visited.add(p.host)
         err = _error_text(res)
-        if tc.name == "browser_click":
+        if _browser_submit(tc.name, tc.arguments):
             approval = p.approval or {}
             result.browser_clicks.append({
                 "name": tc.name,
@@ -1986,7 +1999,7 @@ class Agent:
                 "uncertain": ran and is_error,
                 "target": str(
                     res.get("clicked") or approval.get("target") or tc.arguments.get("ref", "")
-                ) if isinstance(res, dict) else tc.arguments.get("ref", ""),
+                ) if isinstance(res, dict) else tc.arguments.get("ref", "") or tc.arguments.get("key", ""),
             })
         if tc.name == "memory_remember":  # a near-duplicate it skipped or a fact sent to Review worked too (#526)
             result.memory_saves.append({"ok": ran and not is_error and not err and outcomes.result_problem(res) is None})

@@ -652,18 +652,25 @@ def test_purchase_correction_reports_a_purchase_that_never_happened():
         'is placed. The last page said, "Thank you for your order! Your window seat is reserved."'
     )
     failed = [_purchase_click(ok=False, target="e12")]
-    assert note(reply, [], browser_clicks=failed) == "I didn't place the order, so nothing was ordered."
+    assert note(reply, [], browser_clicks=failed, requests=["order the tickets"]) == \
+        "I didn't place the order, so nothing was ordered."
     assert note("I've ordered the tickets.", []) == "I didn't place the order, so nothing was ordered."
     assert note("I bought the headphones for you.", []) == "I didn't buy it, so nothing was bought."
     assert note("I paid for the tickets.", []) == "I didn't make the payment, so nothing was paid for."
     assert note("I've booked your flight.", []) == "I didn't book it, so nothing was booked."
     assert note("I reserved a table for two.", []) == "I didn't book it, so nothing was booked."
-    assert note("Your order has been placed.", []) == "I didn't place the order, so nothing was ordered."
-    assert note("Payment is complete.", []) == "I didn't make the payment, so nothing was paid for."
-    assert note("Your booking is confirmed.", []) == "I didn't book it, so nothing was booked."
-    assert note("Your window seat is reserved.", []) == "I didn't book it, so nothing was booked."
-    # a successful look around the site is not a purchase
-    assert note("I ordered it.", [], browser_clicks=[_purchase_click(target='button "Search"')]) == \
+    # passive claims count when the user asked for the purchase this turn
+    assert note("Your order has been placed.", [], requests=["order two lamps"]) == \
+        "I didn't place the order, so nothing was ordered."
+    assert note("Payment is complete.", [], requests=["pay for the tickets"]) == \
+        "I didn't make the payment, so nothing was paid for."
+    assert note("Your booking is confirmed.", [], requests=["book the flight"]) == \
+        "I didn't book it, so nothing was booked."
+    assert note("Your window seat is reserved.", [], requests=["book the flight"]) == \
+        "I didn't book it, so nothing was booked."
+    assert note("Your order went through.", [], requests=["yes, go ahead"]) == \
+        "I didn't place the order, so nothing was ordered."
+    assert note("I've ordered them, and you'll get a confirmation email.", []) == \
         "I didn't place the order, so nothing was ordered."
 
 
@@ -707,6 +714,8 @@ def test_purchase_correction_leaves_other_people_and_reports_alone():
     assert note("Your brother booked the flight.", []) == ""
     assert note("The page says your order is confirmed.", []) == ""
     assert note("The confirmation email says the payment was made.", []) == ""
+    assert note("The email from Northwind says your order has been placed.", []) == ""
+    assert note("The order was placed by your brother.", [], requests=["order two lamps"]) == ""
     assert note('The last page said, "Thank you for your order! Your window seat is reserved."', []) == ""
     assert note("> Your order has been placed.", []) == ""
     # a text drafted for the user is the user speaking
@@ -728,6 +737,11 @@ def test_purchase_correction_leaves_unsure_text_alone():
     assert note("I booked the meeting.", []) == ""
     assert note("I've booked your appointment with Dr. Rao.", []) == ""
     assert note("I paid attention to the prices.", []) == ""
+    assert note("I ordered the tasks by priority.", []) == ""
+    assert note("I've ordered your files alphabetically.", []) == ""
+    assert note("I reserved a slot on your calendar.", []) == ""
+    assert note("I ordered nothing.", []) == ""
+    assert note("I bought no tickets.", []) == ""
 
 
 def test_purchase_history_comes_from_the_approval_card():
@@ -757,6 +771,76 @@ def test_purchase_history_comes_from_the_approval_card():
     went_through = history_of('{"ok": true, "clicked": "Place order"}')
     assert outcomes.unmade_purchase_note("I ordered the tickets.", [], went_through) == ""
 
+
+
+def test_purchase_correction_quiet_after_any_successful_click_this_turn():
+    """The button that completes an order may not sound like buying (#632 review)."""
+    note = outcomes.unmade_purchase_note
+    for target in ('button "Confirm"', 'button "Continue"', 'button "Submit"',
+                   'button "Kaufen"', 'button "Bestellen"'):
+        assert note("I've placed your order.", [], browser_clicks=[_purchase_click(target=target)]) == ""
+    enter = {"name": "browser_press", "ok": True, "declined": False, "uncertain": False, "target": "Enter"}
+    typed = {"name": "browser_type", "ok": True, "declined": False, "uncertain": False, "target": "e9"}
+    assert note("I've placed your order.", [], browser_clicks=[enter]) == ""
+    assert note("I've placed your order.", [], browser_clicks=[typed]) == ""
+    # the decisive purchase step declined or failed after the successful click: still corrected
+    confirm = _purchase_click(target='button "Confirm"')
+    assert note("I've placed your order.", [],
+                browser_clicks=[confirm, _purchase_click(ok=False, declined=True)]) == \
+        "I didn't place the order: you declined, so nothing was ordered."
+    assert note("I've placed your order.", [], browser_clicks=[confirm, _purchase_click(ok=False)]) == \
+        "I couldn't place the order, so nothing was ordered."
+    # a turn that only opened, scrolled or read pages records no click and still gets the note
+    assert note("I've placed your order.", [], requests=["order two lamps"]) == \
+        "I didn't place the order, so nothing was ordered."
+    # a non-buying click from an earlier turn makes the outcome unsure, never "nothing was ordered"
+    assert note("I've placed your order.", [],
+                browser_click_history=[_purchase_click(target='button "Confirm"')]) == \
+        "I couldn't confirm whether I placed the order."
+
+
+def test_purchase_correction_leaves_status_replies_alone():
+    """Replies about an earlier order the user asked about are reporting, not claiming (#632 review)."""
+    note = outcomes.unmade_purchase_note
+    assert note("The email from Northwind says your order has been placed.", [],
+                requests=["Is my order placed?"]) == ""
+    assert note("Your order was placed on 3 May and ships on Friday.", [],
+                requests=["What's the status of my order?"]) == ""
+    assert note("Yes, your order has been placed.", [], requests=["Did my order go through?"]) == ""
+    assert note("I've ordered the tickets.", [], requests=["Did my order go through?"]) == ""
+    # a passive claim still counts when a purchase was tried this turn, asked for, or agreed to
+    assert note("Your order has been placed.", [],
+                browser_clicks=[_purchase_click(ok=False, declined=True)]) == \
+        "I didn't place the order: you declined, so nothing was ordered."
+    assert note("Your order has been placed.", [], requests=["order two lamps"]) == \
+        "I didn't place the order, so nothing was ordered."
+    assert note("Your order has been placed.", [], requests=["yes, go ahead"]) == \
+        "I didn't place the order, so nothing was ordered."
+
+
+def test_browser_click_history_records_enter_and_type_submit():
+    """A resumed run keeps the click evidence a purchase may have completed by (#632 review)."""
+    rows = [
+        {"role": "assistant", "tool_calls": [
+            tool_call("browser_click", ref="e1"),
+            {**tool_call("browser_press", key="Enter"), "id": "call_press"},
+            {**tool_call("browser_type", ref="e2", text="x", submit=True), "id": "call_type"},
+            {**tool_call("browser_type", ref="e3", text="y"), "id": "call_type_plain"},
+            {**tool_call("browser_press", key="Tab"), "id": "call_tab"},
+        ]},
+        {"role": "tool", "tool_call_id": "call_browser_click", "content": '{"ok": true, "clicked": "Confirm"}'},
+        {"role": "tool", "tool_call_id": "call_press", "content": '{"ok": true}'},
+        {"role": "tool", "tool_call_id": "call_type", "content": '{"ok": true}'},
+        {"role": "tool", "tool_call_id": "call_type_plain", "content": '{"ok": true}'},
+        {"role": "tool", "tool_call_id": "call_tab", "content": '{"ok": true}'},
+    ]
+    history = browser_click_history(rows)
+    assert [call["name"] for call in history] == ["browser_click", "browser_press", "browser_type"]
+    assert all(call["ok"] for call in history)
+    # the restored history is purchase evidence in the resumed run, as after a restart
+    assert outcomes.unmade_purchase_note(
+        "I've placed your order.", [], browser_click_history=history
+    ) == "I couldn't confirm whether I placed the order."
 
 async def test_reply_corrects_an_order_it_never_placed(config, isolated_home):
     """A purchase claim with no purchase call is reported as not done (#632)."""

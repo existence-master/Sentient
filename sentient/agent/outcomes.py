@@ -962,48 +962,52 @@ _BOOKING_NOUNS = (
     r"flights?|hotels?|rooms?|tables?|seats?|tickets?|trains?|buses|bus|cars?|tours?|trips?|stays?|"
     r"accommodation|restaurant|venue|hall|cabin|berth|pass(?:es)?|slots?"
 )
-_PURCHASE_CLAIMS: list[tuple[str, re.Pattern, bool]] = [
-    # (family, pattern, weak) -- a weak claim ("I booked it") only counts when a purchase was actually tried,
-    # since on its own it may be a calendar booking
+_PURCHASE_CLAIMS: list[tuple[str, re.Pattern, str]] = [
+    # (family, pattern, kind) -- a weak claim ("I booked it") only counts when a purchase was actually tried,
+    # since on its own it may be a calendar booking; a passive claim ("your order has been placed") only
+    # counts when a purchase was tried this turn or the user asked for or agreed to one, since on its own
+    # it may be reporting an earlier order the user asked about
     ("order", re.compile(
         rf"\b{_PURCHASE_SUBJECT}\s+(?:{_PURCHASE_MODIFIERS}\s+){{0,2}}"
-        r"(?:placed\s+(?:the|your|an?|this|that)\s+order|ordered(?!\s+(?:him|her|them|you|me|us)\b)"
+        r"(?:placed\s+(?:the|your|an?|this|that)\s+order|ordered(?!\s+(?:him|her|you|me|us)\b)(?!\s+them\s+to\b)"
         r"(?!\s+(?:the\s+)?(?:list|results|files|items)\s+by\b)|completed\s+(?:the\s+)?(?:order|checkout))\b",
-        re.I), False),
+        re.I), "strong"),
     ("buy", re.compile(
         rf"\b{_PURCHASE_SUBJECT}\s+(?:{_PURCHASE_MODIFIERS}\s+){{0,2}}"
         r"(?:bought(?!\s+into\b)|purchased|completed\s+(?:the\s+)?purchase)\b",
-        re.I), False),
+        re.I), "strong"),
     ("pay", re.compile(
         rf"\b{_PURCHASE_SUBJECT}\s+(?:{_PURCHASE_MODIFIERS}\s+){{0,2}}"
         r"(?:paid(?!\s+(?:attention|a\s+visit|homage|tribute|my\s+respects|your\s+respects)\b)"
         r"|completed\s+(?:the\s+)?payment)\b",
-        re.I), False),
+        re.I), "strong"),
     ("book", re.compile(
         rf"\b{_PURCHASE_SUBJECT}\s+(?:{_PURCHASE_MODIFIERS}\s+){{0,2}}(?:booked|reserved)\s+"
         rf"(?:(?:the|your|a|an|this|that|two|three|four|\d+)\s+)?(?:\w+\s+){{0,3}}?(?:{_BOOKING_NOUNS})\b",
-        re.I), False),
+        re.I), "strong"),
     ("book", re.compile(
         rf"\b{_PURCHASE_SUBJECT}\s+(?:{_PURCHASE_MODIFIERS}\s+){{0,2}}(?:booked|reserved)\s+(?:it|them|that)\b",
-        re.I), True),
+        re.I), "weak"),
     ("order", re.compile(
-        r"\b(?:the|your|this|that|an?)\s+order\s+(?:is|was|has\s+been|have\s+been|had\s+been)\s+"
+        r"\b(?:the|your|this|that|an?)\s+order\s+(?:for\s+(?:\w+\s+){1,2})?(?:is|was|has\s+been|have\s+been|had\s+been)\s+"
         r"(?:now\s+|successfully\s+)?(?:placed|confirmed|completed)\b"
-        r"|^\s*order\s+(?:was\s+|has\s+been\s+|is\s+)?(?:placed|confirmed)\b",
-        re.I), False),
+        r"|^\s*order\s+(?:was\s+|has\s+been\s+|is\s+)?(?:placed|confirmed)\b"
+        r"|\b(?:the|your|this|that)\s+(?:order|booking|reservation|payment|purchase)\s+"
+        r"(?:went|has\s+gone|had\s+gone)\s+through\b",
+        re.I), "passive"),
     ("book", re.compile(
         r"\b(?:the|your|this|that)\s+(?:booking|reservation)\s+(?:is|was|has\s+been|have\s+been)\s+"
         r"(?:now\s+)?(?:confirmed|made|completed)\b"
         r"|^\s*(?:booking|reservation)\s+(?:was\s+|has\s+been\s+|is\s+)?confirmed\b"
         rf"|\b(?:the|your|this|that)\s+(?:\w+\s+){{0,3}}?(?:{_BOOKING_NOUNS})\s+"
         r"(?:is|are|was|were|has\s+been|have\s+been)\s+(?:now\s+)?(?:reserved|booked|confirmed)\b",
-        re.I), False),
+        re.I), "passive"),
     ("pay", re.compile(
         r"\b(?:the|your|this|that)\s+(?:payment|purchase)\s+(?:is|was|has\s+been|have\s+been)\s+"
         r"(?:now\s+)?(?:completed|complete|made|confirmed|successful|done)\b"
         r"|^\s*(?:payment|purchase)\s+(?:is\s+|was\s+|has\s+been\s+)?(?:made|completed|complete|successful|confirmed)\b"
         r"|^\s*checkout\s+(?:is\s+)?(?:complete|completed)\b",
-        re.I), False),
+        re.I), "passive"),
 ]
 # before the claim: a negation, a hypothetical or a not-yet ("once the order is placed") is not a claim that
 # it happened; "assume" is deliberately not a hedge here, it is the #632 claim itself
@@ -1013,12 +1017,15 @@ _PURCHASE_HEDGE = re.compile(
 )
 # the reply only reports what a page or an email says, before or after the claim
 _PURCHASE_REPORT = re.compile(
-    r"\b(?:page|site|website|e-?mail|message|receipt|confirmation|screen|app|it|they)\s+"
+    r"\b(?:page|site|website|e-?mail|message|receipt|confirmation|screen|app)\s+(?:\w+\s+){0,4}?"
     r"(?:says|said|shows|showed|reads|states|stated|confirms|confirmed)\b"
+    r"|\b(?:it|they)\s+(?:says|said|shows|showed|reads|states|stated|confirms|confirmed)\b"
     r"|\b(?:he|she|you)\s+(?:says|said)\b|\baccording\s+to\b",
     re.I,
 )
-_PURCHASE_BY_OTHER = re.compile(r"\bby\s+(?:you|him|her|them|[A-Z]\w*)\b")
+_PURCHASE_BY_OTHER = re.compile(
+    r"\bby\s+(?:you|him|her|them|(?:your|his|her|their|my)\s+\w+|[A-Z]\w*)\b"
+)
 # a recorded click that was itself the purchase step, from its target ("Place order", "Pay now", "Book now")
 _PURCHASE_CLICK = re.compile(
     r"\b(?:buy|purchase|pay|payment|checkout|check\s+out|order|book|booking|reserve|reservation|subscribe)\b",
@@ -1026,23 +1033,66 @@ _PURCHASE_CLICK = re.compile(
 )
 
 
-def _purchase_claim(text: str, *, tried: bool) -> str:
+# the user only asked about an earlier order, booking or payment: a reply reporting its status is not
+# a claim that Sentient just bought it
+_PURCHASE_STATUS_QUESTION = re.compile(
+    r"\b(?:did|has|have)\s+(?:my|the|that|this)\s+(?:order|booking|reservation|payment|purchase)\b"
+    r"|\b(?:is|was|were)\s+(?:my|the|that|this)\s+(?:order|booking|reservation|payment|purchase)\s+"
+    r"(?:placed|confirmed|complete|completed|made|booked|reserved)\b"
+    r"|\bwhat(?:'s|\s+is)\s+the\s+status\b|\bstatus\s+of\s+(?:my|the|that|this)\b"
+    r"|\bwhere\s+is\s+(?:my|the)\s+(?:order|booking|package)\b"
+    r"|\bdid\s+(?:it|that|the\s+order|my\s+order)\s+go\s+through\b",
+    re.I,
+)
+# the user asked for a purchase, or agreed to one ("order two lamps", "yes, go ahead"): a passive claim
+# in the reply then purports to be the result of that request, not news about an earlier order
+_PURCHASE_REQUEST = re.compile(
+    r"(?:^|[.!?,;]\s*|\bplease\s+|\band\s+|\bthen\s+|\bcan\s+you\s+|\bcould\s+you\s+)"
+    r"(?:order|buy|book|reserve|purchase|pay\s+for|place\s+(?:the|an?|my)\s+order|check\s*out)\b"
+    r"|\bplace\s+(?:the|an?|my)\s+order\b",
+    re.I,
+)
+_PURCHASE_AGREEMENT = re.compile(
+    r"^\s*(?:yes|yeah|yep|ok|okay|sure|go\s+ahead|proceed|confirm(?:ed)?|do\s+it|please\s+do)\b",
+    re.I,
+)
+# "ordered" as sorting, not buying: "I ordered the tasks by priority", "I've ordered your files alphabetically"
+_ORDERED_SORTING = re.compile(
+    r"\b(?:alphabetically|chronologically|numerically|"
+    r"by\s+(?:priority|date|name|size|importance|urgency|deadline|length|age))\b",
+    re.I,
+)
+
+
+def _purchase_claim(
+    text: str, *, tried: bool, tried_this_turn: bool, passive_allowed: bool, status_question: bool
+) -> str:
     """The family of the first purchase claim in ``text`` ("order", "buy", "book", "pay"), or ""."""
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", _straight_apostrophes(text or "")):
         if not sentence.strip() or sentence.strip().endswith("?"):
             continue
         cleaned = re.sub(r"\bno\s+(?:problem|worries)\b", "", sentence, flags=re.I)
-        for family, pattern, weak in _PURCHASE_CLAIMS:
-            if weak and not tried:
+        for family, pattern, kind in _PURCHASE_CLAIMS:
+            if kind == "weak" and not tried:
                 continue
+            if kind == "passive" and not passive_allowed:
+                continue  # may be reporting an earlier order; only a tried or asked-for purchase counts
+            if status_question and not tried_this_turn:
+                continue  # answering "did my order go through?" is reporting, not claiming a new purchase
             match = pattern.search(cleaned)
             if match is None:
                 continue
             before, after = cleaned[: match.start()], cleaned[match.end():]
             if _PURCHASE_HEDGE.search(before) or _PURCHASE_REPORT.search(before) or _PURCHASE_REPORT.search(after):
                 continue
+            if re.match(r"\s+(?:nothing|none|no|not|never)\b", after, re.I):
+                continue  # "I ordered nothing", "I bought no tickets"
+            if "ordered" in match.group(0).lower() and _ORDERED_SORTING.search(after):
+                continue  # sorting, not buying
+            if family == "book" and re.search(r"\bcalendar\b", cleaned, re.I):
+                continue  # "I reserved a slot on your calendar" is the event check's, not a purchase
             if _PURCHASE_BY_OTHER.search(after):
-                continue  # "the order was placed by Arjun" is someone else's purchase
+                continue  # "the order was placed by your brother" is someone else's purchase
             if match.start() and _SOMEONE_ELSES.search(before):
                 continue  # "Arjun's order was placed"
             if not re.search(rf"\b{_PURCHASE_SUBJECT}\b", cleaned[: match.end()], re.I) and re.search(
@@ -1070,18 +1120,28 @@ def unmade_purchase_note(
     The evidence is the code-recorded ``action_calls`` and ``browser_clicks`` of this turn and their
     ``history`` of earlier turns: a purchase the approval card named (kind "purchase"), a click on the
     purchase step itself ("Place order"), or an untracked tool that worked and may have bought it in its
-    own way (a script, a helper, another app's tool -- not a browser look-around, whose clicks are judged
-    by their target). Any of those succeeding keeps the reply as it is, so an order that went through
-    earlier may be repeated. ``history_complete`` is False when the loaded history doesn't cover the whole
+    own way (a script, a helper, another app's tool). Any of those succeeding keeps the reply as it is,
+    so an order that went through earlier may be repeated. The button that completes an order often does
+    not sound like buying ("Confirm", "Continue", "Kaufen", an Enter press), so any successful browser
+    click, Enter press or ``browser_type`` submit this turn also keeps the reply as it is, unless a
+    purchase step was declined or failed after it; a turn that only opened, scrolled or read pages
+    records no such click and still gets the note. A non-buying click from an earlier turn only makes
+    the outcome unsure. ``history_complete`` is False when the loaded history doesn't cover the whole
     conversation: a missing record then reads as "unsure", never "never made". A text drafted for the user
     is left out first, as in ``unmade_action_note``.
     """
-    calls = [*(history or []), *(action_calls or [])]
-    clicks = [*(browser_click_history or []), *(browser_clicks or [])]
+    current_calls = list(action_calls or [])
+    past_calls = list(history or [])
+    current_clicks = list(browser_clicks or [])
+    past_clicks = list(browser_click_history or [])
+    calls = [*past_calls, *current_calls]
+    clicks = [*past_clicks, *current_clicks]
+
+    def purchase_click(click: dict) -> bool:
+        return bool(_PURCHASE_CLICK.search(str(click.get("target") or "")))
+
     purchases = [call for call in calls if call.get("kind") == "purchase"]
-    purchase_clicks = [
-        click for click in clicks if _PURCHASE_CLICK.search(str(click.get("target") or ""))
-    ]
+    purchase_clicks = [click for click in clicks if purchase_click(click)]
     if any(call.get("ok") for call in purchases) or any(click.get("ok") for click in purchase_clicks):
         return ""  # it went through, this turn or earlier: the reply may be repeating it
     if any(
@@ -1090,15 +1150,48 @@ def unmade_purchase_note(
         for call in calls
     ):
         return ""  # a script, a helper or another app's tool may have done it
-    tried = [*purchases, *purchase_clicks]
+    # chronological as far as the records allow: earlier turns before this turn, and within a turn the
+    # purchase calls before the clicks that followed them in the same round
+    tried = [
+        *[call for call in past_calls if call.get("kind") == "purchase"],
+        *[click for click in past_clicks if purchase_click(click)],
+        *[call for call in current_calls if call.get("kind") == "purchase"],
+        *[click for click in current_clicks if purchase_click(click)],
+    ]
+    tried_this_turn = any(
+        call.get("kind") == "purchase" for call in current_calls
+    ) or any(purchase_click(click) for click in current_clicks)
+    asked = [_straight_apostrophes(str(request or "")) for request in requests or ()]
+    status_question = any(_PURCHASE_STATUS_QUESTION.search(request) for request in asked)
+    passive_allowed = tried_this_turn or any(
+        _PURCHASE_REQUEST.search(request)
+        or (len(request.strip()) < 40 and _PURCHASE_AGREEMENT.search(request))
+        for request in asked
+    )
     own = drafts.own_words(
         text or "", "purchase", _PURCHASE_WORDS, requests, user_name=user_name,
         failed=_only_failed(tried),
     )
-    family = _purchase_claim(own, tried=bool(tried))
+    family = _purchase_claim(
+        own, tried=bool(tried), tried_this_turn=tried_this_turn,
+        passive_allowed=passive_allowed, status_question=status_question,
+    )
     if not family:
         return ""
+    # a successful click, Enter press or type-submit this turn may itself have completed the order,
+    # whatever its label said, unless the decisive purchase step was declined or failed after it
+    last_ok_click = max(
+        (index for index, click in enumerate(current_clicks) if click.get("ok")), default=-1
+    )
+    if last_ok_click >= 0 and not any(
+        purchase_click(click) and not click.get("ok")
+        for click in current_clicks[last_ok_click + 1:]
+    ):
+        return ""
     doing, did, nothing = _PURCHASE_FAMILIES[family]
+    if any(click.get("ok") for click in past_clicks):
+        # an earlier non-buying click may have completed it then: unsure, never "nothing was ordered"
+        return f"I couldn't confirm whether I {did}."
     if tried:
         latest = tried[-1]
         if latest.get("declined"):
@@ -1109,7 +1202,6 @@ def unmade_purchase_note(
     if not history_complete:
         return f"I couldn't confirm whether I {did}."
     return f"I didn't {doing}, so {nothing}."
-
 
 def _settled(failed: dict, later: list[dict]) -> bool:
     """A failed check counts as settled when a later successful call of the same tool covered what it missed. A
