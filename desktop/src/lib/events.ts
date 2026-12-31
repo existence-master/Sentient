@@ -249,6 +249,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
       const sections = e.data?.sections ?? []
       void qc.invalidateQueries({ queryKey: qk.modelPresets })
       void qc.invalidateQueries({ queryKey: qk.chatgpt })
+      void qc.invalidateQueries({ queryKey: qk.meetings }) // names the model that writes the notes
       if (sections.includes('secrets')) {
         void qc.invalidateQueries({ queryKey: qk.secrets })
         void qc.invalidateQueries({ queryKey: qk.providers })

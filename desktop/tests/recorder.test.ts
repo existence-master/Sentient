@@ -13,12 +13,15 @@ class ApiError extends Error {
 
 type Push = (pcm: ArrayBuffer, level: number) => void
 const calls: string[] = []
+type Meeting = { id: string; status: string }
 const fake = {
   ApiError,
   TARGET_RATE: 16000,
   push: {} as Record<string, Push>,
   on: new Set<string>(),
-  begin: async (): Promise<{ id: string }> => ({ id: 'A' }),
+  lost: undefined as undefined | (() => void),
+  mics: async (): Promise<void> => {},
+  begin: async (): Promise<Meeting> => ({ id: 'A', status: 'recording' }),
   audio: async (_id: string): Promise<void> => {},
   sound: async (): Promise<object> => stream(),
   loopback: async (): Promise<void> => {}
@@ -37,7 +40,12 @@ Object.assign(globalThis, {
   fakes: {
     ...fake,
     getBridge: () => ({ platform: 'win32' }),
-    startMic: async (push: Push) => ((fake.push.you = push), mic('mic')),
+    startMic: async (push: Push, lost: () => void) => {
+      await fake.mics()
+      fake.push.you = push
+      fake.lost = lost
+      return mic('mic')
+    },
     streamPcm: async (s: { getTracks: () => Array<{ stop: () => void }> }, push: Push) => {
       await fake.loopback()
       fake.push.others = push
@@ -79,7 +87,8 @@ const id = () => useRecorder.getState().id
 beforeEach(() => {
   calls.length = 0
   fake.on.clear()
-  fake.begin = async () => ({ id: 'A' })
+  fake.begin = async () => ({ id: 'A', status: 'recording' })
+  fake.mics = async () => {}
   fake.audio = async () => {}
   fake.sound = async () => stream()
   fake.loopback = async () => {}
@@ -137,7 +146,7 @@ test('late news about the last meeting does not end the new one', async () => {
   await startRecording('')
   fake.push.you!(new ArrayBuffer(SECOND * 5), 0.1) // an upload that is still on its way
   meetingEnded({ id: 'A', recording: null })
-  fake.begin = async () => ({ id: 'B' })
+  fake.begin = async () => ({ id: 'B', status: 'recording' })
   await startRecording('')
   upload.go()
   meetingEnded({ id: 'A', recording: null })
@@ -166,4 +175,82 @@ test('stop tries again when the engine hiccups, and says how much sound was lost
   await stopRecording()
   assert.equal(calls.at(-1), 'stop A 2000')
   assert.equal(calls.filter((c) => c.startsWith('audio')).length, 6)
+})
+
+test('cancel while the microphone is asked for: the computer sound is off at once', async () => {
+  const opened = held(null)
+  fake.mics = async () => void (await opened.promise)
+  const starting = startRecording('')
+  await wait(10)
+  assert.ok(fake.on.has('sound'))
+  cancelStarting()
+  assert.equal(fake.on.size, 0)
+  opened.go()
+  await assert.rejects(starting, StartCanceled)
+  assert.equal(fake.on.size, 0)
+})
+
+test('ended by the engine before its answer came: nothing goes on recording', async () => {
+  const answer = held({ id: 'A', status: 'recording' })
+  fake.begin = () => answer.promise
+  const starting = startRecording('')
+  await wait(10)
+  meetingEnded({ id: 'A', recording: null })
+  answer.go()
+  await assert.rejects(starting, StartCanceled)
+  fake.begin = async () => ({ id: 'B', status: 'stopped' })
+  await assert.rejects(startRecording(''), StartCanceled)
+  assert.equal(fake.on.size, 0)
+  assert.equal(id(), null)
+})
+
+test('the engine ends it: speech it did not get any more is counted, silence is not', async () => {
+  fake.audio = async () => {
+    throw new ApiError(409)
+  }
+  await startRecording('')
+  fake.push.you!(new ArrayBuffer(SECOND * 4), 0.1)
+  fake.push.others!(new ArrayBuffer(SECOND * 4), 0.001)
+  meetingEnded({ id: 'A', recording: null })
+  await wait(10)
+  assert.equal(calls.at(-1), 'stop A 4000')
+  assert.equal(fake.on.size, 0)
+})
+
+test('a piece that is on its way is not counted as lost when too much waits', async () => {
+  const upload = held(null)
+  fake.audio = async () => void (await upload.promise)
+  await startRecording('')
+  for (let i = 0; i < 13; i++) fake.push.you!(new ArrayBuffer(SECOND * 5), 0.1)
+  upload.go()
+  await stopRecording()
+  assert.equal(calls.filter((c) => c.startsWith('audio')).length, 12)
+  assert.equal(calls.at(-1), 'stop A 5000')
+})
+
+test('an unplugged microphone: the next one takes over, without one the recording ends and says so', async () => {
+  await startRecording('')
+  fake.lost!()
+  await wait(10)
+  assert.equal(id(), 'A')
+  assert.ok(fake.on.has('mic'))
+  fake.mics = async () => Promise.reject(new Error('No microphone was found.'))
+  fake.lost!()
+  await wait(10)
+  assert.equal(id(), null)
+  assert.match(useRecorder.getState().problem ?? '', /microphone was disconnected/)
+  assert.equal(calls.at(-1), 'stop A 0')
+  assert.equal(fake.on.size, 0)
+})
+
+test('stop does not wait forever for an upload that never ends', async (t) => {
+  fake.audio = () => new Promise(() => {})
+  await startRecording('')
+  fake.push.you!(new ArrayBuffer(SECOND * 2), 0.1)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const stopping = stopRecording()
+  t.mock.timers.tick(20_001)
+  await stopping
+  assert.equal(calls.at(-1), 'stop A 2000')
+  assert.equal(fake.on.size, 0)
 })

@@ -363,6 +363,13 @@ export function schemaMatches(section: string, root: JsonSchema | undefined, que
   return collectGroups(section, root).some((g) => g.fields.some((f) => `${f.label} ${f.description ?? ''} ${f.path}`.toLowerCase().includes(q)))
 }
 
+/** "No matching settings here." once for a page with several `quiet` forms, when none of these sections has a match. */
+export function NoMatches({ query, sections }: { query: string; sections: string[] }) {
+  const schema = useConfigSchema()
+  if (!query.trim() || !schema.data || sections.some((s) => schemaMatches(s, schema.data, query.trim()))) return null
+  return <p className="px-1 text-sm text-fg-subtle">No matching settings here.</p>
+}
+
 export function SchemaForm({
   section,
   title,
@@ -381,7 +388,7 @@ export function SchemaForm({
   /** Only these field paths (in schema order); fields missing from the schema are skipped. */
   include?: string[]
   footer?: ReactNode
-  /** Another form on the same page says so when the search finds nothing. */
+  /** Say nothing when the search finds nothing: `NoMatches` does that for the whole page. */
   quiet?: boolean
 }) {
   const schema = useConfigSchema()

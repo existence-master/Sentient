@@ -190,14 +190,31 @@ def _list(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
-def _alike(a: str, b: str) -> bool:
-    return SequenceMatcher(None, words(a), words(b), autojunk=False).ratio() > 0.85
+_FILLER = {"the", "a", "an", "and", "to", "of", "is", "are", "be", "this", "that", "please"}
+
+
+def same_item(a: str, b: str) -> bool:
+    """The same words in the same order, small words aside. One other name, number or "not" makes it another item: it is
+    better to list something twice than to lose it."""
+    mine, theirs = ([w for w in words(x) if w not in _FILLER] or words(x) for x in (a, b))
+    return bool(mine) and mine == theirs
+
+
+def search_terms(query: str) -> list[str]:
+    """The words of ``query`` worth looking for, in any script. Where words aren't separated: every two characters."""
+    out: list[str] = []
+    for w in words(query):
+        if _NO_SPACES.search(w):
+            out += [w[i : i + 2] for i in range(max(1, len(w) - 1))]
+        elif w not in STOPWORDS and (len(w) > 2 or not w.isascii()):
+            out.append(w)
+    return list(dict.fromkeys(out))
 
 
 def _unique_decisions(items: list[str]) -> list[str]:
     out: list[str] = []
     for item in items:
-        if not any(_alike(item, o) for o in out):
+        if not any(same_item(item, o) for o in out):
             out.append(item)
     return out
 
@@ -207,7 +224,7 @@ def _unique_actions(items: list[dict]) -> list[dict]:
     out: list[dict] = []
     for item in items:
         for o in out:
-            if _alike(item["what"], o["what"]) and all(
+            if same_item(item["what"], o["what"]) and all(
                 not item[k] or not o[k] or item[k].lower() == o[k].lower() for k in ("who", "due")
             ):
                 o.update({k: o[k] or item[k] for k in ("who", "due")})
