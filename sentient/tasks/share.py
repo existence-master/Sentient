@@ -23,7 +23,7 @@ from typing import Any
 from sentient.skills.lint import security_findings
 from sentient.skills.loader import slugify
 from sentient.skills.vet import SCANNER_VERSION, verdict_of
-from sentient.tasks.schedule import normalize_schedule, parse_run_at
+from sentient.tasks.schedule import get_tz, normalize_schedule, parse_run_at
 
 VERSION = 1
 KEY = "sentient_task"
@@ -55,27 +55,35 @@ class TaskFileError(ValueError):
 
 def _schedule_part(schedule: Any) -> dict | None:
     """The schedule without its time zone: 9 in the morning means the reader's morning."""
-    if not isinstance(schedule, dict) or schedule.get("type") not in _SCHEDULE:
+    if not isinstance(schedule, dict) or not isinstance(schedule.get("type"), str) or schedule["type"] not in _SCHEDULE:
         return None
     if schedule["type"] == "once" and not schedule.get("run_at"):
         return None
     return {k: schedule[k] for k in _SCHEDULE[schedule["type"]] if schedule.get(k) not in (None, "", {}, [])}
 
 
-def export_task(task: dict) -> dict:
-    """``{filename, text}`` of a stored task."""
+def export_task(task: dict, registry: Any, now: Any) -> dict:
+    """``{filename, text}`` of a stored task. ``TaskFileError`` when the file couldn't be opened again: it is too long, or
+    its check script does what one from outside may not."""
     if task.get("task_type") == "swarm":
         raise TaskFileError("Work shared by parallel agents runs once, so it can't be saved as a file.")
     out: dict[str, Any] = {KEY: VERSION, "name": task.get("name") or "Task", "instructions": task.get("description") or ""}
     if task.get("priority") not in (None, 1):
         out["priority"] = task["priority"]
     if (schedule := _schedule_part(task.get("schedule"))) is not None:
+        if schedule["type"] == "once" and (when := parse_run_at(task["schedule"])) is not None:
+            schedule["run_at"] = when.astimezone(get_tz(task["schedule"].get("timezone"))).replace(tzinfo=None).isoformat()
         out["schedule"] = schedule
     out["plan"] = [{"tool": s.get("tool") or "", "description": s.get("description") or ""} for s in task.get("plan") or []]
     script = task.get("script")
     if task.get("task_type") == "script" and isinstance(script, dict):
         out["script"] = {k: script.get(k) for k in ("code", "condition", "then")}
-    return {"filename": (slugify(out["name"]) or "task") + SUFFIX, "text": json.dumps(out, indent=2, ensure_ascii=False) + "\n"}
+    text = json.dumps(out, indent=2, ensure_ascii=False) + "\n"
+    try:
+        read_task(text, registry, "UTC", now)
+    except TaskFileError as exc:
+        raise TaskFileError(f"Nobody could open this task from a file. {exc}") from exc
+    return {"filename": (slugify(out["name"]) or "task") + SUFFIX, "text": text}
 
 
 def _text(value: Any, what: str, limit: int, *, needed: bool = False) -> str:
@@ -148,9 +156,9 @@ def read_task(text: str, registry: Any, tz_name: str, now: Any) -> dict:
 def vet_task(fields: dict, *, filename: str = "") -> dict:
     """The safety report, in the shape of a skill's (``skills/vet.py``)."""
     schedule = fields.get("schedule") or {}
-    words = [fields["name"], fields["description"], *(s["description"] for s in fields["plan"])]
-    if schedule.get("filter") or schedule.get("event"):
-        words.append(json.dumps([schedule.get("event"), schedule.get("filter")], ensure_ascii=False))
+    words = [fields["name"], fields["description"], *(s[k] for s in fields["plan"] for k in ("tool", "description"))]
+    if schedule.get("type") == "triggered":
+        words.append(json.dumps([schedule.get(k) for k in ("source", "event", "filter")], ensure_ascii=False))
     findings = [{**f, "file": INSTRUCTIONS} for f in security_findings("\n\n".join(words))]
     if fields.get("script"):
         findings += [{**f, "file": SCRIPT} for f in security_findings(fields["script"]["code"])]

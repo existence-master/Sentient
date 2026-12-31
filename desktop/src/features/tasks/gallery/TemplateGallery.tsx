@@ -3,10 +3,11 @@ import {
   IconBook, IconCalendar, IconCalendarWeek, IconEye, IconFileImport, IconMail, IconMailForward, IconNews, IconPencil, IconPlane, IconPlugConnected,
   IconRefresh, IconScale, IconSparkles, IconTag, IconUmbrella, type Icon
 } from '@tabler/icons-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { Alert, Button, Dialog, Field, Input, Skeleton } from '@/components/ui'
+import { useConfig } from '@/hooks/core'
 import { useTaskTemplates } from '@/hooks/tasks'
 import { errorMessage } from '@/lib/api'
 import type { TaskTemplate } from '@/lib/types'
@@ -18,8 +19,12 @@ const ICONS: Record<string, Icon> = {
   umbrella: IconUmbrella, scale: IconScale, plane: IconPlane, book: IconBook
 }
 
+/** Whether plans wait for the user (Settings, "Approve plans before they run"). */
+const useAsks = () => useConfig().data?.tasks.require_plan_approval ?? true
+
 export function TemplateGallery({ open, onOpenChange, onOpenFile }: { open: boolean; onOpenChange: (o: boolean) => void; onOpenFile: () => void }) {
   const templates = useTaskTemplates(open)
+  const asks = useAsks()
   const [picked, setPicked] = useState<TaskTemplate | null>(null)
   const close = (o: boolean) => {
     onOpenChange(o)
@@ -32,7 +37,7 @@ export function TemplateGallery({ open, onOpenChange, onOpenFile }: { open: bool
       onOpenChange={close}
       size="xl"
       title="Ready tasks"
-      description="Pick one to start with. You can change every word, and Sentient shows you its plan before it runs."
+      description={`Pick one to start with. You can change every word${asks ? ', and Sentient shows you its plan before it runs' : ''}.`}
       footer={
         <>
           <span className="mr-auto text-xs text-fg-subtle">Someone sent you a task?</span>
@@ -99,6 +104,14 @@ function TemplateForm({ template: t, open, onBack, onDone, onOpenChange }: { tem
   const [values, setValues] = useState(() => startValues(t))
   const ops = useTaskOps()
   const navigate = useNavigate()
+  const asks = useAsks()
+  const shown = useRef(false)
+  useEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+    }
+  }, [])
   const missing = missingBlanks(t, values)
   const apps = t.needs.filter((n) => !n.connected)
 
@@ -106,9 +119,9 @@ function TemplateForm({ template: t, open, onBack, onDone, onOpenChange }: { tem
     if (missing.length || ops.isBusy('create')) return
     const task = await ops.create({ prompt: fillPrompt(t.prompt, values) })
     if (!task) return
-    onDone()
+    if (shown.current) onDone() // else the gallery was closed meanwhile, and may show another one
     toast.success('Sentient is planning your task', {
-      description: "You'll be asked to approve the plan before it runs.",
+      description: asks ? "You'll be asked to approve the plan before it runs." : 'It starts by itself when the plan is ready.',
       action: { label: 'Open', onClick: () => navigate(`/tasks?task=${encodeURIComponent(task.task_id)}`) }
     })
   }
@@ -125,7 +138,7 @@ function TemplateForm({ template: t, open, onBack, onDone, onOpenChange }: { tem
       description={t.summary}
       footer={
         <>
-          <Button variant="ghost" className="mr-auto" onClick={onBack}>
+          <Button variant="ghost" className="mr-auto" disabled={ops.isBusy('create')} onClick={onBack}>
             Back
           </Button>
           <Button variant="secondary" leftIcon={<IconPencil size={15} />} onClick={edit}>

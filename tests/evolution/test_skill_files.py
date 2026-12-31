@@ -86,15 +86,22 @@ def test_a_harmful_skill_waits_with_its_warning(client):
 
 
 @pytest.mark.parametrize("body", [
-    {"text": "just words"}, {"text": "---\nname: [\n---\nx"}, {"zip": "not base64!"}, {"zip": base64.b64encode(b"PK nope").decode()},
+    {"text": "just words"}, {"text": "---\nname: [\n---\nx"}, {"zip": "not base64!"}, {"zip": "é"}, {"zip": base64.b64encode(b"PK nope").decode()},
     {"zip": zipped({"readme.md": b"x"})}, {"zip": zipped({"a/SKILL.md": SKILL.encode(), "b/SKILL.md": SKILL.encode()})},
     {"zip": zipped({"SKILL.md": SKILL.encode(), "big.txt": b"0" * (share.MAX_FILE_BYTES + 1)})}, {"text": "---\n" + "x" * 300_000},
     {"zip": zipped({"SKILL.md": SKILL.encode()} | {f"n{i}.md": b"x" for i in range(share.MAX_FILES)})},
-], ids=range(9))
+], ids=range(10))
 def test_a_file_that_isnt_a_skill_says_so(client, body):
     r = add(client, **body)
     assert r.status_code == 400 and r.json()["detail"].endswith(".")
     assert client.get("/api/skills").json()["pending"] == []
+
+
+@pytest.mark.parametrize(("name", "size"), [("big.txt", share.MAX_FILE_BYTES + 1), ("SKILL.md", share.MAX_FETCH_BYTES + 1)])
+def test_a_skill_nobody_could_open_is_not_saved(client, name, size):
+    make(client, {name: b"x" * size})
+    r = client.get("/api/skills/tea/file")
+    assert r.status_code == 409 and "too large" in r.json()["detail"]
 
 
 def test_a_zip_that_unpacks_to_a_lot_is_stopped():

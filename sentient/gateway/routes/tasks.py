@@ -138,9 +138,10 @@ async def add_task_file(request: Request, body: TaskFileBody):
 @router.get("/{task_id}/file")
 async def save_task_file(request: Request, task_id: str):
     """The task as a file to share: ``{filename, text}``."""
-    task = await _guard(_tasks(request).stored(task_id))
+    tasks = _tasks(request)
+    task = await _guard(tasks.stored(task_id))
     try:
-        return share.export_task(task)
+        return share.export_task(task, tasks.app.registry, tasks.now())
     except share.TaskFileError as exc:
         raise HTTPException(409, str(exc)) from exc
 

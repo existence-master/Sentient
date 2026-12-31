@@ -1025,8 +1025,9 @@ A run that called no tool and answers nothing still fails. Chat replies (`done.c
 - `POST /api/tasks` `{prompt, is_swarm?: bool, assignee?: "ai", model?, browser_profile?, memory_scope?}` → `Task` (status `planning`; refinement + planning continue in the background and arrive as `task.updated`)
 - `GET /api/tasks/templates` → `[{id, category, icon, title, summary, prompt, blanks: [{id, label, value?, example?}],
   needs: [{id, name, connected}]}]`: the ready tasks of the gallery ("Task files and ready tasks" below)
-- `GET /api/tasks/{id}/file` → `{filename, text}`: the task as a file to pass on. 409 for parallel
-  agents, whose work runs once
+- `GET /api/tasks/{id}/file` → `{filename, text}`: the task as a file to pass on. 409 with a plain
+  `detail` when the file couldn't be opened again: parallel agents, a task that is too long, a check script that does
+  what one from outside may not
 - `POST /api/tasks/file/check` `{text, filename}` → `{task: {name, description, priority, schedule, plan, script}, vetting,
   apps: [{id, name, connected}]}`: what a task file would add, with its safety check. Saves nothing. 400 with a plain
   reason when it isn't a task file
@@ -2371,7 +2372,8 @@ didn't overwrite it" and `payload.user_edited: true`, and review, repair and cur
   (`broken` lists SKILL.md files in the skills folder that can't load, with why; pending `user_edited` is about the active skill it would replace, `changed_since_proposal` means that skill changed after the proposal was drafted, so approving would undo those changes; `active` includes skills whose `state` is `stale`; a pending entry whose name also appears in `active` is a proposed update, see `/diff`; `origin` is `{session_id?, task_id?, run_id?, curator?, merged_from?, repair?: true}` or `null`)
 - `GET /api/skills/{name}` → `Skill & {body, lint, vetting: Vetting|null, user_edited?, can_reset?}` (active, else pending, else archived copy; 404 if none; `user_edited`/`can_reset` on active skills; `vetting` only for skills from outside)
 - `GET /api/skills/{name}/file` (#184) → `{filename, text}` (`<name>.SKILL.md`) or, for a skill with more files,
-  `{filename, zip}` (`<name>.skill.zip` in base64): the skill as a file to pass on. 404 unknown skill
+  `{filename, zip}` (`<name>.skill.zip` in base64): the skill as a file to pass on. 404 unknown skill; 409 when it is
+  too large to be opened again
 - `POST /api/skills/import` with `{text, filename}` or `{zip, filename}` instead of `url` (#184) adds a skill from such a
   file, the same way: checked, made unique by name, pending until the user approves it, `source: "file"`. 400 when it isn't
   a skill or is too large. Files in a zip that point outside the skill's own folder, and hidden ones, are left out

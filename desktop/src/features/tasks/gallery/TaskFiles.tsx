@@ -79,7 +79,9 @@ export function OpenTaskDialog({ open, onOpenChange }: { open: boolean; onOpenCh
     },
     onError: (e) => toast.error("Couldn't add the task", { description: errorMessage(e) })
   })
+  const picked = useRef(0) // counts files: one that is still being read when another is chosen, or the window closed, is dropped
   const reset = () => {
+    picked.current++
     setFile(null)
     setAccept(false)
     check.reset()
@@ -92,7 +94,11 @@ export function OpenTaskDialog({ open, onOpenChange }: { open: boolean; onOpenCh
     if (!f) return
     reset()
     if (f.size > MAX_BYTES) return void toast.error('That file is too large to be a task')
-    const next = { text: await f.text(), filename: f.name }
+    const mine = picked.current
+    const text = await f.text().catch(() => null)
+    if (mine !== picked.current) return
+    if (text === null) return void toast.error("That file can't be read")
+    const next = { text, filename: f.name }
     setFile(next)
     check.mutate(next)
   }

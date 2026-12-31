@@ -8,7 +8,6 @@ check (``vet.py``) like one from a link.
 from __future__ import annotations
 
 import base64
-import binascii
 import io
 import shutil
 import zipfile
@@ -30,10 +29,12 @@ def export_skill(folder: Path, name: str) -> dict:
     """``{filename, text}`` or ``{filename, zip}`` (base64). Dotfiles and key files stay out."""
     files = [(f.relative_to(folder).as_posix(), f) for f in vet._files(folder)]
     files = [(rel, f) for rel, f in files if _keep(rel)]
-    if [rel for rel, _ in files] == ["SKILL.md"]:
+    sizes = {rel: f.stat().st_size for rel, f in files}  # no file that couldn't be opened again
+    if (sum(sizes.values()) > MAX_BUNDLE_BYTES or len(files) > MAX_FILES or max(sizes.values(), default=0) > MAX_FILE_BYTES
+            or sizes.get("SKILL.md", 0) > MAX_FETCH_BYTES):
+        raise SkillImportError("This skill is too large to save as a file.")
+    if list(sizes) == ["SKILL.md"]:
         return {"filename": f"{name}.SKILL.md", "text": files[0][1].read_text(encoding="utf-8")}
-    if sum(f.stat().st_size for _, f in files) > MAX_BUNDLE_BYTES or len(files) > MAX_FILES:
-        raise SkillImportError("This skill's folder is too large to save as one file.")
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for rel, f in files:
@@ -81,9 +82,10 @@ def read_file(text: str | None, zipped: str | None) -> dict[str, bytes]:
         if len(zipped) > MAX_BUNDLE_BYTES * 4 // 3 + 4:
             raise SkillImportError("That file is too large to be a skill.")
         try:
-            files = _unpack(base64.b64decode(zipped, validate=True))
-        except binascii.Error as exc:
+            data = base64.b64decode(zipped, validate=True)
+        except ValueError as exc:
             raise SkillImportError("That file can't be read.") from exc
+        files = _unpack(data)
     else:
         files = {"SKILL.md": (text or "").encode("utf-8", errors="replace")}
     if len(files["SKILL.md"]) > MAX_FETCH_BYTES:
