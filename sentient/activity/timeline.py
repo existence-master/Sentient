@@ -241,7 +241,7 @@ class Timeline:
     async def _chat_tools(self, cur: Cursor | None, n: int, query: Query) -> tuple[list[Item], Cursor | None]:
         if not query.wants("chat", "approvals"):
             return [], None
-        where = ["m.role = 'tool'", "s.incognito = 0"]
+        where = ["m.role = 'tool'", "s.incognito = 0", "m.copied_from IS NULL"]  # a forked chat's copies happened once (#188)
         params: list = []
         if not query.wants("chat"):
             where.append("m.approval IS NOT NULL")
@@ -258,6 +258,7 @@ class Timeline:
             params += [query.like()] * 4
         return await self._sql(
             select="SELECT m.created_at AS _at, ('chat:' || m.id) AS _key, m.id, m.session_id, m.name, m.content,"
+                   " COALESCE(s.rewound_from, m.session_id) AS chat_id,"
                    " m.approval, m.tool_call_id, s.title, s.channel FROM messages m JOIN sessions s ON s.id = m.session_id",
             where=where, params=params, ts="m.created_at", key="('chat:' || m.id)", build=self._chat_item,
             cur=cur, n=n, query=query, filtered=False,
@@ -284,7 +285,7 @@ class Timeline:
         error = result.get("error") if isinstance(result, dict) else None
         if approval is None and isinstance(result, dict) and (result.get("declined") or "user declined" in str(error)):
             approval = {"decision": grant_rules.DENY}  # said no before answers were kept (#147): still a "no"
-        ref = {"type": "chat", "id": row["session_id"], "message_id": row["id"]}
+        ref = {"type": "chat", "id": row["chat_id"], "message_id": row["id"]}
         where = self._where_chat(row["channel"], row["title"])
         args = (row["session_id"], row["tool_call_id"], row["_at"])
         also = frozenset({row["channel"]}) if row["channel"] in CHANNELS else frozenset()
@@ -480,7 +481,7 @@ class Timeline:
     async def _chat_events(self, cur: Cursor | None, n: int, query: Query) -> tuple[list[Item], Cursor | None]:
         if not query.wants("approvals"):
             return [], None
-        where = ["m.role = 'event'", "m.name = 'trusted'", "s.incognito = 0"]
+        where = ["m.role = 'event'", "m.name = 'trusted'", "s.incognito = 0", "m.copied_from IS NULL"]
         params: list = []
         if query.app:
             if query.app not in CHANNELS:
@@ -504,11 +505,12 @@ class Timeline:
             return Item(id=row["_key"], kind="approvals", at=row["_at"], title=title,
                         why=f"{read}You said you checked it ({how}), so sending from it stops asking just because of "
                             "what it read. New outside content asks again.",
-                        status="done", ref={"type": "chat", "id": row["session_id"], "message_id": row["id"]},
+                        status="done", ref={"type": "chat", "id": row["chat_id"], "message_id": row["id"]},
                         _apps=also)
 
         return await self._sql(
             select="SELECT m.created_at AS _at, ('trust:' || m.id) AS _key, m.id, m.session_id, m.content, s.title,"
+                   " COALESCE(s.rewound_from, m.session_id) AS chat_id,"
                    " s.channel FROM messages m JOIN sessions s ON s.id = m.session_id",
             where=where, params=params, ts="m.created_at", key="('trust:' || m.id)", build=build,
             cur=cur, n=n, query=query, filtered=False,
@@ -535,10 +537,11 @@ class Timeline:
             return Item(id=row["_key"], kind="channels", at=row["_at"], title=f"Replied to you on {label}",
                         why=f'You wrote to Sentient in "{words.short(chat, 60)}"' if chat else "You wrote to Sentient",
                         detail=words.short(row["content"], 200), status="done", app=app, app_label=label,
-                        ref={"type": "chat", "id": row["session_id"], "message_id": row["id"]})
+                        ref={"type": "chat", "id": row["chat_id"], "message_id": row["id"]})
 
         return await self._sql(
             select="SELECT m.created_at AS _at, ('reply:' || m.id) AS _key, m.id, m.session_id, m.content, s.title,"
+                   " COALESCE(s.rewound_from, m.session_id) AS chat_id,"
                    " s.channel FROM messages m JOIN sessions s ON s.id = m.session_id",
             where=where, params=params, ts="m.created_at", key="('reply:' || m.id)", build=build,
             cur=cur, n=n, query=query, filtered=False,

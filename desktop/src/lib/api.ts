@@ -31,6 +31,7 @@ import type {
   BrowserProfileCreate,
   BrowserProfilePatch,
   BrowserProfiles,
+  BrowserSignIn,
   BrowserStatus,
   RecordedSkill,
   Channel,
@@ -79,6 +80,8 @@ import type {
   EvolutionLogEntry,
   FallbacksResponse,
   FileEntry,
+  FilePreview,
+  FileVersions,
   Hardware,
   Health,
   Integration,
@@ -523,6 +526,16 @@ export const api = {
         `/api/sessions/${enc(id)}/trust`,
         { upto: upto ?? null }
       ),
+    /** Go back to before one of the user's messages (#188): it and what came after are set aside until undone. */
+    rewind: (id: string, message_id: string) =>
+      http.post<OkResponse & { rewound_id: string; text: string; attachments: string[]; removed: number; done: number }>(
+        `/api/sessions/${enc(id)}/rewind`,
+        { message_id }
+      ),
+    undoRewind: (id: string, rewound_id: string) => http.post<OkResponse>(`/api/sessions/${enc(id)}/rewind/undo`, { rewound_id }),
+    /** A new chat with this one's turns up to the one `message_id` is in (#188). */
+    fork: (id: string, message_id?: string) =>
+      http.post<{ session_id: string }>(`/api/sessions/${enc(id)}/fork`, { message_id: message_id ?? null }),
     messages: (id: string, limit = 500) =>
       http.get<TranscriptMessage[]>(`/api/sessions/${enc(id)}/messages`, { query: { limit } }),
     search: (q: string) => http.get<MessageSearchHit[]>('/api/sessions/search', { query: { q } })
@@ -559,8 +572,14 @@ export const api = {
     upload: (file: File | Blob, filename: string, opts?: UploadOptions) =>
       upload<UploadedFile>('/api/files', file, filename, opts),
     list: () => http.get<FileEntry[]>('/api/files'),
-    contentUrl: (name: string) => authedUrl(`/api/files/content/${encPath(name)}`),
-    download: (name: string) => http.blob('GET', `/api/files/content/${encPath(name)}`),
+    /** `at` keeps a picture that was written over from showing the old one. */
+    contentUrl: (name: string, version?: string, at?: string) =>
+      authedUrl(`/api/files/content/${encPath(name)}`, { ...(version ? { version } : {}), ...(at ? { at } : {}) }),
+    download: (name: string, version?: string) => http.blob('GET', `/api/files/content/${encPath(name)}${version ? `?version=${encodeURIComponent(version)}` : ''}`),
+    preview: (name: string, version?: string) =>
+      http.get<FilePreview>(`/api/files/preview/${encPath(name)}`, { query: version ? { version } : {} }),
+    versions: (name: string) => http.get<FileVersions>(`/api/files/versions/${encPath(name)}`),
+    useVersion: (name: string, version: string) => http.post<OkResponse>('/api/files/use-version', { name, version }),
     /** False when the file is gone (deleted, or went with an incognito chat), so a chat never shows another file (#458). */
     exists: async (name: string) => {
       try {
@@ -904,6 +923,13 @@ export const api = {
     updateProfile: (name: string, patch: BrowserProfilePatch) => http.patch<BrowserProfiles>(`/api/browser/profiles/${enc(name)}`, patch),
     deleteProfile: (name: string) => http.delete<BrowserProfiles>(`/api/browser/profiles/${enc(name)}`),
     close: () => http.post<BrowserStatus>('/api/browser/close'),
+    /** You get the browser in a window and Sentient's steps wait. `run`: the paused task run it is for. */
+    takeOver: (run?: { task_id: string; run_id: string }) => http.post<BrowserStatus>('/api/browser/take-over', run ?? {}),
+    /** `done` false: you couldn't do the step Sentient asked for. */
+    handBack: (done = true) => http.post<BrowserStatus>('/api/browser/hand-back', { done }),
+    signIns: () => http.get<{ sign_ins: BrowserSignIn[] }>('/api/browser/sign-ins').then((r) => r.sign_ins),
+    signOut: (profile: string, site: string) =>
+      http.delete<{ sign_ins: BrowserSignIn[] }>('/api/browser/sign-ins', { query: { profile, site } }).then((r) => r.sign_ins),
     /** Opens a window where the user does a task once while Sentient writes down the steps (#166). */
     startRecording: (url?: string, profile?: string) => http.post<BrowserStatus>('/api/browser/recording', { ...(url ? { url } : {}), ...(profile ? { profile } : {}) }),
     saveRecording: (about: string) => http.post<RecordedSkill>('/api/browser/recording/save', { about }),

@@ -173,7 +173,7 @@ async def test_calendar_sync_token_new_updated_privacy_and_410(app, keychain):
     assert [t["event"] for t in triggers] == ["new_event", "updated_event"]
 
 
-async def test_cancelled_events_are_looked_up_and_the_users_own_are_left_out(app, keychain):
+async def test_cancelled_events_are_looked_up_and_the_users_own_are_marked(app, keychain):
     """Google promises only the id of a cancelled event (#574)."""
     mgr = app.integrations
     await connect_google(app, keychain, "gcalendar")
@@ -189,7 +189,10 @@ async def test_cancelled_events_are_looked_up_and_the_users_own_are_left_out(app
         async with app.bus.subscribe() as q:
             polled = await mgr.poll_source("gcalendar", None)
             events = source_items(drain(q))
-    assert [(i["id"], i["summary"], i["status"]) for i in polled] == [("e1", "Dentist", "cancelled"), ("e4", "", "cancelled")]
+    assert sorted((i["id"], i["summary"], i["status"]) for i in polled) == [
+        ("e1", "Dentist", "cancelled"), ("e2", "Dentist", "cancelled"), ("e3", "Dentist", "cancelled"), ("e4", "", "cancelled"),
+    ]
+    assert {i["id"] for i in polled if i.get("own_change")} == {"e2", "e3"}
     assert [b["event"] for b in events] == ["cancelled_event"]
 
 
@@ -291,14 +294,14 @@ async def test_calendar_feed_caps_bare_cancellation_lookups_per_check(app, keych
             s3_state = await mgr.feeds.state("gcalendar")
             emitted = [i["id"] for b in source_items(drain(q)) for i in b["items"]]
 
-    # Check 1: c1..c3 looked up (c2 is user's own -> 2 emitted), cursor stays at s1.
-    assert r1["emitted"] == 2 and s1_state["cursor"] == "s1"
+    # Check 1: c1..c3 looked up (c2 is user's own: delivered, marked own_change), cursor stays at s1.
+    assert r1["emitted"] == 3 and s1_state["cursor"] == "s1"
     # Check 2: c4..c6 looked up (c1..c3 skipped with 0 extra requests), cursor still s1.
     assert r2["emitted"] == 3 and s2_state["cursor"] == "s1"
     # Check 3: c7 looked up, all done -> cursor advances to s2.
     assert r3["emitted"] == 1 and s3_state["cursor"] == "s2"
     assert lookup_hits == ["c1", "c2", "c3", "c4", "c5", "c6", "c7"]
-    assert emitted == ["c1", "c3", "c4", "c5", "c6", "c7"]
+    assert emitted == ["c1", "c2", "c3", "c4", "c5", "c6", "c7"]
 
 
 async def test_calendar_poll_caps_bare_cancellation_lookups(app, keychain, monkeypatch):
@@ -544,6 +547,26 @@ def test_recurring_expansion_dst_rdate_and_local_date():
     resolved, ended = _with_next_occurrence(exdate_other_zone, datetime(2026, 1, 5, 15, 0, tzinfo=UTC))
     assert not ended and resolved["start"]["dateTime"] == "2026-01-19T09:00:00-05:00"
 
+    # 5. normalize_event keeps Google's originalStartTime (dateTime and all-day date) for recurring exceptions (#635).
+    from sentient.integrations.plugins.gcalendar import normalize_event
+
+    moved_inst = normalize_event({
+        "id": "standup_20270104T100000Z", "summary": "Standup", "status": "confirmed",
+        "recurringEventId": "standup",
+        "originalStartTime": {"dateTime": "2027-01-04T10:00:00Z"},
+        "start": {"dateTime": "2027-01-04T14:00:00Z"}, "end": {"dateTime": "2027-01-04T14:30:00Z"},
+    })
+    assert moved_inst["recurring_event_id"] == "standup"
+    assert moved_inst["original_start"] == "2027-01-04T10:00:00Z"
+
+    all_day_inst = normalize_event({
+        "id": "offsite_20270104", "summary": "Offsite", "status": "cancelled",
+        "recurringEventId": "offsite",
+        "originalStartTime": {"date": "2027-01-04"},
+    })
+    assert all_day_inst["recurring_event_id"] == "offsite"
+    assert all_day_inst["original_start"] == "2027-01-04"
+
 
 # ----------------------------------------------------------------------------- poll + feed dedupe
 async def test_poll_and_feed_never_emit_the_same_item_twice(app, keychain):
@@ -707,3 +730,15 @@ async def test_gmail_feed_lets_mail_to_the_sentient_address_through(app, keychai
     assert s1["headers"]["delivered-to"] == "me+sentient@example.com"
     assert s1["headers"]["authentication-results"] == "mx.google.com; dmarc=pass | other.example; spf=pass"
     assert items["l1"]["label_names"] == ["Sentient"]
+
+
+async def test_a_waiting_cancellation_keeps_which_date_of_which_series_it_was(app):
+    """Its lookup can still fail at the next check, and check-ins need these to leave that date out (#635)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    slot = {"dateTime": "2027-01-04T10:00:00Z"}
+    bare = {"id": "standup_20270104T100000Z", "status": "cancelled", "recurringEventId": "standup", "originalStartTime": slot}
+    await gcal_mod._save_pending_cancels(app.integrations, [bare])
+    [waiting] = await gcal_mod._load_pending_cancels(app.integrations)
+    item = gcal_mod.normalize_event(waiting)
+    assert (item["recurring_event_id"], item["original_start"]) == ("standup", slot["dateTime"])

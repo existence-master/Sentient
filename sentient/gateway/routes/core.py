@@ -7,6 +7,7 @@ approvals, files, tools catalog, usage.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -20,10 +21,12 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from sentient import __version__, paths
+from sentient.agent import rewind as rewinding
 from sentient.app_names import clean_app_name
 from sentient.config import config_json_schema
 from sentient.config.schema import SentientConfig
 from sentient.files import names as file_names
+from sentient.files import preview as files_preview
 from sentient.gateway.auth import require_token
 from sentient.gateway.deps import MCP_OK, get_core
 from sentient.llm import availability
@@ -32,6 +35,7 @@ from sentient.llm.provider import PlainProviderError, ProviderError, Stopped
 from sentient.llm.spending import BudgetError
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.personas import render_persona
+from sentient.snapshots.service import NotKept
 from sentient.tools.rules import SCREEN_FOLDER, SELECTION_FOLDER
 
 open_router = APIRouter(tags=["core"])
@@ -395,6 +399,49 @@ async def delete_session(request: Request, session_id: str):
     return {"ok": True}
 
 
+class RewindBody(BaseModel):
+    message_id: str
+
+
+class UndoRewindBody(BaseModel):
+    rewound_id: str
+
+
+class ForkBody(BaseModel):
+    message_id: str | None = None
+
+
+@contextlib.contextmanager
+def _rewind_errors():
+    try:
+        yield
+    except rewinding.NotFound as exc:
+        raise HTTPException(404, str(exc)) from None
+    except rewinding.CantRewind as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.post("/api/sessions/{session_id}/rewind", dependencies=_auth)
+async def rewind_session(request: Request, session_id: str, body: RewindBody):
+    """Go back to before one of the user's messages (#188). The later turns are set aside, not deleted."""
+    with _rewind_errors():
+        return {"ok": True, **await rewinding.rewind(get_core(request), session_id, body.message_id)}
+
+
+@router.post("/api/sessions/{session_id}/rewind/undo", dependencies=_auth)
+async def undo_rewind(request: Request, session_id: str, body: UndoRewindBody):
+    with _rewind_errors():
+        await rewinding.undo(get_core(request), session_id, body.rewound_id)
+    return {"ok": True}
+
+
+@router.post("/api/sessions/{session_id}/fork", dependencies=_auth)
+async def fork_session(request: Request, session_id: str, body: ForkBody | None = None):
+    """A new chat that starts with this one's turns, up to the turn of ``message_id`` (#188)."""
+    with _rewind_errors():
+        return {"session_id": await rewinding.fork(get_core(request), session_id, body.message_id if body else None)}
+
+
 @router.get("/api/sessions/{session_id}/messages", dependencies=_auth)
 async def session_messages(request: Request, session_id: str, limit: int = 500):
     s = get_core(request)
@@ -646,13 +693,56 @@ async def list_files(request: Request):
     return out
 
 
-@router.api_route("/api/files/content/{name:path}", methods=["GET", "HEAD"], dependencies=_auth)
-async def file_content(request: Request, name: str):
-    # HEAD answers whether the file is still there: a chat shows "No longer available" for an attachment that is gone
+async def _file_or_version(request: Request, name: str, version: str) -> Path:
     p = resolve_file(name)
+    if version:
+        kept = await get_core(request).snapshots.version_file(version, p)
+        if kept is None:
+            raise HTTPException(404, "this version is gone")
+        return kept
     if not p.is_file():
         raise HTTPException(404, "not found")
-    return FileResponse(p)
+    return p
+
+
+@router.api_route("/api/files/content/{name:path}", methods=["GET", "HEAD"], dependencies=_auth)
+async def file_content(request: Request, name: str, version: str = ""):
+    # HEAD answers whether the file is still there: a chat shows "No longer available" for an attachment that is gone
+    p = await _file_or_version(request, name, version)
+    return FileResponse(p, media_type=mimetypes.guess_type(name)[0])
+
+
+@router.get("/api/files/preview/{name:path}", dependencies=_auth)
+async def file_preview(request: Request, name: str, version: str = ""):
+    """What the file, or an earlier version of it, looks like (#183)."""
+    p = await _file_or_version(request, name, version)
+    st = p.stat()
+    shown = await asyncio.to_thread(files_preview.preview, p, Path(name).suffix)
+    return {"name": name, "bytes": st.st_size, "modified_at": datetime.fromtimestamp(st.st_mtime, UTC).isoformat(), "note": None, **shown}
+
+
+@router.get("/api/files/versions/{name:path}", dependencies=_auth)
+async def file_versions(request: Request, name: str):
+    core = get_core(request)
+    return {"versions": await core.snapshots.versions(resolve_file(name)), "keep_days": core.config.tools.snapshots.keep_days}
+
+
+class UseVersion(BaseModel):
+    name: str
+    version: str
+
+
+@router.post("/api/files/use-version", dependencies=_auth)
+async def use_file_version(request: Request, body: UseVersion):
+    try:
+        done = await get_core(request).snapshots.use_version(body.version, resolve_file(body.name))
+    except NotKept as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(409, "The file couldn't be replaced. It may be open in another app.") from exc
+    if not done:
+        raise HTTPException(404, "this version is gone")
+    return {"ok": True}
 
 
 @router.delete("/api/files/{name:path}", dependencies=_auth)

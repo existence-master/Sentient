@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shutil
 import time
+import uuid
 from typing import Any
 
 from sentient import paths
@@ -30,7 +32,8 @@ def _norm(name: str) -> str:
     return str(name or "").replace("\\", "/").lstrip("/")
 
 
-def _names(raw: str | None) -> set[str]:
+def names(raw: str | None) -> set[str]:
+    """The selections and screen captures in one message's stored ``attachments``."""
     try:
         items = json.loads(raw or "[]")
     except ValueError:
@@ -42,7 +45,7 @@ def _names(raw: str | None) -> set[str]:
 
 async def attached(store: Any, session_id: str | None = None) -> set[str]:
     """The selection and screen capture files attached to ``session_id``'s messages, or to any message when it is None."""
-    # a broad filter (a name may be stored with a backslash); ``_names`` keeps only real selections and captures
+    # a broad filter (a name may be stored with a backslash); ``names`` keeps only real selections and captures
     sql = "SELECT attachments FROM messages WHERE (" + " OR ".join(["attachments LIKE ?"] * len(FOLDERS)) + ")"
     params: tuple[Any, ...] = tuple(f"%{f}%" for f in FOLDERS)
     if session_id is not None:
@@ -50,7 +53,7 @@ async def attached(store: Any, session_id: str | None = None) -> set[str]:
         params += (session_id,)
     out: set[str] = set()
     for row in await store.fetchall(sql, params):
-        out |= _names(row["attachments"])
+        out |= names(row["attachments"])
     return out
 
 
@@ -74,6 +77,18 @@ async def delete_with_chat(store: Any, names: set[str], *, incognito: bool) -> l
         return []
     keep = set() if incognito else await attached(store)
     return await asyncio.to_thread(_remove, names - keep)
+
+
+def copy(files: set[str]) -> dict[str, str]:
+    """A copy of each file, for a chat forked from an incognito one (#188). ``{name: the copy's name}``."""
+    root, out = paths.files_dir().resolve(), {}
+    for name in sorted(files):
+        p = (root / name).resolve()
+        if any((root / f).resolve() in p.parents for f in FOLDERS) and p.is_file():
+            twin = p.with_name(f"{p.stem}-{uuid.uuid4().hex[:8]}{p.suffix}")
+            shutil.copy2(p, twin)
+            out[name] = twin.relative_to(root).as_posix()
+    return out
 
 
 def _strays(used: set[str], older_than: float) -> set[str]:

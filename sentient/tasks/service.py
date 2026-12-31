@@ -69,7 +69,7 @@ from sentient.tasks import (
 )
 from sentient.tasks.away import AwayWatch
 from sentient.tasks.delivery import from_stored, stored
-from sentient.tasks.executor import RunFailed, RunHeld, RunPaused
+from sentient.tasks.executor import RunFailed, RunHeld, RunPaused, addresses_in
 from sentient.tasks.jsonio import complete_json_object
 from sentient.tasks.prompts import (
     CORE_HELPER_PLUGINS,
@@ -196,6 +196,18 @@ def normalize_plan(steps: Any, registry: Any) -> list[dict]:
             key = by_tool.get(tool) or by_tool.get(tool.lower()) or key
         out.append({"tool": key, "description": desc})
     return out
+
+
+def keep_addresses(plan: list[dict], request: str) -> list[dict]:
+    """The plan with every web address of the user's request in it. The run works from the plan, and a small model that
+    wrote "read the club's website" would make up an address there."""
+    planned = " ".join(s["description"] for s in plan).lower()
+    missing = [a for a in addresses_in(request) if a.split("://", 1)[1].rstrip("/").lower() not in planned]
+    if not plan or not missing:
+        return plan
+    at = next((i for i, s in enumerate(plan) if s["tool"] in ("browser", "web")), 0)
+    step = {**plan[at], "description": f"{plan[at]['description'].rstrip('. ')}. Address: {', '.join(missing)}".lstrip(". ")}
+    return [*plan[:at], step, *plan[at + 1 :]]
 
 
 def normalize_questions(raw: Any, start: int = 0) -> list[dict]:
@@ -1243,14 +1255,35 @@ class TaskService(Service):
             await self._resolve_question_notifications(run_id, "answered", answer=text)
             return await self.cancel_run(task_id, run_id, note="Cancelled after getting stuck.")
         reason = str(pending.get("reason") or "something went wrong")
-        messages = [*(run.get("messages") or []), {"role": "user", "content": stuck.note(reason, text)}]
+        page = pending.get("page") or {}
+        said = {"role": "user", "content": stuck.note(reason, text, page)}
+        if page.get("profile"):
+            said[stuck.PROFILE_KEY] = page["profile"]  # the run goes on in the profile the user did it in
+        messages = [*(run.get("messages") or []), said]
         if not await self.repo.resume_run(run_id, messages):
             raise TaskConflict("This run is not waiting for an answer.")  # answered or cancelled meanwhile
+        if pending.get("stuck") == "blocked":  # they did their step in the browser: the run may use it again (#111)
+            await self.app.browser.hand_back(answered=(task_id, run_id))
         await self.progress(task_id, run_id, {"type": "info", "content": f"You answered: {text}"})
         await self._running_again(task_id, run)
         await self._resolve_question_notifications(run_id, "answered", answer=text)
         self._dispatch(task_id, run_id, resume=True, answered=True)
         return await self.get_and_publish(task_id)
+
+    async def user_step_done(self, task_id: str, run_id: str) -> None:
+        """The user did the step a stuck run waited for in the browser and handed it back (#111)."""
+        run = await self.repo.get_run(run_id) or {}
+        pending = run.get("pending_question") or {}
+        if pending.get("stuck") == "blocked":
+            await self.answer_question(task_id, run_id, stuck.DONE, expect=pending.get("request_id"))
+
+    async def step_page(self, task_id: str, run_id: str) -> dict | None:
+        """The ``{url, profile, reason}`` a run waits at for the user, or None when it doesn't."""
+        run = await self.repo.get_run(run_id) or {}
+        if run.get("task_id") != task_id or run.get("status") != "waiting_for_user":
+            return None
+        pending = run.get("pending_question") or {}
+        return {**pending["page"], "reason": str(pending.get("reason") or "")} if pending.get("page") else None
 
     async def waiting_questions(self) -> list[dict]:
         """Every question a run is waiting on, oldest first: ``[{task_id, task_name, run_id, question, options, asked_at}]``."""
@@ -1294,6 +1327,8 @@ class TaskService(Service):
             return []
         source = (source or "").strip().lower()
         event_data = event_data if isinstance(event_data, dict) else {}
+        if event_data.get("own_change"):
+            return []  # the user cancelled it themselves: nothing to react to
         if event_id is None and event_data.get("id") is not None:
             event_id = str(event_data["id"])
         match_data = event_data
@@ -1849,6 +1884,8 @@ class TaskService(Service):
         plan = normalize_plan(raw_plan, self.app.registry)
         if script_tools is not None and not (is_change and plan):
             plan = self._no_script_plan(task, script_tools, plan)
+        if not is_change and task.get("source") == "user":
+            plan = keep_addresses(plan, task.get("original_prompt") or "")
         new_questions = normalize_questions(data.get("clarifying_questions"), start=len(questions) if answered else 0)
 
         if await self._planning_paused(task_id):
@@ -2463,6 +2500,9 @@ class TaskService(Service):
             )
         if reason:  # stuck (tasks/stuck.py): the same answerable question, with the reason up front
             extra.update(stuck=True, reason=reason)
+            if question.get("page"):  # a step for the user in the browser (#111)
+                await self._notify(task, stuck.notice_step(name, reason), f"{short} needs you", "question", extra)
+                return
             await self._notify(task, stuck.notice(name, reason), f"{short} is stuck", "question", extra)
             return
         await self._notify(task, text, f"{short} needs your answer", "question", extra)

@@ -111,10 +111,15 @@ CAPABILITY_RULES: tuple[tuple[str, str], ...] = (
         "tool many times (scripts can call your tools). Do not use it for something one tool call already does.",
     ),
     (
+        "document_create",
+        "- When the user asks for a document, spreadsheet, slides or a PDF, make the finished file with document_create "
+        "(not code), then name the file in your reply. Don't repeat its content.",
+    ),
+    (
         "browser_",
         "- Use the browser_* tools only for websites that have no integration. Read the page with browser_snapshot "
-        "before clicking. Never type passwords, card numbers or one-time codes: when a site needs signing in, ask the "
-        "user to sign in themselves with the Open browser button, then continue.",
+        "before clicking. Never type passwords, card numbers or one-time codes: when a site needs signing in, call "
+        "browser_ask_user: the user signs in themselves and you go on.",
     ),
     (
         "delegate_task",

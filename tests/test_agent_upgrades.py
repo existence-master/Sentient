@@ -506,7 +506,7 @@ async def test_memory_flush_runs_before_compression(config, isolated_home):
         assert s.memory is not None
         flushed: list[tuple[str, str]] = []
 
-        async def flush_conversation(transcript: str, user_name: str, session_id: str | None = None) -> list[dict]:
+        async def flush_conversation(transcript: str, user_name: str, session_id: str | None = None, still=None) -> list[dict]:
             order.append("flush")
             flushed.append((transcript, user_name))
             assert session_id == sid  # its saves name the chat, so it can offer Undo (#234)
@@ -730,12 +730,12 @@ def test_capability_rules_follow_available_tools():
     base = dict(snapshot={}, facts=[], skills_index="", assistant_name="Sentient", user_name="Maya",
                 channel="desktop")
     plain = build_system_prompt(**base, tool_names=["memory_recall"])
-    assert "Open browser button" not in plain and "execute_code" not in plain
+    assert "browser_ask_user" not in plain and "execute_code" not in plain
     rich = build_system_prompt(
         **base, tool_names=["browser_open", "execute_code", "delegate_task", "device_take_photo"],
         user_context="- Likes short answers",
     )
-    assert "Open browser button" in rich and "Never type passwords" in rich
+    assert "browser_ask_user" in rich and "Never type passwords" in rich
     assert "Use execute_code" in rich and "delegate_task" in rich and "device_*" in rich
     assert "## How the user likes things\n- Likes short answers" in rich
 

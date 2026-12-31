@@ -49,6 +49,7 @@ import { upsertIntegration } from '@/hooks/integrations'
 import { upsertDream } from '@/hooks/userModel'
 import { browserKeys, useBrowserView } from '@/features/browser/state'
 import { channelKeys, upsertChannel } from '@/features/channels/hooks'
+import { showMoved } from '@/features/chat/reread'
 import { upsertSubagent } from '@/features/chat/subagents'
 import { deviceKeys, removeDevice, upsertDevice } from '@/features/devices/hooks'
 import { meetingEnded } from '@/features/meetings/recorder'
@@ -209,7 +210,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
 
   offs.push(
     live.onDomain('session.updated', (e) => {
-      const { session_id, ...changed } = e.data
+      const { session_id, messages, ...changed } = e.data
       let found = false
       qc.setQueryData<Session[]>(qk.sessions, (old) =>
         old?.map((s) => {
@@ -220,7 +221,13 @@ export function installDomainEvents(qc: QueryClient): () => void {
       )
       if (!found) void qc.invalidateQueries({ queryKey: qk.sessions })
       // a group member wrote, or the user trusted the chat again: their rows are in the transcript now (ADR 0029)
-      if ('untrusted' in changed) void qc.invalidateQueries({ queryKey: qk.messages(session_id) })
+      if ('untrusted' in changed && !messages) void qc.invalidateQueries({ queryKey: qk.messages(session_id) })
+      if (messages) {
+        if (qc.getQueryState(qk.messages(session_id))) void showMoved(session_id) // sending waits for it
+        void qc.invalidateQueries({ queryKey: qk.ruleProposals(session_id) })
+        // a finished reply still shown as it came in (it has a notice) may be one of those that went
+        if (!useChat.getState().live[session_id]?.streaming) useChat.getState().dropLive(session_id)
+      }
     })
   )
   offs.push(
@@ -294,6 +301,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
     live.onDomain('browser.updated', (e) => {
       qc.setQueryData(browserKeys.status, e.data)
       void qc.invalidateQueries({ queryKey: browserKeys.profiles })
+      void qc.invalidateQueries({ queryKey: browserKeys.signIns })
     })
   )
   offs.push(live.onDomain('browser.frame', (e) => useBrowserView.getState().setFrame(e.data)))

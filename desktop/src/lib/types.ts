@@ -569,6 +569,8 @@ export interface TranscriptMessage {
   tool_call_id?: string | null
   name?: string | null
   attachments?: string[]
+  /** A user message added to a running reply. */
+  interjection?: boolean
   /** Memories the final reply had in mind; `[]` on every other row. */
   memory_sources?: MemorySource[]
   sources?: AnswerSource[]
@@ -671,6 +673,24 @@ export interface UploadedFile {
 
 export interface FileEntry extends UploadedFile {
   modified_at: ISODate
+}
+
+/** What a file looks like (#183): `page` is shown in a frame without scripts, `pdf` and `image` from the file itself. */
+export interface FilePreview {
+  name: string
+  bytes: number
+  modified_at: ISODate
+  kind: 'page' | 'text' | 'pdf' | 'image' | 'none'
+  html?: string
+  text?: string
+  /** One plain sentence: what is left out, or why there is no preview. */
+  note: string | null
+}
+
+/** An earlier version of a file, the newest first. */
+export interface FileVersions {
+  versions: Array<{ id: string; saved_at: ISODate; replaced_at: ISODate; bytes: number }>
+  keep_days: number
 }
 
 export type Risk = 'read' | 'write' | 'send' | 'exec'
@@ -1265,7 +1285,8 @@ export interface DomainEventMap {
   /** A server's tools wait for review, or the user answered (#146). */
   'mcp.review': { server: string; reason?: 'new' | 'changed'; tools?: string[]; needed: boolean }
   /** Only the fields that changed are sent: a rename (`title`) or the chat's own model (`model`, null = default). */
-  'session.updated': { session_id: string; title?: string; model?: string | null; untrusted?: string }
+  /** `messages`: its messages changed as a whole (rewound, put back or forked, #188), so read them again. */
+  'session.updated': { session_id: string; title?: string; model?: string | null; untrusted?: string; messages?: true }
   /** A chat was deleted: by the user, or an incognito chat that was closed or left idle (#154). */
   'session.deleted': { session_id: string; reason?: 'incognito' }
   'rule_proposal.updated': RuleProposal
@@ -1445,6 +1466,24 @@ export interface BrowserStatus {
   attached?: boolean
   /** A task the user is showing, or showed and hasn't saved or discarded yet (#166). */
   recording?: BrowserRecording | null
+  /** You have the browser: Sentient's own steps wait until it is handed back (#111, #191). */
+  hold?: BrowserHold | null
+}
+
+export interface BrowserHold {
+  /** What only you can do there ("sign in to example.com"); empty when you took over yourself. */
+  why: string
+  site: string
+  /** Sentient asked for it. */
+  asked: boolean
+  since: ISODate
+}
+
+/** A site you signed in to in Sentient's browser (`GET /api/browser/sign-ins`). */
+export interface BrowserSignIn {
+  profile: string
+  site: string
+  at: ISODate | null
 }
 
 export interface BrowserRecording {
@@ -1754,6 +1793,8 @@ export interface RunQuestion {
    * `approval`: it holds a call until you allow it (a tool set to Ask, or sending after outside content, #139). */
   kind?: 'question' | 'limit' | 'stuck' | 'approval'
   reason?: string | null
+  /** `stuck` only: the browser page you have to do something on (#111). */
+  page?: { url: string; profile: string } | null
   /** Approvals only: after this a late answer can't approve it. */
   expires_at?: ISODate | null
   /** Approvals only (#142): what the held call would send, the way a person reads it. */

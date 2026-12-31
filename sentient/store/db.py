@@ -38,7 +38,20 @@ PACKAGE_SCHEMAS = [
 
 # SQL condition: the chat ``col`` names is not incognito (#154). Learning, summaries and history search use it so an
 # incognito chat is never read back. ``.format(col="m.session_id")``.
-NOT_INCOGNITO = "NOT EXISTS (SELECT 1 FROM sessions inc WHERE inc.id = {col} AND inc.incognito = 1)"
+# ... nor do the turns a rewind took out of a chat (#188)
+NOT_SET_ASIDE = (
+    "NOT EXISTS (SELECT 1 FROM sessions aside WHERE aside.id = {col}"
+    " AND (aside.incognito = 1 OR aside.rewound_from IS NOT NULL))"
+)
+
+
+# SQL condition for a message ``m``: of a message and its copies in forked chats (#188) only one is found, the original
+# or, when that is set aside or deleted, the oldest copy that isn't.
+ONE_OF_ITS_COPIES = (
+    "(m.copied_from IS NULL OR NOT EXISTS (SELECT 1 FROM messages twin"
+    " WHERE (twin.id = m.copied_from OR (twin.copied_from = m.copied_from AND twin.rowid < m.rowid))"
+    f" AND {NOT_SET_ASIDE.format(col='twin.session_id')}))"
+)
 
 
 def now_iso() -> str:
@@ -244,12 +257,13 @@ class Store:
         return bool(row and row["incognito"])
 
     async def incognito_sessions(self, idle_before: str | None = None) -> list[str]:
-        """Ids of incognito chats, or only those last used before ``idle_before`` (ISO time)."""
+        """Ids of incognito chats, or only those last used before ``idle_before`` (ISO time). Turns taken out of a chat by
+        a rewind (#188) are never idle on their own: they go with their chat."""
         if idle_before is None:
             rows = await self.fetchall("SELECT id FROM sessions WHERE incognito = 1")
         else:
             rows = await self.fetchall(
-                "SELECT id FROM sessions WHERE incognito = 1 AND updated_at < ?", (idle_before,)
+                "SELECT id FROM sessions WHERE incognito = 1 AND rewound_from IS NULL AND updated_at < ?", (idle_before,)
             )
         return [r["id"] for r in rows]
 
@@ -340,7 +354,8 @@ class Store:
         """Keyword search over past chats. Incognito chats (#154) and a chat's ``event`` rows are never found."""
         rows = await self.fetchall(
             "SELECT m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid"
-            f" WHERE messages_fts MATCH ? AND m.role != 'event' AND {NOT_INCOGNITO.format(col='m.session_id')}"
+            f" WHERE messages_fts MATCH ? AND m.role != 'event' AND {NOT_SET_ASIDE.format(col='m.session_id')}"
+            f" AND {ONE_OF_ITS_COPIES}"
             " ORDER BY rank LIMIT ?",
             (query, limit),
         )

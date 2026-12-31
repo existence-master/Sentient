@@ -66,6 +66,7 @@ def rfc3339(value: str | None, tz: Any, *, end_of_day: bool = False) -> str | No
 def normalize_event(e: dict) -> dict:
     start = e.get("start") or {}
     end = e.get("end") or {}
+    orig_start = e.get("originalStartTime") or {}
     return {
         "id": e.get("id"),
         "summary": e.get("summary") or "(no title)",
@@ -82,6 +83,7 @@ def normalize_event(e: dict) -> dict:
         "updated": e.get("updated"),
         "meet_link": e.get("hangoutLink"),
         "recurring_event_id": e.get("recurringEventId"),
+        "original_start": orig_start.get("dateTime") or orig_start.get("date"),
         "recurrence": list(e["recurrence"]) if e.get("recurrence") else None,
         "series_start": e.get("_series_start"),
         "series_end": e.get("_series_end"),
@@ -538,8 +540,8 @@ async def _save_pending_cancels(mgr: IntegrationManager, pending: list[dict]) ->
     trimmed = [
         {
             "id": e["id"], "status": "cancelled",
-            **({"updated": e["updated"]} if e.get("updated") else {}),
-            **({"seen_key": e["seen_key"]} if e.get("seen_key") else {}),
+            # which date of which series it was: the lookup later can fail, and Google may send nothing else (#635)
+            **{k: e[k] for k in ("updated", "seen_key", "recurringEventId", "originalStartTime") if e.get(k)},
         }
         for e in pending if e.get("id")
     ]
@@ -553,16 +555,19 @@ def _declined(e: dict) -> bool:
 async def cancelled_item(
     mgr: IntegrationManager, e: dict, now: datetime, *, lookup: bool = True, cal_tz: Any = UTC
 ) -> dict | None:
-    """A cancelled event as a ``cancelled_event`` item (#574), or None when it is over, or the user cancelled or declined
-    it themselves. Google promises only the id of a cancelled event, so its details are looked up when they are missing
-    and ``lookup`` is allowed; without them the consumer has to know the event already."""
+    """A cancelled event as a ``cancelled_event`` item (#574), or None when it is over. One the user cancelled or declined
+    themselves is marked ``own_change``: it only updates the stored copy. Google promises only the id of a cancelled event,
+    so its details are looked up when they are missing and ``lookup`` is allowed; without them the consumer has to know the
+    event already."""
     if lookup and (not e.get("summary") or not e.get("start")):
         with contextlib.suppress(Exception):
             e = {**e, **await gapi(None, PID, "GET", f"{API}/calendars/primary/events/{quote(str(e['id']), safe='')}", mgr=mgr)}
     e, ended = _with_next_occurrence(e, now, cal_tz)
-    if (e.get("organizer") or {}).get("self") or _declined(e) or ended:
+    if ended:
         return None
     item = {**normalize_event(e), "summary": e.get("summary") or "", "status": "cancelled"}
+    if (e.get("organizer") or {}).get("self") or _declined(e):
+        item["own_change"] = True
     return {**item, "_key": _cancel_key(e), "_event": CANCELLED_EVENT}
 
 

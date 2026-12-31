@@ -68,6 +68,10 @@ TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
         "click", "fill in", "fill out", "form", "checkout", "portal", "url", "http", "https", "www", "book a",
         "add to cart", "online",
     ),
+    "document_": (
+        "word document", "word file", "docx", "spreadsheet", "excel", "xlsx", "slides", "slide deck", "presentation",
+        "powerpoint", "pptx", "pdf", "web page", "html", "report", "document",
+    ),
     "execute_code": (
         "code", "script", "python", "calculate", "calculation", "compute", "csv", "excel", "spreadsheet", "json",
         "parse", "convert", "plot", "chart", "statistics", "average", "median", "percentage", "regex", "analyze",

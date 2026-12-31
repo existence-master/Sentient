@@ -44,6 +44,19 @@ def delete_outputs(session_id: str) -> bool:
     return True
 
 
+def copy_outputs(session_id: str, new_id: str, mentioned_in: str) -> bool:
+    """For a fork of the chat (#188): the saved results its messages (``mentioned_in``) name, in a folder of its own."""
+    folder = paths.files_dir() / outputs_folder(session_id)
+    if not folder.is_dir():
+        return False
+    kept = [p for p in folder.rglob("*") if p.is_file() and p.name in mentioned_in]
+    for p in kept:
+        twin = paths.files_dir() / outputs_folder(new_id) / p.relative_to(folder)
+        twin.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, twin)
+    return bool(kept)
+
+
 def stray_outputs(live: set[str]) -> list[str]:
     """Incognito output folders whose chat is gone, as names under ``files/outputs``."""
     root = paths.files_dir() / "outputs"
