@@ -444,7 +444,8 @@ Redo step 1 only if the connection starts failing with a certificate error (Sent
 One GPIO with an internal pull-up, 30 ms debounce, polled in a small task:
 
 - **Press**: send `{"type":"event","event":"button","data":{"action":"press"}}` on the node socket.
-- **Still held after 300 ms** (`BUTTON_TAP_MS`): open `/ws/voice?node_token=…` (already pinned, so it is one round trip), send `start`, and begin streaming microphone frames.
+- **Still held after 300 ms** (`BUTTON_TAP_MS`): open `/ws/voice?node_token=…` (already pinned, so it is one round trip),
+  send `start`, and begin streaming microphone frames.
 - **Release**: send `{"type":"end_utterance"}`, stop streaming, keep the socket open for the reply, then close it after
   `VOICE_IDLE_CLOSE_MS` (default 20 s) of silence.
 - **Tap** (let go within 300 ms): start recording the conversation over `/ws/capture` (section 6.1), or end it. Two rising
