@@ -3086,6 +3086,28 @@ export interface Dream {
   stats: Partial<DreamStats>
   journal_md: string
   error: string | null
+  /** What it did to your memories, in order (#181). Empty once it's too old to undo. */
+  changes?: DreamChange[]
+}
+
+export interface DreamChange {
+  id: number
+  kind: 'merged' | 'language' | 'contradiction' | 'promoted'
+  fact_id: number
+  /** The memory that stayed. */
+  text: string
+  /** The memories it replaced, or its own words before. */
+  others: string[]
+  undone_at: ISODate | null
+  can_undo: boolean
+  /** Why it can't be undone any more. */
+  reason: 'changed' | 'expired' | null
+}
+
+export interface DreamUndone {
+  dream: Dream
+  undone: number
+  skipped: Array<{ id: number; reason: 'changed' | 'expired' }>
 }
 
 // ============================================================================ §16 Webhooks and change feeds

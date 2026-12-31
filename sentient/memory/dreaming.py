@@ -11,10 +11,13 @@ b. settle contradictions: facts are grouped by subject (name, "Maya's sister Riy
    health, ownership, schedule) or differ in details/negation; the model confirms and names the
    current fact; the newer wins unless only the older has explicit recent wording. Cleared pairs are
    remembered so they are not asked again until a fact changes.
-c. promote short-term facts that keep being recalled to long-term.
+c. promote short-term facts that keep being recalled, for different questions, to long-term.
 d. purge expired short-term facts.
 e. refresh the user model.
 f. write a first-person journal and stats; notify only when something meaningful changed.
+
+Every change of a to c is noted (``memory/undo.py``), so the diary lists it and the user can take one change or the whole
+night back (:meth:`DreamingService.undo`, #181).
 
 Raw cosine alone never decides a merge or a contradiction: local embedding models score
 "lives in Pune" vs "lives in Mumbai" at 0.93.
@@ -128,6 +131,10 @@ def covers(candidate: str, others: list[str]) -> bool:
 def _short(text: str, n: int = 90) -> str:
     text = " ".join(text.split())
     return text if len(text) <= n else text[: n - 3].rstrip() + "..."
+
+
+class DreamRunning(Exception):
+    """Nothing can be undone while a dream is changing memories."""
 
 
 class DreamingService(Service):
@@ -251,14 +258,45 @@ class DreamingService(Service):
     async def get(self, dream_id: str) -> dict | None:
         await ensure_memory_schema(self.app.store)
         r = await self.app.store.fetchone("SELECT * FROM dreams WHERE id = ?", (dream_id,))
-        return self._dream(r) if r else None
+        return (await self._with_changes([self._dream(r)]))[0] if r else None
+
+    async def _with_changes(self, dreams: list[dict]) -> list[dict]:
+        mem = self.app.memory
+        changes = await mem.dream_changes.of([d["id"] for d in dreams]) if mem is not None else {}
+        return [{**d, "changes": changes.get(d["id"], [])} for d in dreams]
 
     async def list(self, limit: int = 20) -> list[dict]:
         await ensure_memory_schema(self.app.store)
         rows = await self.app.store.fetchall(
             "SELECT * FROM dreams ORDER BY started_at DESC LIMIT ?", (max(1, min(limit, 200)),)
         )
-        return [self._dream(r) for r in rows]
+        return await self._with_changes([self._dream(r) for r in rows])
+
+    # ------------------------------------------------------------------ undo (#181)
+    async def undo(self, dream_id: str, change_id: int | None = None) -> dict | None:
+        """Take back what a dream did to the user's memories, last change first, or only ``change_id``. ``{dream,
+        undone, skipped: [{id, reason}]}``; None when there is no such dream or change. Memories that ran out stay
+        gone, and the user model is not rolled back: its entries can be edited in About you."""
+        async with self._lock:  # no dream starts meanwhile
+            if self._current is not None:
+                raise DreamRunning
+            dream, mem = await self.get(dream_id), self.app.memory
+            if dream is None or mem is None:
+                return None
+            wanted = [c["id"] for c in reversed(dream["changes"]) if c["undone_at"] is None and change_id in (None, c["id"])]
+            if change_id is not None and not any(c["id"] == change_id for c in dream["changes"]):
+                return None
+            undone, skipped = 0, []
+            for cid in wanted:
+                reason = await mem.dream_changes.undo(cid)
+                if reason is None:
+                    undone += 1
+                else:
+                    skipped.append({"id": cid, "reason": reason})
+            dream = await self.get(dream_id)
+        if undone:
+            self.app.bus.publish("dream.updated", dream)
+        return {"dream": dream, "undone": undone, "skipped": skipped}
 
     # ------------------------------------------------------------------ running
     async def _begin(self, trigger: str) -> dict:
@@ -325,7 +363,9 @@ class DreamingService(Service):
                         log.exception("dream step %s failed", label)
                         errors.append(f"{label}: {exc}")
                 try:
-                    promoted = await mem.promote_recalled(cfg.promote_min_recalls)
+                    promoted = await mem.promote_recalled(
+                        cfg.promote_min_recalls, min_queries=cfg.promote_min_queries, dream_id=dream_id
+                    )
                     stats["promoted"] = len(promoted)
                     notes["promoted"] = [p["content"] for p in promoted]
                 except Exception as exc:
@@ -400,7 +440,9 @@ class DreamingService(Service):
         clusters: dict[int, list[dict]] = {}
         for n, f in enumerate(facts):
             clusters.setdefault(find(n), []).append(f)
+        kept_apart = await mem.kept_apart()  # the user split these again
         groups = [sorted(g, key=lambda f: f["id"])[:MAX_CLUSTER] for g in clusters.values() if len(g) > 1]
+        groups = [g for g in groups if not any((a["id"], b["id"]) in kept_apart for n, a in enumerate(g) for b in g[n + 1:])]
         for group in groups:
             ids = [f["id"] for f in group]
             contents = [f["content"] for f in group]
@@ -423,7 +465,7 @@ class DreamingService(Service):
                 merged = coverers[0]["content"]
             if not merged:
                 continue
-            out = await mem.merge_facts(keep_id, merged, [i for i in ids if i != keep_id])
+            out = await mem.merge_facts(keep_id, merged, [i for i in ids if i != keep_id], dream_id=self._current)
             if out is not None:
                 stats["merged"] += len(ids) - 1
                 notes["merged"].append({"count": len(ids), "content": merged})
@@ -498,7 +540,7 @@ class DreamingService(Service):
                 checked_list.append(key)
                 continue
             keep, drop = self._clearer(hindi, other, [f for f in facts if f["id"] not in gone])
-            if await mem.merge_translation(keep["id"], drop["id"]):
+            if await mem.merge_translation(keep["id"], drop["id"], dream_id=self._current):
                 gone.add(drop["id"])
                 stats["merged"] += 1
                 stats["languages_merged"] += 1
@@ -608,6 +650,7 @@ class DreamingService(Service):
         except (TypeError, ValueError):
             checked_list = []
         checked = set(checked_list)
+        kept_apart = await mem.kept_apart()
         gone: set[int] = set()
         name = self._name()
         for _strength, _sim, i, j in await self.contradiction_pairs(facts):
@@ -616,6 +659,8 @@ class DreamingService(Service):
             older, newer = sorted((facts[i], facts[j]), key=lambda f: (f["updated_at"], f["id"]))
             if older["id"] in gone or newer["id"] in gone or older.get("scope") != newer.get("scope"):
                 continue
+            if (min(older["id"], newer["id"]), max(older["id"], newer["id"])) in kept_apart:
+                continue  # the user said both can be true
             pair_key = f"{older['id']}@{older['updated_at']}|{newer['id']}@{newer['updated_at']}"
             if pair_key in checked:
                 continue  # the model already said these two can both be true
@@ -647,7 +692,7 @@ class DreamingService(Service):
             picked_older = str(raw.get("current") or "").strip().upper().startswith("A")
             if picked_older and TIME_WORDING_RE.search(older["content"]) and not TIME_WORDING_RE.search(newer["content"]):
                 winner, loser = older, newer  # e.g. an old "moved back to Pune this month" vs a stale import
-            if await mem.supersede(winner["id"], loser["id"]):
+            if await mem.supersede(winner["id"], loser["id"], dream_id=self._current):
                 gone.add(loser["id"])
                 stats["contradictions_resolved"] += 1
                 notes["contradictions"].append(

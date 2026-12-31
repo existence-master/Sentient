@@ -56,6 +56,21 @@ CREATE TABLE IF NOT EXISTS dreams (
 );
 CREATE INDEX IF NOT EXISTS idx_dreams_started ON dreams(started_at);
 
+-- What each dream changed, for the diary and to take it back (#181, sentient/memory/undo.py). A merge keeps a copy of
+-- the memories it folded in ``before``; deleting any of them, or the memory they went into, deletes the row.
+CREATE TABLE IF NOT EXISTS dream_changes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    dream_id   TEXT NOT NULL REFERENCES dreams(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,                         -- merged | language | contradiction | promoted
+    fact_id    INTEGER NOT NULL,                      -- the memory that stayed
+    others     TEXT NOT NULL DEFAULT '[]',            -- JSON: the ids of the memories that went
+    before     TEXT NOT NULL,                         -- JSON: what is needed to put them back
+    after      TEXT,                                  -- JSON; NULL until the change has really happened
+    at         TEXT NOT NULL,
+    undone_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_dream_changes_dream ON dream_changes(dream_id);
+
 -- What an import from another assistant has already read (issue #156): a conversation, note or memory summary is
 -- read once, so importing a newer export of the same account only reads what's new.
 CREATE TABLE IF NOT EXISTS memory_import_seen (

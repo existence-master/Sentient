@@ -44,6 +44,7 @@ proposing a change to one of them.
 | [0037](0037-speech-in-a-separate-program.md) | Run speech in a separate program, downloaded as a pack | Accepted | 2026-12-29 |
 | [0038](0038-tasks-shown-once-in-the-browser.md) | Repeat a task the user showed from its recorded steps, and stop before anything that can't be undone | Accepted | 2026-12-29 |
 | [0039](0039-meeting-notes-keep-text-not-sound.md) | Meeting notes keep the text, never the sound | Accepted | 2026-12-31 |
+| [0041](0041-undo-copies-never-outlive-a-delete.md) | Copies kept to undo a dream never outlive a delete | Accepted | 2026-12-31 |
 
 ## Adding a record
 

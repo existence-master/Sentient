@@ -76,3 +76,11 @@ export function useRunDream() {
     onSuccess: (d) => qc.setQueryData<Dream[]>(qk.memories.dreams, (old) => upsertDream(old, d))
   })
 }
+
+export function useUndoDream() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, change }: { id: string; change?: number }) => api.memories.dreams.undo(id, change),
+    onSuccess: (r) => qc.setQueryData<Dream[]>(qk.memories.dreams, (old) => upsertDream(old, r.dream))
+  })
+}
