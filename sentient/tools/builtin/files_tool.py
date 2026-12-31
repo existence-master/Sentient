@@ -92,6 +92,21 @@ def part_budget(ctx: ToolContext) -> int:
     return max(_MIN_PART, limit)
 
 
+def fit_part(head: dict, key: str, text: str, offset: int, budget: int) -> dict:
+    """``head`` and the part of ``text`` from ``offset`` under ``key``, as much as keeps the whole result (as JSON,
+    where line breaks and quotes take two characters) within ``budget``."""
+
+    def build(k: int) -> dict:
+        end = offset + k
+        rest = {"more": True, "next_offset": end} if end < len(text) else {"more": False}
+        return {**head, key: text[offset:end], **rest}
+
+    k = max(0, min(budget, len(text) - offset))
+    while (size := len(json.dumps(res := build(k), ensure_ascii=False))) > budget and k > 1:
+        k = max(1, min(k - 1, int(k * budget / size) - 16))
+    return res
+
+
 def _fit_part(name: str, text: str, offset: int, want: int, budget: int, total: int | None) -> dict:
     """The part of ``text`` from ``offset``, at most ``want`` characters, cut further so the whole result (as JSON,
     where line breaks and quotes take two characters) fits in ``budget``. It says where the next part starts."""

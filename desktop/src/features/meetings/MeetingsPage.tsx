@@ -1,5 +1,5 @@
 /** Meetings (#160): record a call on this computer, then read its summary, decisions, action items and transcript. */
-import { IconAlertTriangle, IconArrowRight, IconListCheck, IconMicrophone, IconPencil, IconPlus, IconRefresh, IconTrash, IconUsers } from '@tabler/icons-react'
+import { IconAlertTriangle, IconArrowRight, IconListCheck, IconMicrophone, IconPencil, IconPlayerStopFilled, IconPlus, IconRefresh, IconTrash, IconUsers } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
@@ -20,14 +20,14 @@ import {
   Spinner
 } from '@/components/ui'
 import { needsSpeechPack, SpeechPackCard } from '@/features/voice/SpeechPack'
-import { useMeeting, useMeetings, useMeetingTask, useRemoveMeeting, useRenameMeeting, useWriteNotes } from '@/hooks/meetings'
+import { useMeeting, useMeetings, useMeetingTask, useRemoveMeeting, useRenameMeeting, useStopMeeting, useWriteNotes } from '@/hooks/meetings'
 import { useSpeechPack } from '@/hooks/voice'
-import { errorMessage } from '@/lib/api'
+import { ApiError, errorMessage } from '@/lib/api'
 import { modelShortName } from '@/lib/models'
 import type { Meeting, MeetingAction, MeetingDetail, MeetingsOverview } from '@/lib/types'
 import { cn, formatDateTime } from '@/lib/utils'
 import { clock } from './RecordingBar'
-import { canHearOthers, startRecording, useRecorder } from './recorder'
+import { cancelStarting, canHearOthers, StartCanceled, startRecording, useRecorder } from './recorder'
 
 const BUSY: Partial<Record<Meeting['status'], string>> = {
   recording: 'Recording',
@@ -124,7 +124,11 @@ function RecordDialog({ open, onOpenChange, overview }: { open: boolean; onOpenC
   const starting = useRecorder((s) => s.starting)
   const [title, setTitle] = useState('')
   const missing = needsSpeechPack(pack)
-  const { model, here } = overview.notes_model
+  const { model, here, cloud_backups: backups } = overview.notes_model
+  const close = () => {
+    cancelStarting()
+    onOpenChange(false)
+  }
 
   const start = () =>
     void startRecording(title.trim())
@@ -133,16 +137,18 @@ function RecordDialog({ open, onOpenChange, overview }: { open: boolean; onOpenC
         onOpenChange(false)
         navigate(`/meetings/${id}`)
       })
-      .catch((err) => toast.error("Couldn't start recording", { description: errorMessage(err) }))
+      .catch((err) => {
+        if (!(err instanceof StartCanceled)) toast.error("Couldn't start recording", { description: errorMessage(err) })
+      })
 
   return (
     <Dialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(o) => (o ? onOpenChange(true) : close())}
       title="Record a meeting"
       footer={
         <>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" onClick={close}>
             Cancel
           </Button>
           <Button variant="primary" disabled={missing} loading={starting} onClick={start}>
@@ -167,6 +173,7 @@ function RecordDialog({ open, onOpenChange, overview }: { open: boolean; onOpenC
             {here
               ? `The notes are written on this computer by ${modelShortName(model)}.`
               : `To write the notes, the text of the meeting goes to ${modelShortName(model)}, the model you chose for chats.`}
+            {backups.length > 0 && ` If that model fails, the text goes to ${backups.map(modelShortName).join(' or ')}, your backup.`}
           </li>
         </ul>
         <Alert tone="warning" icon={<IconAlertTriangle />}>
@@ -178,11 +185,14 @@ function RecordDialog({ open, onOpenChange, overview }: { open: boolean; onOpenC
 }
 
 function MeetingView({ id }: { id: string }) {
-  const { data: m, isLoading, isError } = useMeeting(id)
+  const { data: m, isLoading, error, refetch } = useMeeting(id)
   const [removing, setRemoving] = useState(false)
   const navigate = useNavigate()
   const remove = useRemoveMeeting()
   const again = useWriteNotes()
+  const stop = useStopMeeting()
+  // recorded by a device or another window: the bar with Stop is not here
+  const elsewhere = useRecorder((s) => s.id !== id)
 
   if (isLoading)
     return (
@@ -191,7 +201,17 @@ function MeetingView({ id }: { id: string }) {
         <Skeleton className="h-24" />
       </div>
     )
-  if (isError || !m) return <EmptyState icon={<IconUsers />} title="This meeting is gone" description="It was removed." />
+  if (!m && error instanceof ApiError && error.status === 404)
+    return <EmptyState icon={<IconUsers />} title="This meeting is gone" description="It was removed." />
+  if (!m)
+    return (
+      <EmptyState
+        icon={<IconAlertTriangle />}
+        title="Couldn't load this meeting"
+        description={errorMessage(error)}
+        action={<Button onClick={() => void refetch()}>Try again</Button>}
+      />
+    )
 
   const busy = BUSY[m.status]
   const notes = m.status !== 'recording' && (m.summary || m.decisions.length || m.actions.length)
@@ -203,9 +223,19 @@ function MeetingView({ id }: { id: string }) {
           <p className="mt-0.5 text-sm text-fg-subtle">
             {formatDateTime(m.started_at)}
             {m.minutes ? ` · ${m.minutes} min` : ''}
-            {!m.others && ' · only your microphone'}
+            {m.device ? ` · recorded by ${m.device}` : !m.others && ' · only your microphone'}
           </p>
         </div>
+        {m.status === 'recording' && elsewhere && (
+          <Button
+            size="sm"
+            variant="danger"
+            loading={stop.isPending}
+            onClick={() => stop.mutate(m.id, { onError: (e) => toast.error("Couldn't end the recording", { description: errorMessage(e) }) })}
+          >
+            <IconPlayerStopFilled size={14} /> Stop
+          </Button>
+        )}
         {!busy && m.lines.length > 0 && (
           <IconButton
             label="Write the notes again"
@@ -236,6 +266,9 @@ function MeetingView({ id }: { id: string }) {
           {m.summary && (
             <Section title="Summary">
               <p className="whitespace-pre-wrap text-sm leading-relaxed text-fg">{m.summary}</p>
+              {!m.others && (
+                <p className="mt-2 text-xs text-fg-subtle">One microphone heard everybody, so check who promised what in this summary.</p>
+              )}
             </Section>
           )}
           {m.decisions.length > 0 && (
@@ -250,8 +283,8 @@ function MeetingView({ id }: { id: string }) {
           {m.actions.length > 0 && (
             <Section title="To do">
               <Card className="divide-y divide-border">
-                {m.actions.map((a, i) => (
-                  <ActionRow key={i} meetingId={m.id} index={i} action={a} />
+                {m.actions.map((a) => (
+                  <ActionRow key={a.id} meetingId={m.id} action={a} />
                 ))}
               </Card>
             </Section>
@@ -353,7 +386,7 @@ function Title({ meeting }: { meeting: MeetingDetail }) {
   )
 }
 
-function ActionRow({ meetingId, index, action }: { meetingId: string; index: number; action: MeetingAction }) {
+function ActionRow({ meetingId, action }: { meetingId: string; action: MeetingAction }) {
   const navigate = useNavigate()
   const make = useMeetingTask()
   const about = [action.who, action.due].filter(Boolean).join(' · ')
@@ -375,7 +408,7 @@ function ActionRow({ meetingId, index, action }: { meetingId: string; index: num
           loading={make.isPending}
           onClick={() =>
             make.mutate(
-              { id: meetingId, index },
+              { id: meetingId, actionId: action.id },
               {
                 onSuccess: () => toast.success('Task made', { description: 'Sentient plans it and asks you before it starts.' }),
                 onError: (e) => toast.error("Couldn't make the task", { description: errorMessage(e) })

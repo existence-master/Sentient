@@ -236,7 +236,8 @@ Open `wss://<host>:7778/ws/voice?node_token=<token>` (same TLS pinning) and foll
 - Replies: each `{"type": "audio", "format": "wav"|"pcm16", "sentence_index", "text"}` header is followed by exactly one
   binary frame with that sentence's audio. With `audio_format: "pcm16"` the frame is raw PCM16 mono (no header) at the
   `sample_rate` announced in `ready`. `audio_end` closes the turn.
-- Barge-in: `{"type": "interrupt"}` when the user presses the button while the assistant speaks.
+- Barge-in: `{"type": "interrupt"}` when the user presses the button while the assistant speaks. When the user talks over
+  a reply that was already sent in full, the server sends `audio_stop`: stop playing and drop what is queued.
 - Hands-free: `mode: "wake"` listens for the wake word first (section 16).
 - Keep the voice socket closed while idle to save power; open it on button press (it is ready within one round trip).
 

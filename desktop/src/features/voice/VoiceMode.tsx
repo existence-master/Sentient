@@ -27,6 +27,7 @@ import { useConfig } from '@/hooks/core'
 import type { VoiceState, VoiceStatus } from '@/lib/types'
 import { useWakeStore } from './wake'
 import { cn, isEditableTarget } from '@/lib/utils'
+import { RecordingBar } from '@/features/meetings/RecordingBar'
 import { PREVIEW_KINDS, previewAllowed, previewState, type PreviewKind } from './preview'
 import { useVoiceStore, voice, type VoicePhase } from './session'
 import { VoiceOrb } from './VoiceOrb'
@@ -142,6 +143,9 @@ export function VoiceMode() {
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-bg">
       <TitleBar minimal />
+      <div className="relative z-10">
+        <RecordingBar />
+      </div>
       <Backdrop state={live ? state : 'idle'} />
 
       <header className="relative z-10 flex items-center gap-3 px-6 pb-2 pt-1">

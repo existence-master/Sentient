@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -82,7 +83,7 @@ async def test_a_meeting_becomes_a_transcript_with_who_said_what_and_checked_not
     assert [ln["at_ms"] for ln in meeting["lines"]] == pytest.approx([0, 3000, 6000], abs=400)
     # nobody said helicopter or kitchen; Zoltan and Christmas were made up
     assert meeting["decisions"] == ["Launch on Tuesday"]
-    assert meeting["actions"] == [
+    assert [{k: v for k, v in a.items() if k != "id"} for a in meeting["actions"]] == [
         {"what": "Send Priya the price list", "who": "You", "due": "Friday", "task_id": None},
         {"what": "Book the venue", "who": "", "due": "", "task_id": None},
     ]
@@ -206,7 +207,12 @@ async def test_a_task_from_an_action_item_waits_for_approval_and_counts_as_outsi
     await app.meetings.end(mid)
     await settled(app, mid)
     app.fake.json_replies.append({"name": "Send the price list", "plan": [{"tool": "gmail", "description": "Send it"}]})
-    task = await app.meetings.make_task(mid, 0)
+    first = (await app.meetings.get(mid))["actions"][0]["id"]
+    # two presses at once make one task
+    both = await asyncio.gather(*(app.meetings.make_task(mid, first) for _ in range(2)), return_exceptions=True)
+    [refused] = [r for r in both if isinstance(r, MeetingError)]
+    assert refused.status == 409
+    [task] = [r for r in both if isinstance(r, dict)]
     for _ in range(300):
         got = await app.tasks.get(task["task_id"])
         if got["status"] != "planning":
@@ -217,10 +223,25 @@ async def test_a_task_from_an_action_item_waits_for_approval_and_counts_as_outsi
     assert mcp_tasks.is_mcp_task(got)
     assert (await app.meetings.get(mid))["actions"][0]["task_id"] == task["task_id"]
     with pytest.raises(MeetingError) as again:
-        await app.meetings.make_task(mid, 0)
+        await app.meetings.make_task(mid, first)
     assert again.value.status == 409
-    with pytest.raises(MeetingError):
-        await app.meetings.make_task(mid, 9)
+    with pytest.raises(MeetingError) as gone:
+        await app.meetings.make_task(mid, "not-there")
+    assert gone.value.status == 404
+
+    # written again in another order: the button that was on the screen still means the same action, and stays linked
+    app.fake.json_replies.append({**NOTES, "actions": NOTES["actions"][::-1]})
+    await app.meetings.write_again(mid)
+    actions = (await settled(app, mid))["actions"]
+    assert [a["what"] for a in actions] == ["Book the venue", "Send Priya the price list"]
+    assert (actions[1]["id"], actions[1]["task_id"]) == (first, task["task_id"])
+
+    await app.tasks.delete(task["task_id"])
+    for _ in range(300):
+        if (await app.meetings.get(mid))["actions"][1]["task_id"] is None:
+            break
+        await asyncio.sleep(0.01)
+    assert (await app.meetings.get(mid))["actions"][1]["task_id"] is None  # so a new one can be made
 
 
 async def test_the_tools_are_there_once_there_is_a_meeting_and_find_it(app):
@@ -271,14 +292,101 @@ async def test_over_http(app, monkeypatch):
             assert r.json() == {"recording": True}
         assert (await http.post(url, params={"track": "them", "at_ms": 0}, content=b"")).status_code == 400
         assert (await http.get("/api/meetings")).json()["recording"] == mid
-        assert (await http.get("/api/meetings")).json()["notes_model"].keys() == {"model", "here"}
-        assert (await http.post(f"/api/meetings/{mid}/stop")).status_code == 200
+        app.config.models.fallbacks = {"primary": ["ollama_chat/qwen3:4b", "openai/gpt-5-mini"]}
+        model = (await http.get("/api/meetings")).json()["notes_model"]
+        assert model.keys() == {"model", "here", "cloud_backups"} and model["cloud_backups"] == ["openai/gpt-5-mini"]
+        app.config.models.local_only = True
+        assert (await http.get("/api/meetings")).json()["notes_model"]["cloud_backups"] == []
+        app.config.models.local_only = False
+        assert (await http.post(f"/api/meetings/{mid}/stop", json={"missed_ms": 7000})).json()["missed_seconds"] == 7
         assert (await http.post(url, params={"track": "you", "at_ms": 6000}, content=tone(100))).status_code == 409
         await settled(app, mid)
         assert (await http.patch(f"/api/meetings/{mid}", json={"title": "Launch"})).json()["title"] == "Launch"
         assert len((await http.get(f"/api/meetings/{mid}")).json()["lines"]) == 2
         assert (await http.delete(f"/api/meetings/{mid}")).json() == {"removed": True}
         assert (await http.get(f"/api/meetings/{mid}")).status_code == 404
+
+
+async def test_a_piece_sent_twice_is_written_down_once_and_moves_nothing(app):
+    hears(app, "Hello.", "Bye.")
+    mid = (await app.meetings.begin())["id"]
+    piece = tone(1000) + quiet(1500)
+    for at in (0, 0, 2500):
+        await app.meetings.add_audio(mid, "you", at, piece)
+    await app.meetings.end(mid)
+    lines = (await settled(app, mid))["lines"]
+    assert [ln["text"] for ln in lines] == ["Hello.", "Bye."] and lines[1]["at_ms"] == pytest.approx(2500, abs=400)
+
+
+class SlowSTT(FakeSTT):
+    async def transcribe(self, pcm16, sample_rate):
+        await asyncio.sleep(0.05)
+        return await super().transcribe(pcm16, sample_rate)
+
+
+async def test_removing_a_meeting_while_it_stops_leaves_no_text_behind(app, monkeypatch):
+    app.voice.use_providers(stt=SlowSTT(list(SAID)))
+    mid = await record(app)
+    real = app.meetings._set
+
+    async def busy_database(*args, **fields):
+        await asyncio.sleep(0.03)
+        await real(*args, **fields)
+
+    monkeypatch.setattr(app.meetings, "_set", busy_database)
+    ending = asyncio.create_task(app.meetings.end(mid))
+    await asyncio.sleep(0)  # the microphone is off, the rest isn't saved yet
+    assert app.meetings.recording is None
+    assert await app.meetings.remove(mid)
+    await ending
+    await asyncio.sleep(0.3)
+    assert not await app.store.fetchall("SELECT * FROM meeting_lines") and not app.meetings._finishing
+
+
+async def test_stop_everything_while_a_recording_starts_leaves_nothing_on(app):
+    starting = asyncio.create_task(app.meetings.begin())
+    await asyncio.sleep(0)
+    assert app.meetings.recording is not None
+    await app.meetings.halt()  # what Stop everything calls, before the meeting is saved
+    with pytest.raises(MeetingError):
+        await starting
+    assert app.meetings.recording is None and not app.sensors.state()["mic"]
+    assert [m["status"] for m in await app.meetings.overview()] == ["stopped"]
+
+
+async def test_a_meeting_is_read_in_parts_that_fit_and_only_once_it_is_written_down(app):
+    from types import SimpleNamespace
+
+    from sentient.meetings.tools import meeting_read
+
+    ctx = SimpleNamespace(extra={"app": app}, result_limit=1000, config=app.config)
+    read = getattr(meeting_read, "fn", meeting_read)
+    await app.store.execute("INSERT INTO meetings(id, title, status, started_at) "
+                            "VALUES('m1', 'Quotes', 'transcribing', '2026-12-31T10:00:00+00:00')")
+    for i in range(80):
+        await app.store.execute("INSERT INTO meeting_lines(meeting_id, track, at_ms, end_ms, text) VALUES('m1','you',?,?,?)",
+                                (i * 1000, i * 1000 + 900, f'She said "yes" and "no" to number {i}.'))
+    assert "still being written down" in (await read(ctx, "m1"))["error"]
+    await app.store.execute("UPDATE meetings SET status='ready'")
+    text, offset = "", 0
+    while True:
+        part = await read(ctx, "m1", offset)
+        assert len(json.dumps(part, ensure_ascii=False)) <= 1000
+        text += part["text"]
+        if not part["more"]:
+            break
+        offset = part["next_offset"]
+    assert text == notes.as_text((await app.meetings.get("m1"))["lines"])
+
+
+async def test_an_answer_without_notes_is_not_shown_as_notes(app):
+    hears(app, *SAID)
+    app.fake.json_replies += [{}, {}]
+    mid = await record(app)
+    await app.meetings.end(mid)
+    meeting = await settled(app, mid)
+    assert meeting["status"] == "stopped" and len(meeting["lines"]) == 3
+    assert meeting["error"] == "The notes couldn't be written. The model's answer couldn't be used."
 
 
 def line(track: str, at: int, text: str) -> dict:
@@ -314,6 +422,55 @@ async def test_a_long_meeting_is_read_in_parts_and_loses_no_action_item(config):
     assert found["summary"] == "All of it." and [a["who"] for a in found["actions"]] == ["Priya", "Omar"]
 
 
+async def test_many_parts_are_summed_up_in_steps_the_model_can_read():
+    llm = FakeProvider()
+    llm.model_for = lambda role: "ollama_chat/qwen3:8b"
+    asked = []
+
+    async def reply(role, messages, *, model=None):
+        asked.append(len(messages[1]["content"]))
+        if "Part 1:" in messages[1]["content"] and fails:
+            raise RuntimeError("no answer")
+        return {"title": "Long", "summary": "word " * 390}
+
+    llm.complete_json = reply
+    lines = [line("others", i, "Everybody talks about the budget for a long time. " * 4) for i in range(300)]
+    fails = False
+    found = await notes.write_notes(llm, lines)
+    assert max(asked) < notes.PART_CHARS_LOCAL + 1000 and len(found["summary"]) < 2001
+    fails = True  # then the parts' summaries stay as they are
+    assert len((await notes.write_notes(llm, lines))["summary"]) > 10_000
+
+
+def test_the_same_work_for_another_person_is_another_action():
+    review = {"what": "Review the contract", "task_id": None}
+    got = notes._unique_actions([
+        {**review, "who": "Priya", "due": "Monday"}, {**review, "who": "Omar", "due": "Tuesday"},
+        {**review, "who": "Priya", "due": ""}])
+    assert [(a["who"], a["due"]) for a in got] == [("Priya", "Monday"), ("Omar", "Tuesday")]
+
+
+@pytest.mark.parametrize("user, said, who", [
+    ("Will Smith", "I will send the price list.", ""),
+    ("Will Smith", "Okay, and Will sends the price list.", "You"),
+    ("Will Smith", "Will, can you send the price list?", "You"),
+    ("Will Smith", "Will you send the price list?", ""),
+    ("Maya Rao", "Maya's going to send the price list.", "You"),
+    ("Maya Rao", "Maya\u2019s going to send the price list.", "You"),
+    ("Al Berg", "I also send the price list.", ""),
+])
+def test_with_one_microphone_only_a_name_that_was_said_counts(user, said, who):
+    raw = {"actions": [{"what": "Send the price list", "who": "You"}]}
+    assert notes.read_part(raw, said, user, others=False)["actions"][0]["who"] == who
+
+
+def test_a_line_about_something_similar_does_not_name_the_owner():
+    said = "Maya, can you book the room?\nPriya, can you book the venue?"
+    for name, who in (("Priya", ""), ("Maya", "Maya")):
+        raw = {"actions": [{"what": "Book the room", "who": name}]}
+        assert notes.read_part(raw, said, "", others=False)["actions"][0]["who"] == who
+
+
 async def test_with_one_microphone_nobodys_promise_is_put_on_the_user(app):
     hears(app, "I will send the price list on Friday.", "Maya, can you book the room?", "Talk to you next week, Priya.")
     app.fake.json_replies.append({"title": "Prices", "summary": "Prices.", "actions": [
@@ -336,6 +493,10 @@ async def test_with_one_microphone_nobodys_promise_is_put_on_the_user(app):
 @pytest.mark.parametrize("item, said, ok", [
     ("Send the contract", "I will be sending the contract tonight", True),
     ("Buy a boat", "I will be sending the contract tonight", False),
+    ("Préparer le résumé", "Je vais préparer le résumé pour demain", True),
+    ("Préparer l'équipe", "L'équipe est là, je vais la préparer", True),
+    ("Acheter un bateau", "Je vais préparer le résumé pour demain", False),
+    ("Schlüssel übergeben", "Ich kann dir morgen die Schlüssel übergeben", True),
     ("合同发给李雷", "我今天把合同发给李雷", True),
     ("买一条船吧", "我今天把合同发给李雷", False),
 ])

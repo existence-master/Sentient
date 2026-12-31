@@ -9,7 +9,7 @@ import { create } from 'zustand'
 import { type MicCapture, startMic, streamPcm, TARGET_RATE } from '@/features/voice/audio/capture'
 import { api, ApiError } from '@/lib/api'
 import { getBridge } from '@/lib/bridge'
-import type { MeetingTrack } from '@/lib/types'
+import type { MeetingsUpdated, MeetingTrack } from '@/lib/types'
 
 const PIECE_BYTES = TARGET_RATE * 2 * 5 // 5 seconds
 /** Sound waiting for an engine that doesn't answer: the engine ends the meeting after 45 s anyway. */
@@ -36,6 +36,24 @@ export const useRecorder = create<RecorderState>(() => ({
   levels: { you: 0, others: 0 }
 }))
 
+/** One meeting this window records. An answer or event that comes late can only touch its own recording. */
+interface Session {
+  id: string
+  /** performance.now() when the meeting began: the clock of its lines. */
+  t0: number
+  tracks: Track[]
+  /** Canceled, stopped, or ended by the engine: whatever is still being set up is turned off again. */
+  over: boolean
+  /** Sound the engine never got, in ms. */
+  lostMs: number
+}
+
+/** The user pressed Cancel while it was starting. */
+export class StartCanceled extends Error {}
+
+/** How often a piece is sent again while the meeting stops, a second apart. */
+const LAST_TRIES = 5
+
 /** One stream's sound on its way to the engine, in order. */
 class Track {
   private frames: ArrayBuffer[] = []
@@ -43,18 +61,19 @@ class Track {
   private heard = 0
   private waiting: Array<{ at: number; pcm: ArrayBuffer }> = []
   private sending: Promise<void> | null = null
+  private triesLeft = LAST_TRIES
+  private readonly name: MeetingTrack
+  private readonly session: Session
   capture: MicCapture | null = null
 
-  constructor(
-    readonly name: MeetingTrack,
-    private readonly id: string,
-    private readonly t0: number,
-    private readonly ended: () => void
-  ) {}
+  constructor(name: MeetingTrack, session: Session) {
+    this.name = name
+    this.session = session
+  }
 
   push = (pcm: ArrayBuffer): void => {
     // the clock of the first frame of a piece: a stream that paused (the computer slept) goes on at the right time
-    if (!this.bytes) this.heard = Math.max(0, Math.round(performance.now() - this.t0 - (pcm.byteLength / 2 / TARGET_RATE) * 1000))
+    if (!this.bytes) this.heard = Math.max(0, Math.round(performance.now() - this.session.t0 - msOf(pcm)))
     this.frames.push(pcm)
     this.bytes += pcm.byteLength
     if (this.bytes >= PIECE_BYTES) this.cut()
@@ -71,23 +90,28 @@ class Track {
     this.frames = []
     this.bytes = 0
     this.waiting.push({ at: this.heard, pcm: all.buffer })
-    if (this.waiting.length > MAX_WAITING) this.waiting.shift()
+    if (this.waiting.length > MAX_WAITING) this.lose([this.waiting.shift()!])
     this.sending ??= this.send().finally(() => (this.sending = null))
+  }
+
+  private lose(pieces: Array<{ pcm: ArrayBuffer }>): void {
+    for (const p of pieces) this.session.lostMs += msOf(p.pcm)
   }
 
   private async send(): Promise<void> {
     while (this.waiting.length) {
       const piece = this.waiting[0]!
       try {
-        await api.meetings.audio(this.id, this.name, piece.at, piece.pcm)
+        await api.meetings.audio(this.session.id, this.name, piece.at, piece.pcm)
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0
-        if (status === 0 || status >= 500) {
+        if ((status === 0 || status >= 500) && !this.session.over && (this.capture || this.triesLeft-- > 0)) {
           await new Promise((r) => window.setTimeout(r, 1000))
-          if (this.capture) continue // still recording: try again
+          continue // the engine ignores a piece it already has
         }
+        this.lose(this.waiting)
         this.waiting = []
-        if (status === 409 || status === 404) this.ended()
+        if (status === 409 || status === 404) clear(this.session)
         return
       }
       if (this.waiting[0] === piece) this.waiting.shift()
@@ -107,11 +131,15 @@ class Track {
   }
 }
 
-let tracks: Track[] = []
+const msOf = (pcm: ArrayBuffer): number => (pcm.byteLength / 2 / TARGET_RATE) * 1000
 
-function clear(): void {
-  for (const t of tracks) t.close()
-  tracks = []
+let current: Session | null = null
+
+function clear(session: Session): void {
+  session.over = true
+  for (const t of session.tracks) t.close()
+  if (current !== session) return
+  current = null
   useRecorder.setState({ id: null, starting: false, stopping: false, levels: { you: 0, others: 0 } })
 }
 
@@ -131,67 +159,70 @@ async function computerSound(): Promise<MediaStream> {
   return stream
 }
 
-/** Throws a plain sentence when it can't start; then nothing is recorded. */
+const level = (name: MeetingTrack, value: number) =>
+  useRecorder.setState((st) => ({ levels: { ...st.levels, [name]: Math.max(value, st.levels[name] * 0.9) } }))
+
+/** Throws a plain sentence when it can't start (StartCanceled after Cancel); then nothing is recorded. */
 export async function startRecording(title: string): Promise<string> {
-  const s = useRecorder.getState()
-  if (s.id || s.starting) throw new Error('A meeting is already being recorded.')
+  if (current) throw new Error('A meeting is already being recorded.')
+  const session: Session = { id: '', t0: 0, tracks: [], over: false, lostMs: 0 }
+  current = session
   useRecorder.setState({ starting: true })
   const others = canHearOthers()
-  let id: string | null = null
+  const you = new Track('you', session)
+  const them = new Track('others', session)
+  session.tracks = others ? [you, them] : [you]
+  const stillOn = () => {
+    if (session.over) throw new StartCanceled('The recording was stopped before it began.')
+  }
+  let sound: MediaStream | null = null
   try {
     // ask for the sound first: without it there is no meeting to begin
-    const sound = others ? await computerSound() : null
-    let mic: MicCapture | null = null
-    try {
-      const t0 = performance.now()
-      const level = (name: MeetingTrack, value: number) =>
-        useRecorder.setState((st) => ({ levels: { ...st.levels, [name]: Math.max(value, st.levels[name] * 0.9) } }))
-      let you: Track | null = null
-      let them: Track | null = null
-      mic = await startMic((pcm, l) => {
-        you?.push(pcm)
-        level('you', l)
+    if (others) sound = await computerSound()
+    stillOn()
+    you.capture = await startMic((pcm, l) => {
+      if (session.id) you.push(pcm)
+      if (!session.over) level('you', l)
+    })
+    stillOn()
+    session.id = (await api.meetings.begin(title, others)).id
+    session.t0 = performance.now()
+    stillOn()
+    if (sound) {
+      them.capture = await streamPcm(sound, (pcm, l) => {
+        them.push(pcm)
+        if (!session.over) level('others', l)
       })
-      id = (await api.meetings.begin(title, others)).id
-      you = new Track('you', id, t0, clear)
-      you.capture = mic
-      tracks = [you]
-      if (sound) {
-        them = new Track('others', id, t0, clear)
-        tracks.push(them)
-        them.capture = await streamPcm(sound, (pcm, l) => {
-          them?.push(pcm)
-          level('others', l)
-        })
-      }
-    } catch (err) {
-      mic?.stop()
-      sound?.getTracks().forEach((t) => t.stop())
-      throw err
+      stillOn()
     }
   } catch (err) {
-    clear()
-    if (id) void api.meetings.remove(id).catch(() => undefined)
+    clear(session)
+    sound?.getTracks().forEach((t) => t.stop())
+    if (session.id) void api.meetings.remove(session.id).catch(() => undefined)
     throw err
   }
-  useRecorder.setState({ id, startedAt: Date.now(), starting: false })
-  return id
+  useRecorder.setState({ id: session.id, startedAt: Date.now() - (performance.now() - session.t0), starting: false })
+  return session.id
+}
+
+/** Cancel in the dialog, while the sound or the microphone is still being asked for. */
+export function cancelStarting(): void {
+  if (current && useRecorder.getState().starting) clear(current)
 }
 
 export async function stopRecording(): Promise<void> {
-  const { id, stopping } = useRecorder.getState()
-  if (!id || stopping) return
+  const session = current
+  if (!session || !useRecorder.getState().id || useRecorder.getState().stopping) return
   useRecorder.setState({ stopping: true })
   try {
-    await Promise.all(tracks.map((t) => t.finish()))
-    await api.meetings.stop(id)
+    await Promise.all(session.tracks.map((t) => t.finish()))
+    await api.meetings.stop(session.id, Math.round(session.lostMs))
   } finally {
-    clear()
+    clear(session)
   }
 }
 
-/** The engine says which meeting is recorded now: when it isn't ours any more, both streams end. */
-export function meetingEnded(recording: string | null): void {
-  const { id, stopping } = useRecorder.getState()
-  if (id && id !== recording && !stopping) clear()
+/** The engine ended a meeting. When it is the one recorded here, both streams end. */
+export function meetingEnded({ id, recording }: MeetingsUpdated): void {
+  if (current && current.id === id && recording !== id && !useRecorder.getState().stopping) clear(current)
 }

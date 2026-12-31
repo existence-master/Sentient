@@ -32,6 +32,7 @@ import type {
   BrowserProfilePatch,
   BrowserProfiles,
   BrowserStatus,
+  RecordedSkill,
   Channel,
   ChannelPairing,
   ClaudeCodeStatus,
@@ -888,6 +889,10 @@ export const api = {
     updateProfile: (name: string, patch: BrowserProfilePatch) => http.patch<BrowserProfiles>(`/api/browser/profiles/${enc(name)}`, patch),
     deleteProfile: (name: string) => http.delete<BrowserProfiles>(`/api/browser/profiles/${enc(name)}`),
     close: () => http.post<BrowserStatus>('/api/browser/close'),
+    /** Opens a window where the user does a task once while Sentient writes down the steps (#166). */
+    startRecording: (url?: string, profile?: string) => http.post<BrowserStatus>('/api/browser/recording', { ...(url ? { url } : {}), ...(profile ? { profile } : {}) }),
+    saveRecording: (about: string) => http.post<RecordedSkill>('/api/browser/recording/save', { about }),
+    discardRecording: () => http.delete<BrowserStatus>('/api/browser/recording'),
     screenshotUrl: (bust?: number) => authedUrl('/api/browser/screenshot', { t: bust })
   },
 
@@ -981,10 +986,11 @@ export const api = {
     begin: (title: string, others: boolean) => http.post<MeetingDetail>('/api/meetings', { title, others }),
     audio: (id: string, track: MeetingTrack, atMs: number, pcm: ArrayBuffer) =>
       request<{ recording: boolean }>('POST', `/api/meetings/${id}/audio`, { query: { track, at_ms: atMs }, body: pcm }),
-    stop: (id: string) => http.post<MeetingDetail>(`/api/meetings/${id}/stop`, {}),
+    /** `missedMs`: sound that was recorded and never reached the engine. */
+    stop: (id: string, missedMs = 0) => http.post<MeetingDetail>(`/api/meetings/${id}/stop`, { missed_ms: missedMs }),
     rename: (id: string, title: string) => http.patch<MeetingDetail>(`/api/meetings/${id}`, { title }),
     writeNotes: (id: string) => http.post<MeetingDetail>(`/api/meetings/${id}/notes`, {}),
-    makeTask: (id: string, index: number) => http.post<Task>(`/api/meetings/${id}/actions/${index}/task`, {}),
+    makeTask: (id: string, actionId: string) => http.post<Task>(`/api/meetings/${id}/actions/${actionId}/task`, {}),
     remove: (id: string) => http.delete<{ removed: boolean }>(`/api/meetings/${id}`)
   },
 

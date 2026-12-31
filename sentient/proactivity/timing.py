@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
@@ -25,6 +24,7 @@ _BULK_RE = re.compile(
 )
 _LINK_RE = re.compile(r"(https?://[^/\s?#]+)\S*", re.IGNORECASE)
 _ANSWER_RE = re.compile(r"\b(now|wait)\b", re.IGNORECASE)
+_INSTANCE_RE = re.compile(r"^(.+)_\d{8}(?:T\d{6}Z)?$")
 _DUE_KEYS = ("deadline", "due_at", "due", "due_date")
 
 
@@ -134,12 +134,37 @@ def reads_like_bulk(item: dict) -> bool:
 
 
 def moved(item: dict) -> bool:
-    """A changed calendar event starts at another time than before."""
-    return _instant(item.get("start")) != _instant((item.get("changed_from") or {}).get("start"))
+    """A changed calendar event starts at another time than before (or its recurrence rule changed)."""
+    old = item.get("changed_from") or {}
+    if item.get("recurrence") or old.get("recurrence"):
+        cur_start = item.get("series_start") or item.get("start")
+        old_start = old.get("series_start") or old.get("start")
+        return _instant(cur_start) != _instant(old_start) or (item.get("recurrence") or []) != (old.get("recurrence") or [])
+    return _instant(item.get("start")) != _instant(old.get("start"))
 
 
 def is_cancelled(item: dict) -> bool:
     return str(item.get("status") or "").lower() == "cancelled"
+
+
+def calendar_series_id(item: dict) -> str | None:
+    """Series id of a recurring calendar instance (explicit ``recurring_event_id`` or Google's ``<id>_YYYYMMDD...``)."""
+    if item.get("recurring_event_id"):
+        return str(item["recurring_event_id"]).strip() or None
+    eid = str(item.get("id") or "").strip()
+    m = _INSTANCE_RE.match(eid)
+    return m.group(1) if m else None
+
+
+def calendar_group_key(item: dict) -> str | None:
+    """Grouping key for calendar changes arriving together: same series, else same organizer, else same title."""
+    if sid := calendar_series_id(item):
+        return f"series:{sid}"
+    if org := str(item.get("organizer_email") or "").strip().lower():
+        return f"organizer:{org}"
+    if title := " ".join(str(item.get("summary") or "").lower().split()):
+        return f"summary:{title}"
+    return None
 
 
 def _subject(item: dict) -> str:
@@ -161,8 +186,17 @@ def fingerprint(item: dict, kind: str) -> str:
     subject or its words. The same message sent again has the same fingerprint, also when its links carry other tracking
     codes (only a link's site counts)."""
     if kind == "gcalendar":
-        parts: Iterable[Any] = (item.get("summary"), _instant(item.get("start")), _instant(item.get("end")), item.get("location"),
-                                "cancelled" if is_cancelled(item) else "")
+        recurrence = ",".join(str(r) for r in (item.get("recurrence") or ()))
+        # Repeating meetings hash their original series start/end and rule so natural rollover past today's occurrence
+        # does not look like a move; non-recurring events keep the exact 5-part tuple so stored dismissals stay valid.
+        start_val = (item.get("series_start") or item.get("start")) if recurrence else item.get("start")
+        end_val = (item.get("series_end") or item.get("end")) if recurrence else item.get("end")
+        parts: list[Any] = [
+            item.get("summary"), _instant(start_val), _instant(end_val), item.get("location"),
+            "cancelled" if is_cancelled(item) else "",
+        ]
+        if recurrence:
+            parts.append(recurrence)
     else:
         words = _LINK_RE.sub(r"\1", str(item.get("body") or item.get("snippet") or item.get("summary") or ""))
         parts = (item.get("sender_email") or item.get("from"), _subject(item), words)

@@ -370,7 +370,8 @@ export function SchemaForm({
   filter = '',
   exclude = [],
   include,
-  footer
+  footer,
+  quiet = false
 }: {
   section: string
   title?: ReactNode
@@ -380,6 +381,8 @@ export function SchemaForm({
   /** Only these field paths (in schema order); fields missing from the schema are skipped. */
   include?: string[]
   footer?: ReactNode
+  /** Another form on the same page says so when the search finds nothing. */
+  quiet?: boolean
 }) {
   const schema = useConfigSchema()
   const editor = useConfigEditor()
@@ -406,7 +409,7 @@ export function SchemaForm({
     .filter((g) => g.fields.length)
 
   if (!groups.length) {
-    return q ? <p className="px-1 text-sm text-fg-subtle">No matching settings here.</p> : null
+    return q && !quiet ? <p className="px-1 text-sm text-fg-subtle">No matching settings here.</p> : null
   }
 
   return (

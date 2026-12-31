@@ -1443,6 +1443,30 @@ export interface BrowserStatus {
   profile?: string
   /** True while connected to a browser the user started (an `attach` profile). */
   attached?: boolean
+  /** A task the user is showing, or showed and hasn't saved or discarded yet (#166). */
+  recording?: BrowserRecording | null
+}
+
+export interface BrowserRecording {
+  /** False once the user closed the window or the time ran out: the steps wait to be saved. */
+  active: boolean
+  /** A skill is being made of it. */
+  saving?: boolean
+  /** What was seen so far, in plain words. */
+  steps: string[]
+  warnings: string[]
+  profile: string
+  max_minutes: number
+}
+
+/** `POST /api/browser/recording/save`: the skill made from a shown task, waiting in Skills for review. */
+export interface RecordedSkill {
+  name: string
+  description: string
+  verdict: VetVerdict
+  steps: string[]
+  inputs: { name: string; label: string; example: string }[]
+  warnings: string[]
 }
 
 export type BrowserProfileKind = 'launch' | 'attach'
@@ -2592,7 +2616,7 @@ export interface SkillVetting {
   programs: string[]
   hash: string
   scanner: string
-  source: 'link' | 'hermes' | 'learn' | string | null
+  source: 'link' | 'hermes' | 'learn' | 'shown' | string | null
   /** The web address or Hermes folder it came from (for `learn`: the page, file or folder it was learned from). */
   origin: string | null
   imported_at?: ISODate
@@ -2909,6 +2933,8 @@ export type VoiceClientMessage =
   | { type: 'stop' }
 
 export interface VoiceAudioMetrics {
+  /** Silence that ended what the user said, before the other times start. */
+  wait_ms?: number
   audio_ms?: number
   stt_ms?: number
   first_token_ms?: number
@@ -2924,6 +2950,8 @@ export type VoiceServerMessage =
   /** Followed by one binary frame: a complete PCM16 mono WAV for this sentence. */
   | { type: 'audio'; format: 'wav'; sentence_index: number; text: string; session_id?: string }
   | { type: 'audio_end'; session_id?: string; sentences?: number; metrics?: VoiceAudioMetrics; interrupted?: boolean; reason?: 'client' | 'barge_in' | 'cancelled' }
+  /** The user talks over a reply whose turn is over but which is still playing: stop the sound. */
+  | { type: 'audio_stop'; session_id?: string; reason: 'barge_in' }
   /** `code: "mic_stopped"`: the microphone was turned off from the indicator (#170); the socket closes next. */
   | { type: 'error'; message: string; recoverable?: boolean; session_id?: string; code?: string }
   | ApprovalAckEvent
@@ -3448,6 +3476,7 @@ export type MeetingTrack = 'you' | 'others'
 export type MeetingStatus = 'recording' | 'transcribing' | 'summarizing' | 'ready' | 'stopped'
 
 export interface MeetingAction {
+  id: string
   what: string
   /** "You", a name that was said, or empty. */
   who: string
@@ -3466,6 +3495,8 @@ export interface Meeting {
   minutes: number | null
   /** False when only the microphone was recorded. */
   others: boolean
+  /** The paired device that recorded it (#171); null: this computer. */
+  device: string | null
   summary: string
   decisions: string[]
   actions: MeetingAction[]
@@ -3482,7 +3513,12 @@ export interface MeetingsOverview {
   meetings: Meeting[]
   recording: string | null
   /** The model that writes the notes, and whether it runs on this computer. */
-  notes_model: { model: string; here: boolean }
+  notes_model: {
+    model: string
+    here: boolean
+    /** Backup models in the cloud, which get the text when `model` fails. */
+    cloud_backups: string[]
+  }
 }
 
 export interface MeetingsUpdated {

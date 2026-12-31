@@ -60,7 +60,7 @@ from sentient.agent.approvals import ApprovalBroker
 from sentient.agent.chat_rules import WAIT_S, pending_asks, standing_text
 from sentient.agent.prompt import build_system_prompt, frame_api_request, mark_outside
 from sentient.agent.sources import AnswerSources
-from sentient.agent.toolselect import ToolSelector, is_local_model
+from sentient.agent.toolselect import ToolSelector, is_local_model, tools_of_last_turn
 from sentient.app_names import clean_app_name, framed_app_name
 from sentient.config.schema import SentientConfig
 from sentient.files.extract import extract_text, is_image
@@ -204,6 +204,7 @@ REPEAT_NUDGE = (
 # Incognito chats (#154): tools that would keep something from the chat are never offered or run, and the model is
 # told so it does not promise to remember. Without ``chat.incognito_uses_memory`` the memory tools go too: that is the
 # turn's ``memory_allowed`` decision (#525). ``run_loop`` leaves both out of every run of the chat, helpers included.
+MAX_SKILL_TOOLS = 8  # tools a skill's text can add to a chat reply that wasn't offered them
 INCOGNITO_LEARNING_TOOLS = frozenset({"memory_remember", "skill_save"})
 # A /v1 turn while openai_api.allow_memory is off (#479) is a turn without memory (``Agent.memory_allowed``), so
 # ``MEMORY_TOOLS`` (memory_forget included) are left out of it and of everything it starts, in code. memory_remember
@@ -1002,6 +1003,7 @@ class Agent:
         repeat_nudge: bool = False,
         fallback: bool = False,
         interrupt: Callable[[], bool] | None = None,
+        skill_tools: bool = False,
     ) -> AsyncIterator[AgentEvent]:
         """Stream a tool-calling conversation. Mutates ``messages`` and fills ``result``.
 
@@ -1026,6 +1028,9 @@ class Agent:
         With ``repeat_nudge`` (chat) the model is first told once to try something else, and a stop ends
         the turn with a plain reply instead of an error. Yields everything except ``Done``.
 
+        ``skill_tools``: ``tool_names`` is a guess at what the message needs (``ToolSelector``), not a limit, so a skill
+        read in this run adds the tools its text names (#166).
+
         With ``fallback`` (a chat's own model, #312), a ``model`` that fails before it says anything is replaced by the
         role's own model for the rest of the run, and a ``Notice`` says so once.
         """
@@ -1038,10 +1043,7 @@ class Agent:
             # whoever built the list (a chat turn, a helper, a task), a run is never offered more than its turn
             # (#525): nothing that would keep something from an incognito chat (#154), and no memory tools without
             # memory. A call made anyway is refused as not offered, and the tools themselves refuse too.
-            names = tool_names if tool_names is not None else [t.name for t in self.registry.tools()]
-            if ctx.incognito:
-                names = [n for n in names if n not in INCOGNITO_LEARNING_TOOLS]
-            tool_names = names if ctx.memory_allowed else without_memory_tools(names)
+            tool_names = self._allowed_here(tool_names if tool_names is not None else [t.name for t in self.registry.tools()], ctx)
         tools = self.registry.openai_schemas(tool_names) or None
         result.tool_result_limit = await self.tool_result_limit(role, model)
         rounds = max_rounds or self.config.models.max_tool_rounds
@@ -1246,6 +1248,10 @@ class Agent:
                 return
             # a delete for good becomes its app's trash version unless the user asked for it to be permanent (#142);
             # swapped before the call is saved, so the transcript, approvals and second look all see the trash call
+            for i, tc in enumerate(tool_calls):
+                tool = self.registry.get(tc.name)
+                if tool is not None and tool.fill_fn is not None and (args := tool.fill_fn(tc.arguments, ctx)) is not None:
+                    tool_calls[i] = ToolCall(id=tc.id, name=tc.name, arguments=args)
             made.update(_call_key(tc.name, tc.arguments) for tc in tool_calls)
             swapped = self._prefer_trash(tool_calls, messages, ctx)
             if swapped and tool_names is not None:
@@ -1338,6 +1344,11 @@ class Agent:
                     res, is_error, _ms = p.outcome or (None, True, 0)
                     if p.tool is not None and p.preset is None and not is_error and not _error_text(res):
                         result.findings.append((p.tc.name, untrusted_source(p.tool, self.registry), res))
+                        if skill_tools and tool_names is not None and p.tc.name == "skill_view" and isinstance(res, dict):
+                            more = self._tools_named_in(str(res.get("body") or ""), ctx, tool_names)
+                            if more:
+                                tool_names = [*tool_names, *more]
+                                tools = self.registry.openai_schemas(tool_names) or None
             ruled = next((p for p in plans if p.rule_stop), None)
             if ruled is not None:  # an "ask" rule and nobody to ask: end the run and say why
                 assert ruled.preset is not None
@@ -1443,7 +1454,7 @@ class Agent:
             if refusal:
                 return _CallPlan(tc=tc, tool=None, preset=({"error": refusal}, True, 0))
         if tool is None or not (tool_names is None or tc.name in tool_names):
-            return _CallPlan(tc=tc, tool=None, preset=({"error": f"unknown tool {tc.name}"}, True, 0))
+            return _CallPlan(tc=tc, tool=None, preset=({"error": self._unknown_tool(tc.name, tool_names)}, True, 0))
         plan = _CallPlan(tc=tc, tool=tool, risk=tool.risk, level=rule)
         if "_raw" in tc.arguments and len(tc.arguments) == 1:
             plan.preset = self._raw_arguments_error(tool, tc)
@@ -2339,7 +2350,8 @@ class Agent:
                         recent_plugins.add(t.plugin)
             try:
                 tool_names = await self.tool_selector.select(
-                    user_text, model=turn_model or self.llm.model_for(role), recent_plugins=recent_plugins
+                    user_text, model=turn_model or self.llm.model_for(role), recent_plugins=recent_plugins,
+                    last_tools=tools_of_last_turn(history, self.registry),
                 )
             except Exception as exc:  # selection must never break a turn
                 log.warning("tool selection failed, offering all tools: %s", exc)
@@ -2364,6 +2376,7 @@ class Agent:
             async for event in self.run_loop(
                 messages, ctx, result=result, role=role, model=turn_model, tool_names=tool_names,
                 persist=persist, source="chat", ev=ev, steer=steer, repeat_nudge=True, fallback=chat_model is not None,
+                skill_tools=True,
             ):
                 if isinstance(event, TextDelta):
                     partial += event.text
@@ -2858,6 +2871,25 @@ class Agent:
             True,
             0,
         )
+
+    @staticmethod
+    def _allowed_here(names: list[str], ctx: ToolContext) -> list[str]:
+        if ctx.incognito:
+            names = [n for n in names if n not in INCOGNITO_LEARNING_TOOLS]
+        return names if ctx.memory_allowed else without_memory_tools(names)
+
+    def _tools_named_in(self, text: str, ctx: ToolContext, offered: list[str]) -> list[str]:
+        """The tools a skill's text names that aren't ``offered`` yet, at most ``MAX_SKILL_TOOLS``: those the user turned
+        off stay off."""
+        visible = {t.name for t in self.registry.tools()} - set(offered)
+        return self._allowed_here([w for w in dict.fromkeys(re.findall(r"\w+", text)) if w in visible], ctx)[:MAX_SKILL_TOOLS]
+
+    def _unknown_tool(self, name: str, offered: Any) -> str:
+        """The refusal of a tool that isn't there. Small models call a skill by its name as if it were one."""
+        reads = self.skills is not None and (offered is None or "skill_view" in offered)
+        skill = self.skills.get(name.strip().lower().replace("_", "-")) if reads else None
+        hint = f'. "{skill.name}" is a skill: call skill_view with name "{skill.name}", then do what it says' if skill else ""
+        return f"unknown tool {name}{hint}"  # the start is how others tell it from a tool that was removed (tools/rules.py)
 
     async def _run_tool(self, tc: ToolCall, ctx: ToolContext) -> tuple[Any, bool, int]:
         tool = self.registry.get(tc.name)

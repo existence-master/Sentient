@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from sentient.gateway.deps import AUTH, get_core
 from sentient.llm.locality import runs_here
@@ -18,6 +18,10 @@ device_router = APIRouter()  # the socket checks its own token
 class BeginBody(BaseModel):
     title: str = ""
     others: bool = True  # false: only the microphone is recorded
+
+
+class StopBody(BaseModel):
+    missed_ms: int = Field(0, ge=0)  # sound the client recorded and could not deliver
 
 
 class PatchBody(BaseModel):
@@ -39,9 +43,14 @@ async def list_meetings(request: Request):
     core = get_core(request)
     svc = core.meetings
     model = core.llm.model_for("primary")
+    # when the model fails its backups get the text, so the user has to know the ones that don't run here
+    backups = [] if core.config.models.local_only else core.config.models.fallbacks.get("primary", [])
     return {
         "meetings": await svc.overview(), "recording": svc.recording.id if svc.recording else None,
-        "notes_model": {"model": model, "here": runs_here(core.config, model)},
+        "notes_model": {
+            "model": model, "here": runs_here(core.config, model),
+            "cloud_backups": [m for m in backups if m != model and not runs_here(core.config, m)],
+        },
     }
 
 
@@ -83,9 +92,9 @@ async def add_audio(request: Request, meeting_id: str, track: str, at_ms: int):
 
 
 @router.post("/{meeting_id}/stop")
-async def stop_meeting(request: Request, meeting_id: str):
+async def stop_meeting(request: Request, meeting_id: str, body: StopBody | None = None):
     svc = get_core(request).meetings
-    await svc.end(meeting_id)
+    await svc.end(meeting_id, missed_ms=body.missed_ms if body else 0)
     return _found(await svc.get(meeting_id))
 
 
@@ -98,10 +107,10 @@ async def write_notes(request: Request, meeting_id: str):
         raise _refused(exc) from exc
 
 
-@router.post("/{meeting_id}/actions/{index}/task", status_code=201)
-async def make_task(request: Request, meeting_id: str, index: int):
+@router.post("/{meeting_id}/actions/{action_id}/task", status_code=201)
+async def make_task(request: Request, meeting_id: str, action_id: str):
     try:
-        return await get_core(request).meetings.make_task(meeting_id, index)
+        return await get_core(request).meetings.make_task(meeting_id, action_id)
     except MeetingError as exc:
         raise _refused(exc) from exc
 

@@ -59,7 +59,8 @@ def test_glasses_record_a_conversation_and_its_notes_appear(client):
     meeting = the_meeting(client)
     assert meeting["device"] == "Test Glasses" and meeting["others"] is False
     assert [ln["text"] for ln in meeting["lines"]] == ["I will send the price list on Friday.", "Great, thank you."]
-    assert meeting["actions"] == [{"what": "Send the price list", "who": "", "due": "Friday", "task_id": None}]
+    [action] = meeting["actions"]
+    assert (action["what"], action["who"], action["due"]) == ("Send the price list", "", "Friday")
 
 
 def test_a_lost_connection_goes_on_with_the_same_conversation(client):

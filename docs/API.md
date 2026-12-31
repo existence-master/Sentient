@@ -1835,7 +1835,7 @@ right away, as before, and suggestions already held are listed in Notifications 
 link only the site counts, because tracking codes differ in every copy). An event that moves back to a time the user
 dismissed has changed too. Events the user declined are left out.
 An event that moved to, from or within today or the next 12 hours, or was cancelled then, becomes a `calendar_change` suggestion written by
-code, and suggestions about how it was before expire (also when it is cancelled on a later day, which says nothing, or moved and nothing new is suggested). Only code gives the
+code, and suggestions about how it was before expire (also when it is cancelled on a later day, which says nothing: a suggestion about several events goes on about the others, without another alert; or moved and nothing new is suggested). Only code gives the
 types `calendar_change` and `dismissed_item_changed`; the model is never offered them.
 When a dismissed item really changed (the same event, email conversation, or sender and subject, with another
 fingerprint), code lets it back in: the reasoner's prompt leaves the dismissed suggestion out of what was already suggested
@@ -2506,7 +2506,8 @@ Server → client:
 - `{"type": "audio", "format": "wav", "sentence_index": 0, "text", "session_id"}` followed by one binary frame (a complete PCM16 mono WAV for that sentence or first clause; `text` is what is spoken, markdown/URLs/code removed)
 - with `audio_format: "pcm16"`: `{"type": "audio", "format": "pcm16", "sample_rate", "bytes", "frames", "sentence_index", "text", "session_id"}` followed by exactly `frames` binary frames of raw PCM16 mono (`bytes` in total)
 - the wake chime uses the same messages with `"earcon": true, "sentence_index": -1, "text": ""`
-- `{"type": "audio_end", "session_id", "sentences", "metrics": {audio_ms?, stt_ms?, first_token_ms?, first_sentence_ms?, first_tts_ms?, first_audio_ms?, tts_ms?, total_ms}}` after every turn, or once, early, as `{"type": "audio_end", "session_id", "interrupted": true, "reason": "client"|"barge_in"|"cancelled"}` when speech is cut short (at most one `audio_end` per turn; metrics are milliseconds from the end of the utterance)
+- `{"type": "audio_end", "session_id", "sentences", "metrics": {wait_ms?, audio_ms?, stt_ms?, first_token_ms?, first_sentence_ms?, first_tts_ms?, first_audio_ms?, tts_ms?, total_ms}}` after every turn, or once, early, as `{"type": "audio_end", "session_id", "interrupted": true, "reason": "client"|"barge_in"|"cancelled"}` when speech is cut short (at most one `audio_end` per turn; metrics are milliseconds from when the utterance was taken as over; `wait_ms` is the silence before that, so the user waited `wait_ms + first_audio_ms`)
+- `{"type": "audio_stop", "session_id", "reason": "barge_in"}`: the user talks over a reply whose turn is over (`audio_end` was sent) but which the client is still playing. Stop the sound and drop what is queued.
 - `{"type": "approval.ack", "approval_id", "resolved"}`
 - `{"type": "error", "message", "recoverable", "session_id?", "code?"}`; `code: "mic_stopped"` when the microphone was turned off from the indicator (section 24): the socket closes next
 
@@ -2514,8 +2515,10 @@ Behaviour:
 - Server VAD: RMS energy with an adaptive noise floor; `voice.vad_silence_ms` of silence ends an utterance, sounds shorter than `voice.vad_min_speech_ms` are ignored, utterances are cut at `voice.vad_max_utterance_s`.
 - Reply text is split into sentences as it streams; each sentence is synthesized as soon as it is complete, so the first audio arrives while the model is still writing. The first chunk of a reply may end at a clause boundary (comma, semicolon, colon, dash) once it is `voice.tts_first_clause_chars` long (default 40, 0 = sentences only).
 - Opening a session warms up STT and TTS in the background; `voice.preload_on_start` loads them when Sentient starts. Loaded models stay in memory; in the installed app until ten minutes without use, unless `voice.preload_on_start` is on.
-- `interrupt`, or ~300 ms of the user speaking while `state` is `speaking` (when `voice.barge_in` is on), stops synthesis and sending immediately; the model's text keeps streaming and is saved.
-- A new utterance (or `text`) while a turn is still running cancels it (`done` with `cancelled: true`, then the new `transcript`). An utterance that ends while the previous one is still being transcribed is merged with it.
+- `interrupt` stops synthesis and sending immediately; the model's text keeps streaming and is saved.
+- Talking over a reply (`voice.barge_in`) stops it when the words are the user's. The engine transcribes the first words as they are said and compares them with what the client is playing at that moment, so three things leave the reply alone and make no `transcript`: Sentient's own voice from the speakers, a backchannel ("mhm", "yeah, okay", except as the answer to a question) and a noise without words. Clients should turn the reply down while the microphone is loud, and stop it only on `audio_stop`, an interrupted `audio_end` or a new `transcript`. The engine assumes sentences play one after another from when they are sent.
+- A new utterance (or `text`) while a turn is still running cancels it (`done` with `cancelled: true`, then the new `transcript`), unless it is one of the three above. An utterance that ends while the previous one is still being transcribed is merged with it.
+- An utterance that stops mid-thought ("Remind me to call Ana and") waits up to `voice.unfinished_wait_ms` (default 1500, 0 = never) for the rest, and both become one `transcript`. Push-to-talk never waits.
 - On `approval_request` the assistant also says "I need your approval to use <tool>. Say yes or no."; a spoken yes/no (or `approval.respond`) answers it. Other speech cancels the turn and starts a new one.
 - If the socket drops mid-turn, speech stops but the reply finishes so the transcript is persisted.
 - The microphone counts as live (section 24) from the first audio frame until 1.5 s without one, `end_utterance` or
@@ -3050,7 +3053,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     its tabs stay open. `browser_switch_tab` refuses a tab on a blocked or not-allowed site (it is left as it is).
   - One profile is open at a time. A tool call uses the run's profile (`ctx.extra["browser_profile"]`), else
     `default`, switching if another profile is open: profiles are signed in as different people, so a chat or run
-    that picked none never keeps using a profile another run left open. The run's profile is the task's `browser_profile` when a task run starts, and is
+    that picked none never keeps using a profile another run left open. A chat that was the last to use the open profile
+    goes on in it with its next message ("yes, go ahead"), until it opens another address with `browser_open`. The run's profile is the task's `browser_profile` when a task run starts, and is
     replaced by a skill's `browser_profile` when `skill_view` reads it and by a `profile` argument (the latest wins,
     for the rest of that chat turn or run). Switching closes the open one cleanly first, except a window the user opened
     with `POST /api/browser/open` (signing in): then the call returns `{error}` asking the user to close it. An unknown
@@ -3108,7 +3112,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     PIN, bank/ID-number and secret-key fields (type, autocomplete, name/id/label heuristics) and text containing a card
     number, telling the model to ask the user to use Open browser.
   - `browser_select(ref, option)` write (label, then value, then index) → `{ok, selected, in, url}`.
-  - `browser_press(key)` write (`send` for Enter under the same rules as submit; friendly names like `enter`, `esc`,
+  - `browser_press(key)` write (`send` for Enter under the same rules as submit, and for Enter or space on a button or link under the rules of `browser_click`; friendly names like `enter`, `esc`,
     `page down`, `ctrl+a`) → `{ok, pressed, url}`.
   - `browser_scroll(direction="down")` read (`down|up|top|bottom|left|right`) → `{ok, scrolled, from_top, more_below}`.
   - `browser_back()` read → `{ok, url, title}`; `browser_tabs(profile="")` read → `{profile, tabs: [{index, url, title, active}]}`;
@@ -3116,14 +3120,38 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   - `browser_extract(question="")` read → `{url, title, content, question?, truncated?}`: readable main text without
     nav/header/footer/scripts, capped at `browser.max_extract_chars`; with a question, the most related paragraphs are kept.
   - `browser_screenshot()` read → `{file: "outputs/browser/screenshot-....png", url, title}` (name usable with `/api/files`).
+  - `browser_replay(skill, inputs={}, from_step=1)` write (`read` without a known skill, when it only returns an error): does a task the user showed once again (below) → `{done: true,
+    steps, url, page, recorded_values_used?}`, or it stops at a step: `{paused, step, then, page}` before a click or an Enter
+    that would be `send` (it never does those itself, unless `browser.confirm_purchases` is off: `paused` names the `browser_click` or `browser_press` to call, which asks
+    the user), `{error, step, then, page}` when a step's element isn't there or can't be told apart, or `{error, needs_user,
+    step, then}` where the user has to sign in or fill in a private field. `then` says how to go on (`from_step`). Without `skill` it does nothing and, after a stop in the same chat or task run, repeats that `then`. When the user allowed the step it paused at and it was done, the engine puts the arguments of that `then` in before the call is saved and approved. An unknown
+    input, or a placeholder such as `<To>`, is an error. Counts as typing for the outside-content rules (ADR 0018).
   - `browser_close()` read → `{ok, message}`: closes the whole browser, or disconnects from an attached one (it reopens
     on the next tool call).
 - Signing in is always done by the user: `POST /api/browser/open` `{url?, profile?}` closes the hidden browser and
   relaunches the profile (default: the open one, else `default`) as a visible window at `url` (default: the page the
   assistant was on). For an `attach` profile it connects and opens `url` in Sentient's tab. When the user closes that
   window, the next tool call relaunches hidden.
-- `GET /api/browser/status` → `{available, running, engine: "msedge"|"chrome"|"chromium"|null, headless, tabs: [{index, url, title, active}], error, profile, attached}`
+- `GET /api/browser/status` → `{available, running, engine: "msedge"|"chrome"|"chromium"|null, headless, tabs: [{index, url, title, active}], error, profile, attached,
+  recording: {active, saving, steps: [text], warnings: [text], profile, max_minutes}|null}`
   (`profile`: the open profile, `default` when closed; `engine` is `null` while attached).
+- **Showing a task (#166, [ADR 0038](adr/0038-tasks-shown-once-in-the-browser.md)).** The user does a task once in a visible window;
+  Sentient writes down the steps and makes a skill of them.
+  - `POST /api/browser/recording` `{url?, profile?}` → status with `recording.active: true` (409 like `/open`, or when one is
+    already running). Until it ends, browser tools and `POST /api/browser/open` are refused with a plain reason.
+    `browser.updated` is sent after every step. It ends by itself after 10 minutes, at 150 steps or when the user closes the
+    window; the steps then wait (`active: false`) to be saved or discarded. They are only in memory until then.
+  - `POST /api/browser/recording/save` `{about?}` → `{name, description, verdict, steps: [text], inputs: [{name, label,
+    example}], warnings}` (409 `{detail}` when nothing was recorded, there is nothing to repeat or it is being saved already). The skill waits in
+    pending with tag `shown`, the recording's `browser_profile`, a `skill_imports` record with `source: "shown"`, and a
+    `replay.json`: `{version: 1, start_url, inputs, steps: [{do: "open"|"click"|"type"|"choose"|"check"|"press"|"back"|"tab"|
+    "sign_in"|"user", target?, ...}]}`. Every text typed and option chosen is an input whose `example` is the recorded value;
+    a later name that contains it follows the input (`Trains to {to}`). The model (role `fast`) only names the skill and
+    never sees the typed values. Evolution log `skill_learned {source: "shown", steps, ...}`.
+  - `DELETE /api/browser/recording` → status. Forgets the steps.
+  - Never recorded: anything in a password, card, one-time-code, PIN, bank/ID-number or secret-key field or in a form with a
+    password field (the value doesn't leave the page), card and ID numbers typed elsewhere, and sign-in parameters of
+    addresses. Not repeatable, and said so in `warnings`: embedded frames of other sites and picking a file.
 - `POST /api/browser/open` `{url?, profile?}` → status (409 `{detail}` when the browser is off, missing, the profile is
   unknown, the URL is blocked or it cannot start or attach); `POST /api/browser/close` → status (attached: disconnects);
   `GET /api/browser/screenshot` → `image/jpeg` (409 when not running).
@@ -4391,12 +4419,12 @@ written to disk. After the recording the `primary` model writes the notes.
 - **Meeting** `{id, title, status, started_at, ended_at, minutes, others, device, summary, decisions: [str], actions:
   [MeetingAction], missed_seconds, error}`. `status`: `recording`, `transcribing` (the rest of the speech becomes
   text), `summarizing` (the model writes), `ready`, or `stopped` (no notes; `error` says why in a plain sentence and the
-  transcript so far is kept). `others: false`: only the microphone was recorded. `missed_seconds`: speech that could
-  not be turned into text.
+  transcript so far is kept). `others: false`: only the microphone was recorded. `missed_seconds`: sound
+  that was lost or could not be turned into text.
   With one microphone it heard everybody, so who said a line isn't known: the lines have no speaker for the model and on
-  screen, and an action has a name only when a line about it says that
-  name.
-- **MeetingAction** `{what, who, due, task_id}`. `who` is `"You"`, a name that was said, or empty; `due` is the day or time
+  screen, and an action has a name only when the line
+  that says most of it also says the name.
+- **MeetingAction** `{id, what, who, due, task_id}`. Notes written again keep the `id` of an action that is still the same. `who` is `"You"`, a name that was said, or empty; `due` is the day or time
   that was said, or empty. Checked in code: an action item or decision that shares fewer than half of its words with the
   transcript is dropped, and a name or date nobody said is emptied.
 - `device`: the paired device that recorded it (its name), null for this computer.
@@ -4404,20 +4432,24 @@ written to disk. After the recording the `primary` model writes the notes.
   records one microphone, so `others` is false. Removing the device ends its recording.
 - **MeetingDetail**: Meeting plus `lines: [{track: "you"|"others", at_ms, text}]`. Without headphones the microphone
   hears the call too; a `you` line that repeats what `others` said at that moment is removed before the notes are written.
-- `GET /api/meetings` → `{meetings: [Meeting], recording: id|null, notes_model: {model, here}}`, newest first. `here`:
-  the model that writes the notes runs on this computer.
+- `GET /api/meetings` → `{meetings: [Meeting], recording: id|null, notes_model: {model, here,
+  cloud_backups: [model]}}`, newest first. `here`: the model that writes the notes runs on this computer. `cloud_backups`:
+  the models that get the text when it fails and don't run here (empty with Local only on).
 - `POST /api/meetings` `{title?, others?: true}` → 201 MeetingDetail, recording. 409 while another one is recorded or
   Sentient is stopped.
 - `POST /api/meetings/{id}/audio?track=you|others&at_ms=` with raw 16 kHz mono PCM16 as the body → `{recording: true}`.
   `at_ms` is where the piece starts in the meeting. At most one minute at once (413). 409 when this meeting is not being
-  recorded (any more): the client turns its microphone off.
-- `POST /api/meetings/{id}/stop` → MeetingDetail. Not an error when it already ended.
+  recorded (any more): the client turns its microphone off. A piece with the same `at_ms` as the one before it is the same
+  piece sent again, and is ignored.
+- `POST /api/meetings/{id}/stop` `{missed_ms?}` → MeetingDetail. `missed_ms`: sound the client recorded and couldn't
+  deliver; it counts in `missed_seconds`. Not an error when it already ended.
 - `GET /api/meetings/{id}` → MeetingDetail. `PATCH` `{title}` renames it (the notes keep that name). `DELETE` →
   `{removed: true}`, also while it is recorded.
 - `POST /api/meetings/{id}/notes` → 202 MeetingDetail: write the notes again from the transcript. 409 while busy.
-- `POST /api/meetings/{id}/actions/{index}/task` → 201 Task. The words are other people's, so the task is treated like one
+- `POST /api/meetings/{id}/actions/{action_id}/task` → 201 Task. 404 when the notes no longer have it. The words are other people's, so the task is treated like one
   an MCP app asked for (`source: "meeting"`): never refined, its plan always waits for approval, and its runs count as
-  having read outside content. 409 when the item already has a task.
+  having read outside content. 409 when the item already has a task;
+  deleting that task frees the item again.
 - **What ends a recording:** Stop, Turn off in the microphone indicator (section 24, `"Recording a meeting"`), Stop everything
   (no notes are written then), 45 seconds without audio (the app that recorded is gone), `meetings.max_hours`, or over
   two hours of speech still waiting to become text.

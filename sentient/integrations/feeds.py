@@ -211,6 +211,10 @@ class FeedEngine:
         """Forget the cursor (next sync re-baselines from now). Used on connect/disconnect."""
         await self.app.store.execute("DELETE FROM integration_feed_state WHERE source = ?", (source,))
         self._failures.pop(source, None)
+        p = self.mgr.plugin(source)
+        on_reset = getattr(p, "on_feed_reset", None)
+        if callable(on_reset):
+            await on_reset(self.mgr)
 
     async def record_success(self, source: str, *, cursor: str | None, emitted: int = 0, note: str | None = None,
                              started_at: str | None = None) -> dict:
@@ -252,6 +256,10 @@ class FeedEngine:
             except Exception as exc:
                 return await self.record_failure(source, exc)
             kept = await self.emit(source, "feed", batch.items) if batch.items else []
+            if batch.seen_keys and not self.app.stopped:
+                await self.claim(source, batch.seen_keys, "feed")
+            if batch.on_delivered is not None and not self.app.stopped:
+                await batch.on_delivered()
             await self.record_success(source, cursor=batch.cursor, emitted=len(kept), note=batch.note,
                                       started_at=started)
             return {"ok": True, "emitted": len(kept), "rebaselined": batch.rebaselined}
@@ -278,6 +286,18 @@ class FeedEngine:
         await self.app.store.execute("DELETE FROM integration_seen WHERE seen_at < ?", (cutoff,))
 
     # ------------------------------------------------------------------ shared seen record + source.items
+    async def seen(self, source: str, keys: list[str]) -> set[str]:
+        """Return the subset of ``keys`` already recorded in ``integration_seen`` for ``source``."""
+        unique = list(dict.fromkeys(k for k in keys if k))
+        if not unique:
+            return set()
+        placeholders = ",".join("?" * len(unique))
+        rows = await self.app.store.fetchall(
+            f"SELECT item_key FROM integration_seen WHERE source = ? AND item_key IN ({placeholders})",
+            (source, *unique),
+        )
+        return {str(r["item_key"]) for r in rows}
+
     async def claim(self, source: str, keys: list[str], origin: str) -> set[str]:
         """Record keys as emitted; returns the ones that were not seen before."""
         db = self.app.store.db
