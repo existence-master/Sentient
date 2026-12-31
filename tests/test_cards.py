@@ -23,7 +23,7 @@ async def app(config, isolated_home):
 
 def test_what_a_frame_may_do():
     policy = cards.frame_headers([], [])["Content-Security-Policy"]
-    assert "sandbox allow-scripts;" in policy and "default-src 'none'" in policy and "connect-src 'none'" in policy
+    assert "sandbox allow-scripts allow-forms;" in policy and "form-action 'none'" in policy and "default-src 'none'" in policy and "connect-src 'none'" in policy
     assert "http" not in policy and "allow-same-origin" not in policy
     policy = cards.frame_headers(["wss://live.example", "https://x.example/path", "http://y.example"], ["https://cdn.example:8443", "wss://z.example"])
     policy = policy["Content-Security-Policy"]
@@ -78,6 +78,17 @@ async def test_only_in_the_window(app):
     tool = app.registry.get("show_card")
     for ctx in (app.agent.tool_context("s", "telegram"), app.agent.tool_context(None, "desktop")):
         assert "error" in await tool.call(ctx, {"title": "x", "html": "<p>x</p>"})
+
+
+async def test_a_diagram_is_written_instead(app, monkeypatch):
+    monkeypatch.setattr("sentient.cards.CardReports.wait.__defaults__", (0.01,))
+    tool = app.registry.get("show_card")
+    ctx = app.agent.tool_context("s", "desktop")
+    monkeypatch.setattr("sentient.tools.base.current_call", lambda: ("c1", None))
+    for title, html in (("Making_Tea_Flowchart", "<svg></svg>"), ("Tea", "<pre class='mermaid'>graph TD</pre>")):
+        assert "```mermaid" in (await tool.call(ctx, {"title": title, "html": html}))["error"]
+    for title, html in (("Bar chart", "<svg></svg>"), ("Venn diagram to play with", "<input type=range><svg></svg>")):
+        assert (await tool.call(ctx, {"title": title, "html": html}))["shown"]
 
 
 async def test_the_routes(app, monkeypatch):

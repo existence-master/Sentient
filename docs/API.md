@@ -4488,3 +4488,36 @@ written to disk. After the recording the `primary` model writes the notes.
   `meeting_search` gives the checked decisions and actions instead of the summary, which can guess who promised what.
 - The desktop app records the computer's sound on Windows only for now; elsewhere it sends the `you` stream alone.
 - Event `meetings.updated` (section 1).
+
+---
+
+## 26. Cards and MCP Apps in the chat (owner: core, #190)
+
+Small pages in the chat: ones the assistant writes (`show_card`) and the pages MCP servers send for their results
+([MCP Apps](https://modelcontextprotocol.io/extensions/apps)). Neither is trusted ([ADR 0040](adr/0040-cards-run-in-a-frame-with-no-way-out.md)).
+
+- **The frame.** `GET /cards/frame?connect=<address>&resources=<address>` (both repeatable) → an empty page. It needs no
+  token, because it holds nothing. Its headers give it an origin of its own (`sandbox allow-scripts allow-forms`), no
+  network, no forms that send, no WebRTC. `connect` and `resources` open single web addresses (`https:`, for `connect`
+  also `wss:`) for an MCP App that asks for them; an address on this computer or the home network, or one that is not a
+  plain host, is left out. The page posts `{sentientFrame: "ready"}` to the window, takes `{sentientPage: html}` once and
+  becomes that page. The window lets no frame go to another address.
+- **`show_card(title, html)`** (plugin `cards`, risk `read`, internal): only in a chat in the window, at most 200,000
+  characters. The call waits up to 8 seconds for the window to run the card: `{shown: true}`, `{error}` with the script
+  errors (the user doesn't see that card), or `{shown: true, note}` when no window ran it.
+- `POST /api/cards/{call_id}/report` `{errors: [str]}` → `{ok: true}`. The window sends it once when the card has run.
+  Errors that come later, from a button for example, go into the stored result as `errors_when_used`, so the model sees
+  them with the next message. At most 3 errors of 300 characters are kept.
+- In the card: `--fg`, `--muted`, `--accent`, `--surface` and `--border` follow the window's look. A link asks the user
+  before it opens, `alert()`, `confirm()` and `prompt()` count as errors, and there is no storage.
+- **MCP Apps.** Sentient tells servers it can show `text/html;profile=mcp-app`. A tool in `GET /api/integrations/mcp` has
+  `app: true` when its results have a page (`_meta.ui.resourceUri`). Tools for the page only (`visibility: ["app"]`) are
+  not offered to the model and not listed.
+- `GET /api/mcp-apps/{tool_name}` → `{html, server, connect, resources, border}`; 404 when it has none or the server isn't
+  connected.
+- `POST /api/mcp-apps/{tool_name}/call` `{name, arguments}` → the MCP result. `name` is the server's own name of a tool.
+  Only tools of the same server with the risk `read`; 403 for the rest and for tools the user set to never.
+- The window answers `ui/initialize`, `ping`, `tools/call`, `ui/open-link` (the user sees the whole address and agrees
+  first) and `ui/request-display-mode` (always `inline`), and sends the tool's input, result and changes of the look. It
+  refuses everything else, `ui/message` too: a page can't write in the chat.
+- **Diagrams.** A `mermaid` code block in a reply is drawn by the window and shown as an image.

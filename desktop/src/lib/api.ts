@@ -86,6 +86,7 @@ import type {
   IntegrationTestResult,
   JsonSchema,
   LocalModels,
+  McpAppPage,
   McpServer,
   McpServerCreate,
   McpSignInStart,
@@ -553,6 +554,20 @@ export const api = {
     respond: (undo_id: string, action: UndoAction) => http.post<{ done: boolean; action: UndoAction }>('/api/undo', { undo_id, action })
   },
 
+  /** Cards and MCP App pages in the chat (#190, docs/API.md §26). */
+  cards: {
+    /** The empty page a card runs in. No token: it holds nothing. */
+    frameUrl: (connect: string[] = [], resources: string[] = []) => {
+      const url = new URL('/cards/frame', getConnection()?.baseUrl ?? 'http://127.0.0.1:7777')
+      for (const d of connect) url.searchParams.append('connect', d)
+      for (const d of resources) url.searchParams.append('resources', d)
+      return url.toString()
+    },
+    report: (callId: string, errors: string[]) => http.post<OkResponse>(`/api/cards/${enc(callId)}/report`, { errors }),
+    app: (tool: string) => http.get<McpAppPage>(`/api/mcp-apps/${enc(tool)}`),
+    appCall: (tool: string, name: string, args: Record<string, unknown>) =>
+      http.post<Record<string, unknown>>(`/api/mcp-apps/${enc(tool)}/call`, { name, arguments: args })
+  },
   files: {
     upload: (file: File | Blob, filename: string, opts?: UploadOptions) =>
       upload<UploadedFile>('/api/files', file, filename, opts),

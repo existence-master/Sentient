@@ -6,6 +6,7 @@ import {
   IconCamera,
   IconDevices,
   IconKeyboard,
+  IconLayoutCards,
   IconListDetails,
   IconPointer,
   IconScreenshot,
@@ -73,6 +74,7 @@ export const KNOWN: Record<string, ToolMeta> = {
   skill_list: { running: 'Listing skills', done: 'Listed skills', icon: IconSparkles, would: 'Would list skills' },
   web_search: { running: 'Searching the web', done: 'Searched the web', icon: IconWorld, would: 'Would search the web' },
   // §10-13 code, helpers, browser and devices
+  show_card: { running: 'Making a card', done: 'Made a card', icon: IconLayoutCards, would: 'Would make a card' },
   execute_code: { running: 'Running code', done: 'Ran code', icon: IconTerminal2, would: 'Would run code' },
   terminal_run: { running: 'Running a command', done: 'Ran a command', icon: IconTerminal2, would: 'Would run a command' },
   delegate_task: { running: 'Asking a helper', done: 'Asked a helper', icon: IconUserBolt, would: 'Would ask a helper' },

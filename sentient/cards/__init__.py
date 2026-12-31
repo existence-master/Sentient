@@ -44,7 +44,7 @@ def frame_headers(connect: list[str], resources: list[str]) -> dict[str, str]:
     connect, resources = domains(connect), [d for d in domains(resources) if d.startswith("https:")]
     more = "".join(f" {d}" for d in resources)
     policy = [
-        "sandbox allow-scripts", "default-src 'none'", f"script-src 'unsafe-inline'{more}", f"style-src 'unsafe-inline'{more}",
+        "sandbox allow-scripts allow-forms", "default-src 'none'", f"script-src 'unsafe-inline'{more}", f"style-src 'unsafe-inline'{more}",
         f"img-src data: blob:{more}", f"font-src data:{more}", f"media-src data: blob:{more}",
         f"connect-src {' '.join(connect) or chr(39) + 'none' + chr(39)}", "form-action 'none'", "base-uri 'none'", "webrtc 'block'",
     ]

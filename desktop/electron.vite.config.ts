@@ -18,6 +18,7 @@ function cspPlugin(): Plugin {
     "media-src 'self' data: blob: http://127.0.0.1:*",
     "font-src 'self' data:",
     "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*",
+    'frame-src http://127.0.0.1:*', // cards run in an empty page of the engine (docs/API.md section 26)
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'none'"

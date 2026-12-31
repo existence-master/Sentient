@@ -10,6 +10,8 @@ import { ApprovalCard } from './ApprovalCard'
 import { asRecord, DeclinedText, StatusGlyph } from './cards/bits'
 import { CodeRunCard } from './cards/CodeRunCard'
 import { isSubagentTool, SubagentCard } from './cards/SubagentCard'
+import { McpApp } from './cards/McpApp'
+import { ShownCard } from './cards/ShownCard'
 import { TerminalCard } from './cards/TerminalCard'
 import { asHandOff, HandOffCard } from './HandOffCard'
 import { UndoCard } from './UndoCard'
@@ -151,6 +153,8 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
       <TerminalCard tool={tool} />
     ) : isSubagentTool(tool.name) ? (
       <SubagentCard tool={tool} />
+    ) : tool.name === 'show_card' && (tool.status === 'running' || tool.status === 'done') && typeof tool.arguments?.html === 'string' ? (
+      <ShownCard tool={tool} />
     ) : null
   if (special) {
     return (
@@ -166,6 +170,7 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
     <div className="space-y-2">
       <GenericToolCard tool={tool} approval={approval} onApprove={onApprove} problem={problem} />
       <DeviceMedia tool={tool} />
+      {tool.name.startsWith('mcp_') && <McpApp tool={tool} />}
     </div>
   )
 }
