@@ -195,6 +195,7 @@ export const LABELS: Record<string, FieldLabel> = {
     options: { raw: 'Exactly as heard', tidy: 'Tidy: drop um and uh, fix punctuation', polish: 'Polish with the fast model' }
   },
   'voice.dictation.language': { label: 'Language I dictate in', placeholder: 'Same as speech recognition', description: "A language code such as en or de, or 'auto' to detect it." },
+  'meetings.max_hours': { label: 'Stop a recording after', unit: 'h', description: 'In case you forget to press Stop.' },
   'voice.dictation.stop_after_silence_s': { label: 'Stop dictating after a pause of', unit: 's', description: '0 waits for you to press the shortcut again.' },
   'voice.dictation.speak_replies': { label: 'Read answers aloud after push to talk' },
   // knowing you
