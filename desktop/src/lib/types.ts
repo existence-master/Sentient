@@ -3495,6 +3495,8 @@ export interface Meeting {
   minutes: number | null
   /** False when only the microphone was recorded. */
   others: boolean
+  /** The paired device that recorded it (#171); null: this computer. */
+  device: string | null
   summary: string
   decisions: string[]
   actions: MeetingAction[]

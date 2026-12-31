@@ -101,6 +101,8 @@
 #define BUTTON_GPIO 0            // internal pull-up, button shorts to GND
 #define BUTTON_DEBOUNCE_MS 30
 #define BUTTON_LONG_PRESS_MS 2000
+#define BUTTON_TAP_MS 300 // let go before this: a tap (record a conversation); held longer: talk
+#define CAPTURE_RESUME_MS 40000 // after a lost connection; Sentient ends a silent conversation after 45 s
 
 // ---------------------------------------------------------------- battery
 #define BATTERY_ADC_CHANNEL ADC_CHANNEL_3 // ADC1 channel (GPIO4 on the S3 is ADC1_CH3)

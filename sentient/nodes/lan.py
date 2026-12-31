@@ -4,6 +4,7 @@ It serves ONLY what devices need (never the main ``/api``):
 
 - ``WS /ws/node``            node protocol (node tokens and pairing codes; the gateway token is refused)
 - ``WS /ws/voice``           voice socket for devices, authenticated with ``?node_token=``
+- ``WS /ws/capture``         a device records a conversation (#171), authenticated the same way
 - ``GET /node/``             the web device app
 - ``POST /api/nodes/upload`` large payloads (photos) from devices, node token required
 
@@ -48,9 +49,9 @@ class _EmbeddedServer(uvicorn.Server):
 
 
 class _NodeTokenGate:
-    """Authenticates ``/ws/voice`` on the LAN with ``?node_token=`` before the voice route sees it.
+    """Authenticates ``/ws/voice`` and ``/ws/capture`` on the LAN with ``?node_token=`` before the route sees it.
 
-    The voice route checks ``?token=`` against ``app.state.token``; on the LAN app that is a secret
+    The routes check ``?token=`` against ``app.state.token``; on the LAN app that is a secret
     that never leaves the process, so it is added only after the node token was verified.
     """
 
@@ -60,7 +61,7 @@ class _NodeTokenGate:
         self.secret = secret
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "websocket" and scope.get("path") == "/ws/voice":
+        if scope["type"] == "websocket" and scope.get("path") in ("/ws/voice", "/ws/capture"):
             params = [(k, v) for k, v in parse_qsl(scope.get("query_string", b"").decode()) if k != "token"]
             token = next((v for k, v in params if k == "node_token"), "")
             node = await self.core.nodes.verify_token(token) if token else None
@@ -93,6 +94,9 @@ def create_lan_app(core: Any, secret: str) -> Any:
         app.add_api_websocket_route("/ws/voice", voice_routes.voice_socket)
     except Exception:  # pragma: no cover - voice package unavailable
         log.warning("voice socket unavailable on the LAN listener")
+    from sentient.meetings.socket import capture_socket_endpoint
+
+    app.add_api_websocket_route("/ws/capture", capture_socket_endpoint)
 
     @app.get("/", include_in_schema=False)
     async def root():
