@@ -96,7 +96,7 @@ Envelope: `{"type": "task.updated", "data": {...}, "ts": "..."}`
 | `memory.forgotten` | `{id, source, label, counts, at}` (`counts`: **ForgetCounts** without `source`): "Also forget what Sentient learned from it" ran when a source was disconnected (#153, section 7); the window refreshes memories, chats and Activity |
 | `skill.updated` | `{name, state: "active"\|"pending_review"\|"stale"\|"archived"\|"rejected"\|"deleted"}` |
 | `mcp.review` | `{server, reason?: "new"\|"changed", tools?: [tool names on the server], needed}`: an MCP server's tools wait for review, or the user answered (section 5) |
-| `session.updated` | `{session_id, title?, model?, memory_scope?, untrusted?}`: only what changed. `title` after a rename or an automatic title; `model` (`null` = the default) after the chat's model was picked; `memory_scope` (the scope it uses now) after its memories were picked (section 2); `untrusted` when the chat's outside-content mark changes (it read outside content, a group member wrote, or the user trusted it again: `""`, section 10) |
+| `session.updated` | `{session_id, title?, model?, memory_scope?, untrusted?, messages?: true}`: only what changed (`messages`: read the chat's messages again, it was rewound, put back or forked). `title` after a rename or an automatic title; `model` (`null` = the default) after the chat's model was picked; `memory_scope` (the scope it uses now) after its memories were picked (section 2); `untrusted` when the chat's outside-content mark changes (it read outside content, a group member wrote, or the user trusted it again: `""`, section 10) |
 | `session.deleted` | `{session_id, reason?: "incognito"}`: a chat was deleted (`DELETE /api/sessions/{id}`, or an incognito chat closed by the engine, section 2) |
 | `rule_proposal.updated` | **RuleProposal** (section 2, rules from chat): a new "Make this a rule?" card, or one the user answered |
 | `approval_grants.updated` | `{count}`: a task or timed grant was added, revoked or ran out (section 2, "Scoped answers"); refetch `GET /api/approvals/grants` |
@@ -353,6 +353,28 @@ accept or loosen a rule.
   had read (`""` when it was clean: nothing changes and nothing is logged). A clear logs an `event` row in the chat
   (content `{event, was, via, upto}`) and publishes `session.updated` `{untrusted: ""}`. Without `upto` it covers
   everything stored. 404 unknown chat, 422 an `upto` that isn't a message of this chat. No tool can do this.
+- `POST /api/sessions/{id}/rewind` `{message_id}` → `{ok, rewound_id, text, attachments, removed, done}` (#188): go back to
+  before one of the user's messages. That message and everything after it leave the chat, so the model doesn't see them
+  any more; the chat's summary is written again from what is left when it
+  held some of them. They are set aside, not deleted: Activity still shows
+  what Sentient did there, while search, conversation summaries and learning leave them out. What was already saved to
+  memory stays. `text` and `attachments` are the message, to edit and send again (empty when another app wrote
+  it), `removed` counts the user's messages that went and `done` the things Sentient changed in those turns, which stay
+  done. Helpers started in those turns are stopped. The outside-content mark stays. 404 unknown chat or message; 409 with
+  a plain `detail` while a reply is running, for a message that isn't the user's own or was added to a running reply, and
+  in a chat another app writes in (`mcp`). A message sent while the turns move waits until they have. Publishes
+  `session.updated` with `messages: true`.
+- `POST /api/sessions/{id}/rewind/undo` `{rewound_id}` → `{ok}`: put those turns back. 409 once the user wrote something
+  new in the chat (a background helper reporting back doesn't count), or while a later rewind of it isn't undone; 404 when they are gone.
+  When "About you" was refreshed between the two, the messages that come back are not read for it again: it reads
+  forward from the newest message it has seen.
+- `POST /api/sessions/{id}/fork` `{message_id?}` → `{session_id}` (#188): a new `desktop` chat that starts with a copy of this
+  one, up to the end of the turn `message_id` is in (all of it without one). It keeps the chat's model, memory scope,
+  incognito, outside-content mark and visited sites, but no "Allow for this chat" answers. The copies have `copied_from`
+  (the first message's id): Activity, search, memory and skill learning count each message once.
+  An incognito fork gets its own copy of the files that are deleted with the first chat (selected text, screen captures,
+  saved long results). `message_id` may be any message, also a reply. 404 unknown chat or message; 409 with a plain
+  `detail` while a reply is running, for a chat without messages, and in a chat another app writes in (`mcp`).
 - `DELETE /api/sessions/{id}` → `{ok}` (helpers the chat started are cancelled first; text selected in another app
   and screen captures attached to it are deleted with it, see "Files" below; publishes `session.deleted`)
 - `GET /api/sessions/{id}/messages?limit=500` → raw transcript rows, oldest first (404 when the chat doesn't exist, e.g. a
@@ -2982,8 +3004,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   word for word by code (#576), then the model's part under fixed headings. A failed or empty summary leaves it and
   `context_upto` as they are: the older turns stay in what the model reads and the next reply tries again.
 - The system prompt includes `await app.user_model.context_for(user_text)` (a short markdown block, may be empty).
-- `chat.turn_completed` data: `{session_id, turn_id, tool_calls, tool_errors, skills_viewed: [name], user_text, reply}`.
-  Task runs publish `task.run_finished` `{task_id, run_id, status, tool_errors, skills_viewed}`.
+- `chat.turn_completed` data: `{session_id, turn_id, tool_calls, tool_errors, skills_viewed: [name], user_text, reply,
+  message_id}` (`message_id`: the reply's, so a turn the user took back is told apart). Task runs publish `task.run_finished` `{task_id, run_id, status, tool_errors, skills_viewed}`.
 - `Agent.run_loop(..., stop=fn)`: `fn()` is checked after each round of tool results; when it returns True the loop ends
   without another model call and sets `LoopResult.paused` (task runs use it for `ask_user`).
 - `Agent.run_loop(..., interrupt=fn)`: `fn()` is checked at every safe point, before each model call and before each

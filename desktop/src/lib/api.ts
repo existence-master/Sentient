@@ -521,6 +521,16 @@ export const api = {
         `/api/sessions/${enc(id)}/trust`,
         { upto: upto ?? null }
       ),
+    /** Go back to before one of the user's messages (#188): it and what came after are set aside until undone. */
+    rewind: (id: string, message_id: string) =>
+      http.post<OkResponse & { rewound_id: string; text: string; attachments: string[]; removed: number; done: number }>(
+        `/api/sessions/${enc(id)}/rewind`,
+        { message_id }
+      ),
+    undoRewind: (id: string, rewound_id: string) => http.post<OkResponse>(`/api/sessions/${enc(id)}/rewind/undo`, { rewound_id }),
+    /** A new chat with this one's turns up to the one `message_id` is in (#188). */
+    fork: (id: string, message_id?: string) =>
+      http.post<{ session_id: string }>(`/api/sessions/${enc(id)}/fork`, { message_id: message_id ?? null }),
     messages: (id: string, limit = 500) =>
       http.get<TranscriptMessage[]>(`/api/sessions/${enc(id)}/messages`, { query: { limit } }),
     search: (q: string) => http.get<MessageSearchHit[]>('/api/sessions/search', { query: { q } })
