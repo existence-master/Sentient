@@ -556,8 +556,9 @@ async def cancelled_item(
     mgr: IntegrationManager, e: dict, now: datetime, *, lookup: bool = True, cal_tz: Any = UTC
 ) -> dict | None:
     """A cancelled event as a ``cancelled_event`` item (#574), or None when it is over. One the user cancelled or declined
-    themselves is marked ``own_change``: it only updates the stored copy. Google promises only the id of a cancelled event, so its details are looked up when they are missing
-    and ``lookup`` is allowed; without them the consumer has to know the event already."""
+    themselves is marked ``own_change``: it only updates the stored copy. Google promises only the id of a cancelled event,
+    so its details are looked up when they are missing and ``lookup`` is allowed; without them the consumer has to know the
+    event already."""
     if lookup and (not e.get("summary") or not e.get("start")):
         with contextlib.suppress(Exception):
             e = {**e, **await gapi(None, PID, "GET", f"{API}/calendars/primary/events/{quote(str(e['id']), safe='')}", mgr=mgr)}

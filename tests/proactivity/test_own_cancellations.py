@@ -52,3 +52,20 @@ async def test_declining_hides_the_meeting_and_accepting_brings_it_back(app):  #
 
     await pro._process_batch("gcalendar", [dict(meeting)], event_type="updated_event", now=NOW)
     assert len(await pro._upcoming_events(NOW)) == 1
+
+
+async def test_one_that_cant_be_noted_doesnt_lose_the_others(app, monkeypatch):  # noqa: F811
+    pro, note = app.proactivity, app.proactivity._mark_seen
+    app.config.proactivity.enabled = False
+    other = {**MEETING, "id": "ev-2", "summary": "Lunch"}
+    await pro._process_batch("gcalendar", [normalize_event(MEETING), normalize_event(other)], event_type="new_event", now=NOW)
+
+    async def broken(source, item, *args):
+        if item["id"] == "ev-1":
+            raise OSError("disk")
+        return await note(source, item, *args)
+
+    monkeypatch.setattr(pro, "_mark_seen", broken)
+    gone = [{**normalize_event(e), "status": "cancelled", "own_change": True} for e in (MEETING, other)]
+    await pro._process_batch("gcalendar", gone, event_type="cancelled_event", now=NOW)
+    assert [e["summary"] for e in await pro._upcoming_events(NOW)] == ["Design review"]

@@ -412,8 +412,11 @@ class ProactiveEngine(Service):
             for item in items:
                 if isinstance(item, dict) and item.get("id") and item.get("own_change"):
                     # The user did this themselves: keep the stored copy right and withdraw older suggestions.
-                    await self._mark_seen(source, item, "cancelled_event")
-                    await self._withdraw_own_change(source, item, now)
+                    try:
+                        await self._mark_seen(source, item, "cancelled_event")
+                        await self._withdraw_own_change(source, item, now)
+                    except Exception:  # the others still have to be handled: they won't come again
+                        log.exception("couldn't note the user's own change to %s item %s", source, item.get("id"))
             items = [i for i in items if not (isinstance(i, dict) and i.get("own_change"))]
         for item in items[: self.cfg.max_items_per_poll]:
             if not isinstance(item, dict) or not item.get("id"):
