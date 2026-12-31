@@ -393,3 +393,67 @@ def test_a_series_joins_the_group_of_its_dates_and_else_its_organizers():
     assert [(key, len(items)) for key, _, items in group([series("sync"), date])] == [("series:sync", 2)]
     assert [key for key, _, _ in group([series("sync")], {"series:sync"})] == ["series:sync"]  # a date came a moment ago
     assert [(key, len(items)) for key, _, items in group([series("sync"), series("retro")])] == [("organizer:jane@acme.com", 2)]
+
+
+def moved_by_a_day(events: list[dict]) -> list[dict]:
+    def later(value):
+        return (timing.parse_time(value) + timedelta(days=1)).isoformat()
+
+    return [{**ev, "start": later(ev["start"]), "end": later(ev["end"])} for ev in events]
+
+
+@pytest.mark.parametrize("told", [True, False])
+async def test_a_later_cancellation_takes_its_event_out_of_the_group_without_an_alert(app, monkeypatch, told):  # noqa: F811
+    pro = app.proactivity
+    original = series_events(count=3, first_day=MONDAY + timedelta(days=8, hours=1))
+    for ev in original:
+        assert await pro._mark_seen("gcalendar", ev)
+    moved, alerts = moved_by_a_day(original), []
+    app.fake.json_replies.append({"actionable": False})
+    if told:
+        monkeypatch.setattr(timing, "decide", lambda *a, **k: timing.Decision(timing.NOW, "test"))
+    await pro._process_batch("gcalendar", moved, event_type="updated_event", now=MONDAY)
+    create = app.notifications.create
+
+    async def noted(*args, **kwargs):
+        alerts.append(not kwargs.get("silent"))
+        return await create(*args, **kwargs)
+
+    monkeypatch.setattr(app.notifications, "create", noted)
+    calls = len(app.fake.calls) + len(app.fake.text_calls)
+    for n, ev in enumerate(moved[1:]):
+        await pro._process_batch(
+            "gcalendar", [{**ev, "status": "cancelled"}], event_type="cancelled_event", now=MONDAY + timedelta(minutes=n + 1)
+        )
+    assert len(app.fake.calls) + len(app.fake.text_calls) == calls and alerts == ([False, False] if told else [])
+    found = await rows(app, "status, description, item_id")
+    assert [r["status"] for r in found] == ["replaced", "replaced", "pending" if told else "held"]
+    assert "2 events" in found[1]["description"] and "events" not in found[2]["description"]
+    assert found[2]["item_id"] == moved[0]["id"]
+
+    await pro._process_batch(  # the last one goes too: nothing is left to say
+        "gcalendar", [{**moved[0], "status": "cancelled"}], event_type="cancelled_event", now=MONDAY + timedelta(minutes=4)
+    )
+    assert {r["status"] for r in await rows(app, "status")} == {"replaced"} and True not in alerts
+
+
+async def test_a_series_that_arrives_before_its_dates_still_makes_one_group(app):  # noqa: F811
+    pro = app.proactivity
+    dates = series_events(count=4, first_day=MONDAY + timedelta(days=8, hours=1))
+    series = {**dates[0], "id": "design-sync", "recurrence": ["RRULE:FREQ=WEEKLY"]}
+    series.pop("recurring_event_id")
+    other = {**dates[0], "id": "retro", "summary": "Retro"}
+    other.pop("recurring_event_id")
+    for ev in (series, other, *dates):
+        assert await pro._mark_seen("gcalendar", ev)
+    first, later = moved_by_a_day([series, other]), moved_by_a_day(dates)
+    app.fake.json_replies.append({"actionable": False})
+    await pro._process_batch("gcalendar", first, event_type="updated_event", now=MONDAY)
+    calls = len(app.fake.calls) + len(app.fake.text_calls)
+    for n, part in enumerate((later[:2], later[2:])):
+        await pro._process_batch("gcalendar", part, event_type="updated_event", now=MONDAY + timedelta(minutes=n + 1))
+    assert len(app.fake.calls) + len(app.fake.text_calls) == calls
+    left = [r for r in await rows(app, "status, payload") if r["status"] != "replaced"]
+    assert len(left) == 1
+    assert set(json.loads(left[0]["payload"])["suggestion"]["source_event"]["member_ids"]) == {
+        "design-sync", "retro", *(d["id"] for d in dates)}

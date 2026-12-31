@@ -41,7 +41,7 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
@@ -409,14 +409,23 @@ class ProactiveEngine(Service):
             await self.handle_item(source, item, event_type=item_ev, now=now)
 
         self._prune_recent_cal_groups(now)
-        for group_key, bucket_updated, group in self._group_calendar_changes(grouped_changes, self._recent_cal_groups):
+        # a repeating meeting that came before its dates is in its organizer's group: they go there too
+        homes = {
+            f"series:{it['id']}": key for key, (_, _, items, _, _) in self._recent_cal_groups.items()
+            for it in items if it.get("recurrence")
+        }
+        for group_key, bucket_updated, group in self._group_calendar_changes(
+            grouped_changes, self._recent_cal_groups, homes
+        ):
             try:
                 is_series = bool(group_key and group_key.startswith("series:"))
                 recent = (
                     await self._open_recent_cal_group(group_key, now, bucket_updated, is_series=is_series)
                     if group_key else None
                 )
-                if recent is not None:
+                if recent is not None and all(timing.is_cancelled(it) for it, _ in group):
+                    await self._leave_calendar_group(source, [it for it, _ in group], recent, group_key, now)
+                elif recent is not None:
                     prev_updated, prev_items, prev_sid, prev_used_model = recent
                     merged = self._merge_group_items(prev_items, [it for it, _ in group])
                     await self.process_calendar_group(
@@ -440,6 +449,27 @@ class ProactiveEngine(Service):
             except Exception:
                 log.exception("proactive pipeline failed for %s calendar group %s", source, group_key)
         return len(fresh)
+
+    async def _leave_calendar_group(
+        self, source: str, cancelled: list[dict],
+        recent: tuple[datetime | None, list[dict], str | None, bool], group_key: str, now: datetime,
+    ) -> None:
+        """Nothing but cancellations of a later day came, and those say nothing (docs/API.md): the group's suggestion goes
+        on about the changes that are left, without another alert."""
+        updated, items, sid, used_model = recent
+        gone = {str(it["id"]) for it in cancelled}
+        left = [it for it in items if str(it["id"]) not in gone]
+        still = [it for it in left if not timing.is_cancelled(it)]
+        if sid is not None and still and len(left) < len(items):
+            row = await self.app.store.fetchone("SELECT status FROM proactive_suggestions WHERE id = ?", (sid,))
+            await self.process_calendar_group(
+                source, left, now=now, group_key=group_key, bucket_updated=updated, replace_sid=sid, skip_model=True,
+                quietly=row is None or row["status"] != "deferred",  # one that waits for the morning wasn't told yet
+            )
+        else:
+            self._recent_cal_groups[group_key] = (now, updated, left, sid if still else None, used_model)
+        for item in cancelled:
+            await self._replace_older(None, source, str(item["id"]), now)
 
     def _prune_recent_cal_groups(self, now: datetime) -> None:
         cutoff = now - CALENDAR_GROUP_WINDOW
@@ -482,15 +512,17 @@ class ProactiveEngine(Service):
 
     @staticmethod
     def _group_calendar_changes(
-        changes: list[tuple[dict, str]], recent: Collection[str] = (),
+        changes: list[tuple[dict, str]], recent: Collection[str] = (), homes: Mapping[str, str] | None = None,
     ) -> list[tuple[str | None, datetime | None, list[tuple[dict, str]]]]:
         """Group calendar changes by series, or by same organizer within ``CALENDAR_GROUP_WINDOW``. A repeating meeting
-        itself joins the group of its own dates when some changed too, now or a moment ago (``recent`` group keys)."""
+        itself joins the group of its own dates when some changed too, now or a moment ago (``recent`` group keys).
+        ``homes``: the group a series is in already, when that isn't its own."""
         series = {*recent, *(f"series:{sid}" for item, _ in changes if (sid := timing.calendar_series_id(item)))}
         buckets: list[tuple[str | None, datetime | None, list[tuple[dict, str]]]] = []
         for item, item_ev in changes:
             own = f"series:{item.get('id')}"
             key = own if item.get("recurrence") and own in series else timing.calendar_group_key(item)
+            key = (homes or {}).get(key, key)
             updated = timing.parse_time(item.get("updated"))
             is_series = bool(key and key.startswith("series:"))
             placed = False
@@ -659,16 +691,17 @@ class ProactiveEngine(Service):
             for i in items
         )
         starts = [dt for i in items if (dt := timing.parse_time(i.get("start"), tz)) is not None]
+        events = f", {n} events" if n > 1 else ""
         if len(titles) == 1:
             label = quoted(titles[0], 80)
             if all_cancelled:
-                return f"{label} cancelled, {n} events"
+                return f"{label} cancelled{events}"
             if all_moved and starts:
                 days = {dt.astimezone(tz).strftime("%A") for dt in starts}
                 if len(days) == 1:
-                    return f"{label} moved to {next(iter(days))}s, {n} events"
-                return f"{label} moved, {n} events"
-            return f"{label} changed, {n} events"
+                    return f"{label} moved to {next(iter(days))}{'s' if n > 1 else ''}{events}"
+                return f"{label} moved{events}"
+            return f"{label} changed{events}"
 
         def _named(ev: dict) -> str:
             t = quoted(ev.get("summary") or "Untitled event", 40)
@@ -678,7 +711,7 @@ class ProactiveEngine(Service):
         verb = "cancelled" if all_cancelled else ("moved" if all_moved else "changed")
         if len(items) <= 3:
             names = [_named(i) for i in items]
-            joined = ", ".join(names[:-1]) + f" and {names[-1]}"
+            joined = " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
             return f"{joined} {verb}"
         shown = ", ".join(_named(i) for i in items[:2])
         return f"{shown} and {n - 2} other events {verb}"
@@ -700,9 +733,10 @@ class ProactiveEngine(Service):
     async def process_calendar_group(
         self, source: str, items: list[dict], *, now: datetime | None = None,
         group_key: str | None = None, bucket_updated: datetime | None = None,
-        replace_sid: str | None = None, skip_model: bool = False,
+        replace_sid: str | None = None, skip_model: bool = False, quietly: bool = False,
     ) -> dict | None:
-        """Process a group of related calendar changes into one suggestion and at most two model calls (#601)."""
+        """Process a group of related calendar changes into one suggestion and at most two model calls (#601).
+        ``quietly``: it only brings one the user has up to date."""
         now = now or datetime.now(UTC)
         user_email = await self._user_email(source)
         kept: list[dict] = []
@@ -806,7 +840,7 @@ class ProactiveEngine(Service):
         replacing = {replace_sid} if replace_sid else None
         record = await self.handle_reasoner_result(
             result, source=source, event_type=event_type, item=group_item, context=scratchpad, now=now, stype=stype,
-            replacing=replacing,
+            replacing=replacing, quietly=quietly,
         )
         if record is not None:
             new_sid = record["id"]
@@ -1161,7 +1195,7 @@ class ProactiveEngine(Service):
     async def handle_reasoner_result(
         self, result: dict, *, source: str, event_type: str, item: dict, context: dict | None = None,
         now: datetime | None = None, stype: str | None = None, came_back: bool = False,
-        replacing: set[str] | None = None,
+        replacing: set[str] | None = None, quietly: bool = False,
     ) -> dict | None:
         now = now or datetime.now(UTC)
         if not isinstance(result, dict) or not result.get("actionable"):
@@ -1212,7 +1246,7 @@ class ProactiveEngine(Service):
             "universal_search_results": (context or {}).get("universal_search_results"),
             "trigger_event": {"event_type": source, "event": event_type, "summary": source_event["summary"], "url": item.get("url")},
         }
-        return await self._deliver(payload, pruned, threshold=threshold, now=now, item=item, takes_over=repeats)
+        return await self._deliver(payload, pruned, threshold=threshold, now=now, item=item, takes_over=repeats, quietly=quietly)
 
     def _quiet(self, now: datetime) -> bool:
         spec = self.cfg.quiet_hours
@@ -1414,10 +1448,10 @@ class ProactiveEngine(Service):
 
     async def _deliver(
         self, payload: dict, context: dict, *, threshold: float, now: datetime, item: dict | None = None,
-        takes_over: list[Any] | None = None,
+        takes_over: list[Any] | None = None, quietly: bool = False,
     ) -> dict | None:
         """Decide when the suggestion is told and store that before anything is sent. None when it stays quiet.
-        ``takes_over``: kept ones that say the same and that this one replaces."""
+        ``takes_over``: kept ones that say the same and that this one replaces. ``quietly``: listed without an alert."""
         s = payload["suggestion"]
         source, item = s["source_event"]["source"], item or {}
         # every check-in looks the same from outside: what it suggests is what makes it the same one
@@ -1454,17 +1488,17 @@ class ProactiveEngine(Service):
             await self._replace_older(sid, source, s["source_event"].get("item_id"), now)
         await self._replace(takes_over or [], now)
         record = {"id": sid, "notification_id": None, "status": status, "threshold": threshold, "suggestion": s}
-        if unclear:
+        if unclear and not quietly:
             answer = await self._ask_timing(s, item, facts)
             if answer is None or not await self._decide_again(sid, payload, timing.answered(answer), now):
                 return record
             status = record["status"] = "deferred" if answer == timing.NOW else "held"
         if status == "held":
             return record
-        if self._quiet(now):
+        if self._quiet(now) and not quietly:
             log.info("quiet hours: suggestion %s deferred", sid)
             return record
-        return await self._notify(sid, payload, record)
+        return await self._notify(sid, payload, record, silent=quietly)
 
     async def _ask_timing(self, s: dict, item: dict, facts: timing.Facts) -> str | None:
         """One short question for the fast model; None when it gives no usable answer."""
