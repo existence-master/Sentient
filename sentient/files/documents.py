@@ -401,7 +401,7 @@ def spreadsheet(text: str, path: Path) -> list[str]:
                     align = aligns[x] if x < len(aligns) else ""
                     if y and isinstance(value, str) and value.startswith("=") and formulas.allowed(value):
                         result = calc.result(y, x)
-                        shown = _result_look(values, y, x, result, known)
+                        shown = DAY if calc.is_day(y, x) else _result_look(values, y, x, result, known)
                         widest[x] = max(widest.get(x, 0), 10 if shown == DAY else 0 if result is None else len(f"{result:,.2f}") + 1)
                         ws.write_formula(y, x, value, look(shown, align, total, False), "" if result is None else round(result, 10))
                         continue
@@ -460,11 +460,9 @@ def _formula_look(values: list[list[tuple[Any, str]]], y: int, x: int, known: di
 
 def _result_look(values: list[list[tuple[Any, str]]], y: int, x: int, result: float | None, known: dict[tuple[int, int], str]) -> str:
     look = _formula_look(values, y, x, known)
-    if look == DAY:  # a count of days, or the days between two of them, isn't a day itself
-        formula = str(values[y][x][0])
-        is_day = result >= 10_000 if result is not None else re.match(r"=(?:EDATE|EOMONTH|WORKDAY|DATE|MIN|MAX)\(", formula)
-        look = DAY if is_day else ""
-    if look != DAY and result is not None and result != int(result) and "." not in look and "%" not in look:
+    if look == DAY:  # it isn't one itself: a count of days, or the days between two of them
+        look = ""
+    if result is not None and result != int(result) and "." not in look and "%" not in look:
         look = (look or "0") + ".00"  # an average of whole numbers isn't one
     return look
 

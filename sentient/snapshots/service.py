@@ -237,8 +237,8 @@ def _settle(cap: Capture, cfg: Any) -> dict | None:
                 change = "deleted"
             elif st.st_size != entry.size or st.st_mtime_ns != entry.mtime_ns:
                 change = "changed"
-            elif entry.copy and st.st_mtime_ns / 1e9 >= cap.started - RECENT_S and not _same(entry.path, folder / entry.copy):
-                change = "changed"  # rewritten within the clock's resolution: compare what it holds
+            elif entry.copy and (cap.source == "restore" or st.st_mtime_ns / 1e9 >= cap.started - RECENT_S) and not _same(entry.path, folder / entry.copy):
+                change = "changed"  # rewritten within the clock's resolution, or by a restore, which keeps the file's old time
         if change is None:
             if entry.copy:
                 with contextlib.suppress(OSError):

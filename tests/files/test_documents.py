@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import time
 import zipfile
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -155,6 +158,43 @@ async def test_formulas_are_saved_the_way_excel_reads_them(app):
         assert "=STDEV.S(B2:B3)" in shown and "_xlfn" not in shown
 
 
+async def test_old_days_and_results_too_large_for_a_cell(app):
+    import openpyxl
+
+    path = (await make(app, "o.xlsx", "| Day | Next | Huge |\n|--|--|--|\n| 1920-01-01 | =A2 | =10^64*10^64*10^64*10^64*10^64 |\n"
+                                      "| 2027-04-01 | =A2+1 | =A3-A2 |"))["path"]
+    ws, values = openpyxl.load_workbook(path)["Sheet1"], openpyxl.load_workbook(path, data_only=True)["Sheet1"]
+    assert values["B2"].value.isoformat()[:10] == "1920-01-01" and values["B3"].value.isoformat()[:10] == "1920-01-02"
+    assert ws["C2"].value.startswith("=10^64") and not values["C2"].value
+    assert values["C3"].value == 39172 and ws["C3"].number_format == "General"
+
+
+@pytest.mark.parametrize(("text", "day"), [
+    ("=A1", True), ("=A1+30", True), ("=30+A1", True), ("=A2-A1", False), ("=A2-A1+A1", True), ("=(A1+7)", True), ("=A1*2", False),
+    ("=TODAY()-7", True), ("=TODAY()-A1", False), ("=MAX(A1:A2)", True), ("=COUNT(A1:A2)", False), ("=IF(A1>A2, 1, 0)", False),
+    ("=IF(A1>A2; A1; A2)", True), ("=B1", True), ("=B2+1", False), ("=YEAR(A1)", False), ("=C9", False), ('="A1"', False), ("=((", False),
+])
+def test_which_formulas_give_a_day(text, day):
+    cells = {(0, 0): date(2027, 4, 1), (1, 0): date(2027, 5, 1), (0, 1): "=A2+1", (1, 1): "=B1-A1", (0, 2): text, (8, 2): "=C9"}
+    assert formulas.Sheet(lambda r, c: cells.get((r, c))).is_day(0, 2) is day
+
+
+def test_cells_far_apart_dont_hold_up_reading(tmp_path):
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    book.active["A1"], book.active["XFD1048576"], book.active["B1"] = "here", "far", 123456789.12
+    book.save(tmp_path / "far.xlsx")
+    began = time.monotonic()
+    text = extract_text(tmp_path / "far.xlsx")
+    assert "here | 123456789.12" in text and "the rest was not read" in text and time.monotonic() - began < 20
+    book = openpyxl.Workbook()
+    book.active["A302"] = "low"
+    book.save(tmp_path / "low.xlsx")
+    shown = preview.preview(tmp_path / "low.xlsx")
+    assert "Only the first" in shown["note"] and "This sheet is empty" not in shown["html"]
+
+
 def test_a_date_is_the_number_excel_keeps():
     from datetime import date
 
@@ -288,6 +328,22 @@ async def test_making_a_file_again_keeps_the_version_before(app):
         assert await app.snapshots.use_version(found[0]["id"], path)
         assert want in extract_text(path)
     assert await app.snapshots.version_file(kept["id"], paths.files_dir() / "b.docx") is None
+
+
+async def test_going_back_keeps_a_file_of_the_same_size_and_time(app):
+    path = paths.files_dir() / "a.txt"
+    for text in ("old", "new"):
+        async with app.snapshots.guard([path], source="tool", any_type=True):
+            path.write_text(text)
+            os.utime(path, (1_600_000_000, 1_600_000_000))
+    async with app.snapshots.guard([path], source="tool", any_type=True):
+        path.write_text("longer")
+    path.write_text("now")
+    os.utime(path, (1_600_000_000, 1_600_000_000))
+    [new] = [v for v in await app.snapshots.versions(path) if (await app.snapshots.version_file(v["id"], path)).read_text() == "new"]
+    assert await app.snapshots.use_version(new["id"], path)
+    assert path.read_text() == "new"
+    assert "now" in [(await app.snapshots.version_file(v["id"], path)).read_text() for v in await app.snapshots.versions(path)]
 
 
 async def test_every_kind_of_earlier_version_can_be_looked_at(app):

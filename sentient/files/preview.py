@@ -232,6 +232,9 @@ def _workbook(path: Path) -> tuple[str, str, str | None]:
             while grid and not any(text for text, _kind in grid[-1]):
                 grid.pop()
             body, cut = _grid(grid, letters=True)
+            if cut is None and ((ws.max_row or 0) > MAX_ROWS or (ws.max_column or 0) > MAX_COLS):  # it says it goes on there
+                cut = CUT
+                body = body if grid else f'<p class="note">The first {MAX_ROWS} rows and {MAX_COLS} columns are empty.</p>'
             note = note or cut
             out.append(f"<h2>{_e(ws.title)}</h2>{body}")
     return "".join(out), SHEET_STYLE, note
@@ -267,6 +270,9 @@ def shown(value: float, code: str) -> str:
     return ("-" if value < 0 else "") + sign + text + ("%" if percent else "")
 
 
+CUT = f"Only the first {MAX_ROWS} rows and {MAX_COLS} columns are shown."
+
+
 def _grid(rows: list[list[tuple[str, str]]], *, letters: bool = False) -> tuple[str, str | None]:
     """The table of a sheet and a note when rows or columns are left out."""
     if not rows:
@@ -284,7 +290,7 @@ def _grid(rows: list[list[tuple[str, str]]], *, letters: bool = False) -> tuple[
     )
     top = f"<thead><tr><th></th>{head}</tr></thead>" if letters else ""
     return (f'<div class="wrap"><table>{top}<tbody>{body}</tbody></table></div>',
-            f"Only the first {MAX_ROWS} rows and {MAX_COLS} columns are shown." if cut else None)
+            CUT if cut else None)
 
 
 def _letter(x: int) -> str:

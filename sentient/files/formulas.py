@@ -76,6 +76,19 @@ class Sheet:
         self._value = value
         self._done: dict[Cell, float | None] = {}
         self._open: set[Cell] = set()
+        self._days: dict[Cell, bool] = {}
+
+    def is_day(self, row: int, col: int, depth: int = 0) -> bool:
+        """The cell holds a day, or its formula gives one. The days between two of them, or a count of them, aren't one."""
+        value, key = self._value(row, col), (row, col)
+        if not (isinstance(value, str) and value.startswith("=")):
+            return isinstance(value, date)
+        if key not in self._days:
+            if depth > MAX_DEPTH:
+                return False
+            self._days[key] = False  # a formula that needs itself ends here
+            self._days[key] = _gives_day(value[1:], lambda ref: self.is_day(*cell(ref), depth + 1))
+        return self._days[key]
 
     def result(self, row: int, col: int) -> float | None:
         """The result of the formula in this cell, or None when it isn't a simple one."""
@@ -85,7 +98,8 @@ class Sheet:
                 return None
             self._open.add(key)
             try:
-                self._done[key] = _Reader(str(self._value(row, col))[1:], self).all()
+                found = _Reader(str(self._value(row, col))[1:], self).all()
+                self._done[key] = found if math.isfinite(found) else None
             except (_Unknown, ZeroDivisionError, OverflowError, ValueError, TypeError, RecursionError):
                 self._done[key] = None
             finally:
@@ -108,6 +122,48 @@ class Sheet:
                 return 0.0
             raise _Unknown
         return float(value)
+
+
+_DAYS = {"DATE", "DATEVALUE", "EDATE", "EOMONTH", "NOW", "TODAY", "WORKDAY"}
+_LIKE_THEIRS = {"AVERAGE": 0, "IF": 1, "IFERROR": 0, "INDEX": 0, "LARGE": 0, "MAX": 0, "MAXIFS": 0, "MEDIAN": 0, "MIN": 0,
+                "MINIFS": 0, "SMALL": 0, "XLOOKUP": 2}  # the argument their result is like
+_REF = r"\$?[A-Za-z]{1,3}\$?\d{1,7}"
+
+
+def _split(text: str, signs: str) -> list[str]:
+    """Text, sign, text, ...: cut at the signs that aren't inside brackets or quotes."""
+    out, depth, quoted = [""], 0, False
+    for ch in text:
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted:
+            depth += (ch == "(") - (ch == ")")
+            if ch in signs and depth == 0:
+                out += [ch, ""]
+                continue
+        out[-1] += ch
+    return out
+
+
+def _gives_day(text: str, day_at: Callable[[str], bool]) -> bool:
+    if len(_split(text, "*/^&<>=%")) > 1:
+        return False
+    parts = ["+", *_split(text, "+-")]
+    return sum(1 if sign == "+" else -1 for sign, part in zip(parts[::2], parts[1::2], strict=True) if _is_day(part.strip(), day_at)) == 1
+
+
+def _is_day(part: str, day_at: Callable[[str], bool]) -> bool:
+    if m := re.fullmatch(rf"({_REF})(?::({_REF}))?", part):
+        return any(day_at(ref) for ref in m.groups() if ref)
+    m = re.fullmatch(r"([A-Za-z]*)\((.*)\)", part, re.S)
+    if m is None:
+        return False
+    name, inside = m[1].upper(), m[2]
+    if not name:
+        return _gives_day(inside, day_at)
+    arguments = _split(inside, ",;")[::2]
+    at = _LIKE_THEIRS.get(name, len(arguments))
+    return name in _DAYS or (at < len(arguments) and _gives_day(arguments[at], day_at))
 
 
 class _Reader:

@@ -45,8 +45,12 @@ def _plain(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, float):
-        return f"{value:.10g}"
+        return f"{value:.15g}"  # all the digits Excel keeps
     return str(value).removesuffix(" 00:00:00") if hasattr(value, "year") else str(value)
+
+
+MAX_CELLS = 2_000_000  # looked at in one workbook, also empty ones: a tiny file can say its cells are a million rows apart
+MAX_WIDTH = 1000
 
 
 def _sheets_text(path: Path, max_chars: int) -> str:
@@ -56,11 +60,16 @@ def _sheets_text(path: Path, max_chars: int) -> str:
     values = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
     typed = openpyxl.load_workbook(str(path), read_only=True)
     lines: list[str] = []
-    total = 0
+    total = looked = 0
     try:
         for ws in values.worksheets:
             lines.append(f"[sheet {ws.title}]")
-            for row, said in zip(ws.iter_rows(values_only=True), typed[ws.title].iter_rows(values_only=True), strict=False):
+            width = min(ws.max_column, MAX_WIDTH) if ws.max_column else None
+            for row, said in zip(ws.iter_rows(max_col=width, values_only=True),
+                                 typed[ws.title].iter_rows(max_col=width, values_only=True), strict=False):
+                looked += len(row) + 1
+                if looked > MAX_CELLS:
+                    return "\n".join([*lines, "[... this workbook goes on; the rest was not read ...]"])
                 cells = [_plain((formulas.plain(b) or a) if a in (None, "") else a) for a, b in zip(row, said, strict=False)]
                 line = " | ".join(cells).rstrip(" |")
                 if line:
@@ -68,6 +77,8 @@ def _sheets_text(path: Path, max_chars: int) -> str:
                     total += len(line)
                 if total > max_chars:
                     return "\n".join(lines)
+            if (ws.max_column or 0) > MAX_WIDTH:
+                lines.append(f"[... only the first {MAX_WIDTH} columns were read ...]")
     finally:
         values.close()
         typed.close()
