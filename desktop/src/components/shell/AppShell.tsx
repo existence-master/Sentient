@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { BrowserPanel } from '@/features/browser/BrowserPanel'
 import { YourTurnBar } from '@/features/browser/YourTurn'
 import { NotificationsPanel } from '@/features/notifications/NotificationsPanel'
+import { RecordingBar } from '@/features/meetings/RecordingBar'
 import { useActivityPing } from '@/hooks/useActivityPing'
 import { getBridge } from '@/lib/bridge'
 import { Button, Spinner } from '@/components/ui'
@@ -44,6 +45,7 @@ export function AppShell() {
         <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-xl border-l border-t border-border bg-surface">
           <EngineBanner />
           <AlarmBanner />
+          <RecordingBar />
           <StoppedBanner />
           <YourTurnBar />
           <div className="min-h-0 flex-1">

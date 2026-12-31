@@ -17,6 +17,7 @@ migrate                     : core (importing from Hermes)
 backups                     : core (backup, restore and snapshots)
 timeline                    : core (the activity timeline)
 folders                     : folders package (folders and Obsidian vaults as notes)
+meetings                    : meetings package (meeting notes recorded on this computer)
 reminders                   : reminders package (timers and one-off reminders)
 openai_api                  : core (the OpenAI-compatible chat API, #211)
 """
@@ -30,6 +31,7 @@ from sentient.gateway.routes import (
     hooks,
     integrations,
     mcp,
+    meetings,
     memory,
     migrate,
     models,
@@ -73,6 +75,7 @@ ROUTERS = [
     backups.router,
     timeline.router,
     folders.router,
+    meetings.router,
     reminders.router,
     openai_api.router,
 ]

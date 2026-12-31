@@ -28,6 +28,7 @@ import { useConfig } from '@/hooks/core'
 import type { VoiceState, VoiceStatus } from '@/lib/types'
 import { useWakeStore } from './wake'
 import { cn, isEditableTarget } from '@/lib/utils'
+import { RecordingBar } from '@/features/meetings/RecordingBar'
 import { PREVIEW_KINDS, previewAllowed, previewState, type PreviewKind } from './preview'
 import { useVoiceStore, voice, type VoicePhase } from './session'
 import { VoiceOrb } from './VoiceOrb'
@@ -113,6 +114,8 @@ export function VoiceMode() {
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return
+      // Space presses the button that has focus there (Stop recording)
+      if (e.target instanceof Element && e.target.closest('[data-own-keys]')) return
       if (e.code === 'Space') {
         e.preventDefault()
         if (!e.repeat) voice.pttDown()
@@ -145,6 +148,7 @@ export function VoiceMode() {
       <TitleBar minimal />
       <div className="relative z-10">
         <YourTurnBar />
+        <RecordingBar />
       </div>
       <Backdrop state={live ? state : 'idle'} />
 

@@ -476,6 +476,17 @@ class TaskService(Service):
 
         No refining step (that would read the app's words as the user's): the name and description
         are the app's prompt as it stands, and the plan always waits for approval."""
+        return await self._create_from_outside(
+            prompt, mcp_tasks.SOURCE, {"source": mcp_tasks.SOURCE, "app": app_name})
+
+    async def create_from_meeting(self, prompt: str, title: str, meeting_id: str) -> dict:
+        """A task the user made from an action item in their meeting notes (#160). Other people on the call said
+        it, so it is treated like a task an app asked for: never refined, and its plan always waits for approval."""
+        return await self._create_from_outside(
+            prompt, mcp_tasks.MEETING,
+            {"source": mcp_tasks.MEETING, "app": "Meeting notes", "meeting": title, "meeting_id": meeting_id})
+
+    async def _create_from_outside(self, prompt: str, source: str, context: dict) -> dict:
         prompt = (prompt or "").strip()
         if not prompt:
             raise ValueError("A prompt is required.")
@@ -487,11 +498,11 @@ class TaskService(Service):
             "priority": 1,
             "assignee": "ai",
             "original_prompt": prompt,
-            "source": mcp_tasks.SOURCE,
+            "source": source,
             "enabled": True,
             "model": None,
             "memory_scope": memory_scopes.chat_scope(None),
-            "original_context": {"source": mcp_tasks.SOURCE, "app": app_name},
+            "original_context": context,
             "plan": [],
             "chat_history": [],
             "clarifying_questions": [],
@@ -1906,7 +1917,9 @@ class TaskService(Service):
         await self.publish(task_id)
         short = display_name[:50] + ("..." if len(display_name) > 50 else "")
         message = f"I've created a new plan for you: '{short}'"
-        if mcp_tasks.is_mcp_task(task):
+        if task.get("source") == mcp_tasks.MEETING:
+            message = f"I've created a plan for an action item from your meeting: {code_span(short)}"
+        elif mcp_tasks.is_mcp_task(task):
             # the note names the app that asked for the task, framed as a name like the
             # approval notes do: the name is the app's own text, cleaned where it came in,
             # and, the note being rendered as Markdown, put in a code span so Markdown

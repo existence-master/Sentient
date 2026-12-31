@@ -99,7 +99,7 @@ def bind_call(sink: ProgressSink | None, call_id: str, name: str) -> contextvars
 # A run without memory (``ToolContext.memory_allowed`` False) is never offered them and they refuse to run (#154, #525).
 MEMORY_TOOLS = frozenset({
     "memory_recall", "memory_search_by_source", "memory_search_history", "history_semantic_search",
-    "history_time_search", "user_model_ask", "memory_forget",
+    "history_time_search", "user_model_ask", "memory_forget", "meeting_search", "meeting_read",
 })
 # In a ``web_fetch`` result (#111): the site's sign-in page came back, not the page. The run then also gets these browser
 # tools, which only read: the user signs in themselves.
