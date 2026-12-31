@@ -390,3 +390,9 @@ async def test_busy_lists_only_running_and_waiting_tasks(make_app):
     assert {t["id"]: t["status"] for t in busy} == {
         ids["processing"]: "processing", ids["waiting_for_user"]: "waiting_for_user",
     }
+
+
+async def test_own_calendar_change_fires_no_triggered_task(make_app):
+    app = await make_app()
+    item = {"id": "ev-1", "status": "cancelled", "own_change": True}
+    assert await app.tasks.handle_event("gcalendar", "cancelled_event", item) == []

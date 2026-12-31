@@ -1247,6 +1247,8 @@ class TaskService(Service):
             return []
         source = (source or "").strip().lower()
         event_data = event_data if isinstance(event_data, dict) else {}
+        if event_data.get("own_change"):
+            return []  # the user cancelled it themselves: nothing to react to
         if event_id is None and event_data.get("id") is not None:
             event_id = str(event_data["id"])
         match_data = event_data
