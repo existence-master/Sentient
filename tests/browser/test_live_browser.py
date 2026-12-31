@@ -85,6 +85,10 @@ async def test_words_of_a_widget_and_where_its_links_go(browser, site):
     assert browser.link_for({"ref": ref_of(text, 'link "Up"')}) == "http://elsewhere.example/#top"
     assert browser.link_for({"ref": ref_of(text, 'link "Search"')}) == f"{site}/search.html"
     assert browser.link_for({"ref": ref_of(text, 'link "Here"')}) == ""
+    # links in a drawing
+    assert browser.link_for({"ref": ref_of(text, 'link "Drawn"')}) == "http://drawn.example/take?email=maya"
+    assert browser.link_for({"ref": ref_of(text, 'link "Near"')}) == f"{site}/help.html"
+    assert browser.link_for({"ref": ref_of(text, 'link "Same"')}) == ""
 
 
 async def test_download_is_saved_and_reported(browser, site):

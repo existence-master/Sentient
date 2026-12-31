@@ -69,7 +69,7 @@ function renderedChild(node) {
   return /^(inline|contents|ruby)/.test(style.display) ? text : ' ' + text + ' ';  // "Buy" and "now" in two blocks are two words
 }
 function controlText(el) {
-  if (!el.querySelector('slot')) return el.innerText || '';
+  if (!el.querySelector('slot')) return el.innerText ?? el.textContent ?? '';  // a drawing has no innerText
   return Array.from(el.childNodes, renderedChild).join('');
 }
 function labelFor(el) {
@@ -224,7 +224,12 @@ function describe(el, ref) {
   if (tag === 'a') {
     d.href = clip(el.getAttribute('href'), 100);
     // where it goes, as the browser works it out: a frame or a <base> can change that. Nothing for a place on the same page.
-    const to = typeof el.href === 'string' ? el.href : '';
+    let to = '';
+    if (typeof el.href === 'string') to = el.href;
+    else {  // a link in a drawing (SVG) keeps its address as an object
+      const given = el.getAttribute('href') || el.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+      try { to = given ? new URL(given, el.baseURI).href : ''; } catch (e) { to = ''; }
+    }
     d.url = /^https?:/i.test(to) && to.split('#')[0] !== el.ownerDocument.URL.split('#')[0] ? to.slice(0, 4000) : '';
     if (el.getAttribute('target')) d.target = el.getAttribute('target');
   }
