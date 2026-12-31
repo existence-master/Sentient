@@ -962,6 +962,7 @@ _BOOKING_NOUNS = (
     r"flights?|hotels?|rooms?|tables?|seats?|tickets?|trains?|buses|bus|cars?|tours?|trips?|stays?|"
     r"accommodation|restaurant|venue|hall|cabin|berth|pass(?:es)?|slots?"
 )
+_WENT_THROUGH = r"(?:went|has\s+gone|had\s+gone)\s+through\b"
 _PURCHASE_CLAIMS: list[tuple[str, re.Pattern, str]] = [
     # (family, pattern, kind) -- a weak claim ("I booked it") only counts when a purchase was actually tried,
     # since on its own it may be a calendar booking; a passive claim ("your order has been placed") only
@@ -992,12 +993,13 @@ _PURCHASE_CLAIMS: list[tuple[str, re.Pattern, str]] = [
         r"\b(?:the|your|this|that|an?)\s+order\s+(?:for\s+(?:\w+\s+){1,2})?(?:is|was|has\s+been|have\s+been|had\s+been)\s+"
         r"(?:now\s+|successfully\s+)?(?:placed|confirmed|completed)\b"
         r"|^\s*order\s+(?:was\s+|has\s+been\s+|is\s+)?(?:placed|confirmed)\b"
-        r"|\b(?:the|your|this|that)\s+(?:order|booking|reservation|payment|purchase)\s+"
-        r"(?:went|has\s+gone|had\s+gone)\s+through\b",
+        r"|\b(?:the|your|this|that)\s+order\s+" + _WENT_THROUGH,
         re.I), "passive"),
+    ("buy", re.compile(r"\b(?:the|your|this|that)\s+purchase\s+" + _WENT_THROUGH, re.I), "passive"),
     ("book", re.compile(
         r"\b(?:the|your|this|that)\s+(?:booking|reservation)\s+(?:is|was|has\s+been|have\s+been)\s+"
         r"(?:now\s+)?(?:confirmed|made|completed)\b"
+        r"|\b(?:the|your|this|that)\s+(?:booking|reservation)\s+" + _WENT_THROUGH +
         r"|^\s*(?:booking|reservation)\s+(?:was\s+|has\s+been\s+|is\s+)?confirmed\b"
         rf"|\b(?:the|your|this|that)\s+(?:\w+\s+){{0,3}}?(?:{_BOOKING_NOUNS})\s+"
         r"(?:is|are|was|were|has\s+been|have\s+been)\s+(?:now\s+)?(?:reserved|booked|confirmed)\b",
@@ -1005,6 +1007,7 @@ _PURCHASE_CLAIMS: list[tuple[str, re.Pattern, str]] = [
     ("pay", re.compile(
         r"\b(?:the|your|this|that)\s+(?:payment|purchase)\s+(?:is|was|has\s+been|have\s+been)\s+"
         r"(?:now\s+)?(?:completed|complete|made|confirmed|successful|done)\b"
+        r"|\b(?:the|your|this|that)\s+payment\s+" + _WENT_THROUGH +
         r"|^\s*(?:payment|purchase)\s+(?:is\s+|was\s+|has\s+been\s+)?(?:made|completed|complete|successful|confirmed)\b"
         r"|^\s*checkout\s+(?:is\s+)?(?:complete|completed)\b",
         re.I), "passive"),
@@ -1059,7 +1062,8 @@ _PURCHASE_AGREEMENT = re.compile(
 # "ordered" as sorting, not buying: "I ordered the tasks by priority", "I've ordered your files alphabetically"
 _ORDERED_SORTING = re.compile(
     r"\b(?:alphabetically|chronologically|numerically|"
-    r"by\s+(?:priority|date|name|size|importance|urgency|deadline|length|age))\b",
+    r"by\s+(?:priority|date|name|size|importance|urgency|deadline|length|age)|"
+    r"from\s+(?:the\s+)?(?:\w+est|most|least|best|a)\s+to)\b",
     re.I,
 )
 
@@ -1082,6 +1086,8 @@ def _purchase_claim(
             match = pattern.search(cleaned)
             if match is None:
                 continue
+            if not passive_allowed and re.search(r"\balready\b", match.group(0), re.I):
+                continue  # "I've already ordered them" is news about an earlier order
             before, after = cleaned[: match.start()], cleaned[match.end():]
             if _PURCHASE_HEDGE.search(before) or _PURCHASE_REPORT.search(before) or _PURCHASE_REPORT.search(after):
                 continue
@@ -1178,6 +1184,8 @@ def unmade_purchase_note(
     )
     if not family:
         return ""
+    if family == "book" and any(call.get("kind") == "event" and call.get("ok") for call in calls):
+        return ""  # "I booked the meeting room" is the event it made
     # a successful click, Enter press or type-submit this turn may itself have completed the order,
     # whatever its label said, unless the decisive purchase step was declined or failed after it
     last_ok_click = max(
@@ -1186,6 +1194,9 @@ def unmade_purchase_note(
     if last_ok_click >= 0 and not any(
         purchase_click(click) and not click.get("ok")
         for click in current_clicks[last_ok_click + 1:]
+    ) and not any(  # another app's purchase, asked for after that click
+        call.get("kind") == "purchase" and not call.get("ok") and call.get("clicks", 0) > last_ok_click
+        for call in current_calls
     ):
         return ""
     doing, did, nothing = _PURCHASE_FAMILIES[family]

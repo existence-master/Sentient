@@ -1,6 +1,6 @@
 
 from sentient.agent import outcomes
-from sentient.agent.loop import action_call_history, browser_click_history
+from sentient.agent.loop import _browser_submit, action_call_history, browser_click_history
 from sentient.app import SentientApp
 from sentient.llm.events import ApprovalRequest, Done, TextDelta, ToolResultEvent
 from sentient.llm.provider import StreamChunk, ToolCall
@@ -797,6 +797,32 @@ def test_purchase_correction_quiet_after_any_successful_click_this_turn():
     assert note("I've placed your order.", [],
                 browser_click_history=[_purchase_click(target='button "Confirm"')]) == \
         "I couldn't confirm whether I placed the order."
+
+
+def test_purchase_correction_knows_what_came_last_and_what_was_claimed():
+    confirm = _purchase_click(target='button "Confirm"')
+    refused = {"kind": "purchase", "declined": True, "ok": False, "uncertain": False, "targets": []}
+    ask = {"requests": ["Order two lamps"], "browser_clicks": [confirm]}
+    # another app's purchase, declined after the click; and one declined before a click that may have ordered
+    assert "you declined" in outcomes.unmade_purchase_note("I ordered the lamps.", [{**refused, "clicks": 1}], **ask)
+    assert outcomes.unmade_purchase_note("I ordered the lamps.", [{**refused, "clicks": 0}], **ask) == ""
+    for claim, said in (("payment", "make the payment"), ("booking", "book it"), ("purchase", "buy it"), ("order", "place the order")):
+        assert said in outcomes.unmade_purchase_note(f"Your {claim} went through.", [], requests=["yes"])
+    for quiet, request in (
+        ("I've ordered them from cheapest to dearest.", "Sort them"), ("I've already ordered them.", "What about the lamps?"),
+    ):
+        assert outcomes.unmade_purchase_note(quiet, [], requests=[request]) == ""
+    made = [{"kind": "event", "ok": True, "declined": False, "uncertain": False, "targets": []}]
+    assert outcomes.unmade_purchase_note("I booked the meeting room for your 3pm sync.", made, requests=["Set up the sync"]) == ""
+
+
+def test_what_can_submit_a_page():
+    assert all(_browser_submit(*call) for call in (
+        ("browser_click", {}), ("browser_press", {"key": "Enter"}), ("browser_type", {"submit": "true"}), ("browser_replay", {}),
+    ))
+    assert not any(_browser_submit(*call) for call in (
+        ("browser_press", {"key": "Tab"}), ("browser_type", {"submit": "false"}), ("browser_type", {}), ("browser_open", {}),
+    ))
 
 
 def test_purchase_correction_leaves_status_replies_alone():

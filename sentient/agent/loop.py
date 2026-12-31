@@ -359,14 +359,16 @@ _CLAIM_DETAIL_SKIP = frozenset({"i", "i've", "i'll", "i'm", "am", "pm", "yes", "
 
 
 def _browser_submit(name: str, arguments: dict) -> bool:
-    """A browser call that can itself submit a page: a click, an Enter press, or typing with submit.
+    """A browser call that can itself submit a page: a click, an Enter press, typing with submit, or a replay.
     Recorded with the clicks so a purchase completed by a button that does not sound like buying
     ("Confirm", "Kaufen") is never corrected as unmade (#632 review)."""
     if name == "browser_click":
         return True
     if name == "browser_press":
         return str(arguments.get("key") or "").strip().lower() in {"enter", "return", "numpadenter"}
-    return name == "browser_type" and bool(arguments.get("submit"))
+    if name == "browser_replay":  # a shown task, whose steps may well end in an order
+        return True
+    return name == "browser_type" and str(arguments.get("submit")).strip().lower() in {"true", "1", "yes", "y", "on", "t"}
 
 
 def browser_click_history(rows: list[dict]) -> list[dict]:
@@ -2060,6 +2062,7 @@ class Agent:
                 "ok": ran and not is_error and not err and outcomes.result_problem(res) is None,
                 "uncertain": ran and is_error,
                 "targets": [str(approval["target"])] if approval.get("target") else [],
+                "clicks": len(result.browser_clicks),  # how many came before it, to tell which was last
             })
         if (is_error or err) and err != DECLINED:
             result.tool_errors.append({"name": tc.name, "error": err or str(res)[:500]})
