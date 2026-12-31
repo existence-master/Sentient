@@ -248,7 +248,7 @@ async def test_a_browser_step_for_the_user_goes_on_when_they_hand_the_browser_ba
     assert await app.tasks.step_page("another", run["run_id"]) is None
 
     # what the browser does when the user hands it back
-    app.browser._hold = {"why": "", "site": "", "asked": False, "since": ""}
+    app.browser._hold = {"why": "", "site": "", "asked": False, "since": "", "ended": asyncio.Event(), "done": False}
     app.browser._hold_run = (task_id, run["run_id"])
     await app.browser.hand_back()
     await until_status(app, task_id, "completed")
@@ -274,7 +274,7 @@ async def test_a_run_goes_on_in_the_profile_the_user_did_the_step_in(make_app):
     task_id = await start_task(app, look)
     run = (await app.tasks.get(task_id))["runs"][-1]
     # the user has the browser for another run: answering this one leaves it with them
-    app.browser._hold = {"why": "", "site": "", "asked": False, "since": ""}
+    app.browser._hold = {"why": "", "site": "", "asked": False, "since": "", "ended": asyncio.Event(), "done": False}
     app.browser._hold_run = ("another", "run")
     await answer(app, task_id, run["run_id"], "Continue")
     assert seen == [None, "work"]

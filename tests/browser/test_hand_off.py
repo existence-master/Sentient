@@ -411,6 +411,39 @@ async def test_sign_out_clears_every_address_of_the_site_the_browser_showed(desk
         server.server_close()
 
 
+async def test_a_queued_replay_click_finds_its_element_again_after_the_user_had_the_browser(desk, club, monkeypatch):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/box"})
+    await desk._active.evaluate("""document.body.innerHTML = '<button onclick="document.title=`right`">Go</button>'""")
+    click = desk.click
+
+    async def queued(c, ref, **kw):
+        if not desk.turns:  # it waits for its turn, and meanwhile the user changes the page and another chat reads it
+            await desk.take_over()
+            await desk._active.evaluate("""document.body.innerHTML = '<button onclick="document.title=`wrong`">Other</button>'
+                                           + '<button onclick="document.title=`right`">Go</button>'""")
+            await desk.hand_back()
+            await desk.snapshot(chat(desk))
+        return await click(c, ref, **kw)
+
+    monkeypatch.setattr(desk, "click", queued)
+    script = {"version": 1, "steps": [{"do": "click", "target": {"role": "button", "name": "Go"}}], "inputs": []}
+    out = await replay.Replay(desk, ctx, "x", script, {}).run()
+    assert out.get("done"), out
+    assert await desk._active.title() == "right"
+
+
+async def test_sign_out_empties_the_site_inside_another_sites_page(desk, club):
+    ctx = chat(desk)
+    outer = club.replace("127.0.0.1", "localhost")
+    await bt.browser_open.call(ctx, {"url": f"{outer}/pay"})
+    await desk._active.evaluate("""url => new Promise(done => {
+        const frame = document.createElement('iframe'); frame.onload = done; frame.src = url; document.body.append(frame) })""", f"{club}/box")
+    assert [f.url for f in desk._active.frames] == [f"{outer}/pay", f"{club}/box"]
+    await desk.sign_out("default", "127.0.0.1")
+    assert [f.url for f in desk._active.frames] == [f"{outer}/pay", "about:blank"]
+
+
 async def test_a_replay_has_its_whole_time_again_when_the_user_had_the_browser_during_the_look(desk, club, monkeypatch):
     run = replay.Replay(desk, chat(desk), "x", {"version": 1, "steps": [], "inputs": []}, {})
     now, looks = [0.0], []

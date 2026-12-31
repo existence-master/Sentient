@@ -21,7 +21,7 @@ from typing import Any, NoReturn
 
 from sentient.browser import safety
 from sentient.browser.record import KEYS, MAX_STEPS, VERSION, fill, step_text
-from sentient.browser.service import BrowserError, UsersTurn
+from sentient.browser.service import BrowserError, PageChanged, UsersTurn
 from sentient.browser.snapshot import DESCRIBE_JS, ELEMENT_INFO_JS, REF_ATTR, identity
 from sentient.tools.base import Risk
 
@@ -197,9 +197,14 @@ class Replay:
         elif kind == "press" and not step.get("target"):
             await self._press(step, number, None)
         else:
-            el = await self._find(step, number)
-            await {"click": self._click, "type": self._type, "choose": self._choose, "check": self._check_box,
-                   "press": self._press}[kind](step, number, el)
+            act = {"click": self._click, "type": self._type, "choose": self._choose, "check": self._check_box, "press": self._press}[kind]
+            while True:
+                el = await self._find(step, number)
+                try:
+                    await act(step, number, el)
+                    break
+                except PageChanged:  # the user had the browser before it was this step's turn: find it on the page of now
+                    continue
         service.note_replay_tab()
 
     async def _users_turn(self, number: int) -> bool:
@@ -222,13 +227,13 @@ class Replay:
                 await self._gone(number, "it was there a moment ago and isn't any more")
             self.asks_for = ("click", identity(page["url"], now))
             await self._pause(number, f'browser_click with ref "{now["ref"]}"', page)
-        self._check(await self.service.click(self.ctx, el["ref"]), number)
+        self._check(await self.service.click(self.ctx, el["ref"], turns=self.turns), number)
 
     async def _type(self, step: dict, number: int, el: dict) -> None:
-        self._check(await self.service.type(self.ctx, el["ref"], fill(step.get("text"), self.values)), number)
+        self._check(await self.service.type(self.ctx, el["ref"], fill(step.get("text"), self.values), turns=self.turns), number)
 
     async def _choose(self, step: dict, number: int, el: dict) -> None:
-        self._check(await self.service.select(self.ctx, el["ref"], fill(step.get("option"), self.values)), number)
+        self._check(await self.service.select(self.ctx, el["ref"], fill(step.get("option"), self.values), turns=self.turns), number)
 
     async def _check_box(self, step: dict, number: int, el: dict) -> None:
         if bool(el.get("checked")) != bool(step.get("checked")):
@@ -247,7 +252,7 @@ class Replay:
             snap = await self.service.snapshot(self.ctx)
             self.asks_for = (f"press {key}", identity(snap["url"], await self.service.focused_now(self.ctx)))
             await self._pause(number, f'browser_press with key "{key}"', snap)
-        self._check(await self.service.press(self.ctx, key), number)
+        self._check(await self.service.press(self.ctx, key, turns=self.turns if el is not None else None), number)
 
     async def _signed_in(self, step: dict, number: int) -> None:
         page = await self.service.snapshot(self.ctx)
@@ -286,6 +291,7 @@ class Replay:
                 deadline = time.monotonic() + FIND_TIMEOUT_S
                 continue  # look again: what was found is from before they had it
             if el is not None and not el.get("disabled"):
+                self.turns = turns  # its ref is good until the user has the browser again
                 return el
             if time.monotonic() >= deadline:
                 break

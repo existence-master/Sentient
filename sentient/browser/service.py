@@ -114,6 +114,10 @@ class UsersTurn(BrowserError):
     """The user has the browser (#111), and Sentient waited long enough."""
 
 
+class PageChanged(BrowserError):
+    """The user had the browser since the element was found, so its ref can mean something else now."""
+
+
 # ----------------------------------------------------------------------------- profiles
 def profile_name(raw: Any) -> str:
     """A profile name from what the user typed: lowercase letters, numbers and dashes ("X growth" -> "x-growth")."""
@@ -645,8 +649,10 @@ class BrowserService(Service):
         context.set_default_navigation_timeout(30_000)
         kept = [] if self._attached else self._session_cookies.pop(self._profile, [])
         if kept:
-            with contextlib.suppress(Exception):
+            try:
                 await context.add_cookies(kept)
+            except Exception as exc:
+                log.warning("browser: %d sign-in cookies could not be put back: %s", len(kept), type(exc).__name__)
         context.on("close", lambda: self._on_context_closed(context))
         context.on("page", self._on_page)
         for page in context.pages:
@@ -838,9 +844,11 @@ class BrowserService(Service):
     async def _keep_session(self, ctx: Any) -> None:
         """Many sites keep a sign-in in a cookie that a closing browser forgets. The hidden browser closes when idle and
         when its window is shown, so those cookies go back in at the next start. Kept in memory only, never on disk."""
-        with contextlib.suppress(Exception):
+        try:
             cookies = await asyncio.wait_for(ctx.cookies(), 5)
             self._session_cookies[self._profile] = [c for c in cookies if c.get("expires", -1) == -1]
+        except Exception as exc:  # it crashed or is closed already
+            log.info("browser: the cookies could not be read before closing: %s", type(exc).__name__)
 
     async def _flush_storage(self, ctx: Any) -> None:
         """Let a launched browser write site storage to disk before it closes: close its tabs with their unload
@@ -1090,6 +1098,14 @@ class BrowserService(Service):
             for page in self._usable_pages(context):  # an open page could write its sign-in back
                 if signins.site_of(page.url) == site:
                     await page.goto("about:blank")
+                    continue
+                for frame in page.frames[1:]:  # the site inside another site's page
+                    if signins.site_of(frame.url) == site and not frame.is_detached():
+                        try:
+                            await frame.goto("about:blank")
+                        except Exception:  # it can't be emptied alone
+                            await page.goto("about:blank")
+                            break
             cookies = await context.cookies()
             for domain in {c["domain"] for c in cookies if signins.covers(site, c["domain"])}:
                 await context.clear_cookies(domain=domain)
@@ -1125,14 +1141,17 @@ class BrowserService(Service):
         return self._user_did_it
 
     @contextlib.asynccontextmanager
-    async def _own_step(self, ctx: Any) -> AsyncIterator[None]:
+    async def _own_step(self, ctx: Any, turns: int | None = None) -> AsyncIterator[None]:
         """One browser action of Sentient's own at a time, and none while the user has the browser: also not one that
-        was already waiting for the action before it when they took it."""
+        was already waiting for the action before it when they took it. ``turns``: what the browser had counted when the
+        element was found; not done when the user had the browser since."""
         while True:
             if not await self.wait_for_user(ctx):
                 raise UsersTurn("The user has the browser and hasn't handed it back. Go on without it, or say so.")
             async with self._lock:
                 if self._hold is None:
+                    if turns is not None and turns != self.turns:
+                        raise PageChanged("The user had the browser meanwhile. Look at the page again.")
                     yield
                     return
 
@@ -2168,8 +2187,8 @@ class BrowserService(Service):
             out["truncated"] = True
         return out
 
-    async def click(self, ctx: Any, ref: str) -> dict:
-        async with self._own_step(ctx):
+    async def click(self, ctx: Any, ref: str, turns: int | None = None) -> dict:
+        async with self._own_step(ctx, turns):
             downloads_before = self._download_tasks.copy()
             page, loc, info = await self._locate(ctx, ref)
             if info.get("disabled"):
@@ -2251,8 +2270,8 @@ class BrowserService(Service):
                 return False
             await asyncio.sleep(0.05)
 
-    async def type(self, ctx: Any, ref: str, text: str, submit: bool = False) -> dict:
-        async with self._own_step(ctx):
+    async def type(self, ctx: Any, ref: str, text: str, submit: bool = False, turns: int | None = None) -> dict:
+        async with self._own_step(ctx, turns):
             downloads_before = self._download_tasks.copy()
             # kept until the call is decided again: two equal calls in one round are both refused
             unasked = (_clean_ref(ref) or "", hash(text)) in self._unasked
@@ -2297,8 +2316,8 @@ class BrowserService(Service):
             )
             return self._take_dialogs(out)
 
-    async def select(self, ctx: Any, ref: str, option: str) -> dict:
-        async with self._own_step(ctx):
+    async def select(self, ctx: Any, ref: str, option: str, turns: int | None = None) -> dict:
+        async with self._own_step(ctx, turns):
             downloads_before = self._download_tasks.copy()
             page, loc, info = await self._locate(ctx, ref)
             if str(info.get("tag", "")).lower() != "select":
@@ -2337,9 +2356,9 @@ class BrowserService(Service):
             )
             return self._take_dialogs(out)
 
-    async def press(self, ctx: Any, key: str) -> dict:
+    async def press(self, ctx: Any, key: str, turns: int | None = None) -> dict:
         name = normalize_key(key)
-        async with self._own_step(ctx):
+        async with self._own_step(ctx, turns):
             downloads_before = self._download_tasks.copy()
             page = await self._page(ctx)
             focused = None
