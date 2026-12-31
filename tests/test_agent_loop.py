@@ -1171,7 +1171,7 @@ async def test_arguments_the_model_left_out_are_put_in_before_the_user_is_asked(
 
     config.tools.approvals.mode = "ask"
     llm = FakeProvider(replies=[[tool_call("page_step"), tool_call("page_goes_on")], [tool_call("page_goes_on")], "Done."])
-    s = await SentientApp(config, llm=llm, db_path=isolated_home / "fill.db").start()
+    s = await SentientApp(config, llm=llm, db_path=isolated_home / "fill.db", enable_background=False).start()
     try:
         s.registry.register(Page())
         sid, asked = await s.store.create_session(channel="cli"), []
@@ -1196,7 +1196,7 @@ async def test_tools_already_offered_do_not_use_up_what_a_skill_can_add(config, 
 
     from sentient.agent.loop import MAX_SKILL_TOOLS
 
-    s = await SentientApp(config, llm=FakeProvider(), db_path=isolated_home / "cap.db").start()
+    s = await SentientApp(config, llm=FakeProvider(), db_path=isolated_home / "cap.db", enable_background=False).start()
     try:
         names = [t.name for t in s.registry.tools()][: MAX_SKILL_TOOLS + 1]
         ctx = SimpleNamespace(incognito=False, memory_allowed=True)

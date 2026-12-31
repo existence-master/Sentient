@@ -138,7 +138,9 @@ async def test_a_replay_stops_before_buying_and_goes_on_after(browser, shop, tmp
     await bt.browser_click.call(ctx, {"ref": refs["Rate us"]})
     assert fill({}, ctx) is None  # neither of these was the order
     await bt.browser_click.call(ctx, {"ref": refs["Place order"]})
-    assert fill({}, ctx) == {"skill": "find-trains", "from_step": 3} and fill({"skill": "other"}, ctx) is None
+    assert fill({"skill": "other"}, ctx) is None and fill({}, ctx) == {"skill": "find-trains", "from_step": 3}
+    assert fill({}, ctx) is None  # a second empty call in the same answer would do the later steps twice
+    browser.replay_left["done"] = True
     lost = await bt.browser_replay.call(ctx, {})  # nothing runs that the user wasn't asked about
     assert "Nothing was done" in lost["error"]
     ctx.session_id, mine = "another chat", ctx.session_id
@@ -305,6 +307,10 @@ async def test_an_option_is_first_taken_as_it_was_said(browser, shop):
         assert await browser._active.eval_on_selector("#speed", "el => el.value") == value
     assert (await bt.browser_select.call(ctx, {"ref": ref, "option": "Economy speed"})).get("ok")  # the list's own name
     assert await browser._active.eval_on_selector("#speed", "el => el.value") == "standard"
+    await browser._active.evaluate("() => { document.querySelector('#speed').add(new Option('Economy', 'other')) }")
+    await bt.browser_snapshot.call(ctx, {})
+    ref = next(e["ref"] for e in browser.snapshot_elements() if e.get("name") == "Speed")
+    assert "No option 'economy'" in (await bt.browser_select.call(ctx, {"ref": ref, "option": "economy"}))["error"]  # which?
     assert "Options: Standard, Economy" in (await bt.browser_select.call(ctx, {"ref": ref, "option": "Economy plus"}))["error"]
 
 
@@ -330,6 +336,23 @@ async def test_a_new_recording_is_not_thrown_away_with_the_saved_one(browser, sh
     await browser.start_recording(f"{shop}/trains.html", visible=False)
     await browser.discard_recording(first)
     assert browser.recording_active and browser._recording is not first
+    await browser.discard_recording()
+
+    async def start(page):
+        return await browser.start_recording(f"{shop}/{page}.html", visible=False)
+
+    both = await asyncio.gather(start("seat"), start("trains"), return_exceptions=True)  # two windows ask at once
+    assert [type(r) for r in both] == [dict, BrowserError] and browser.recording_active
+    old, end = await browser.finish_recording(), browser._end_recording
+
+    async def slowly(why=""):
+        await end(why)
+        browser._end_recording = end
+        await start("trains")
+
+    browser._end_recording = slowly
+    await browser.discard_recording(old)  # the next one started while this one was ending
+    assert browser.recording_active and browser._recording is not old
     again = await browser.finish_recording()
     await browser.recording_not_saved(again)
     assert await browser.finish_recording() is again

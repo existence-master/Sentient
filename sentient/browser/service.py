@@ -276,6 +276,7 @@ class BrowserService(Service):
         self._target_openers: dict[str, tuple[str, ...]] = {}
         self._recording: Recording | None = None  # a workflow the user is showing, or showed and hasn't saved (#166)
         self._recorder: Recorder | None = None
+        self._recording_starts = False  # the window for one is being opened
         self._recording_timer: asyncio.TimerHandle | None = None
         self.replay_left: dict | None = None  # a replay that stopped: {run, then, call, asks_for, done}
         self.replay_tabs: list[Any] = []  # the tabs a replay opened, in order
@@ -869,8 +870,15 @@ class BrowserService(Service):
 
     async def start_recording(self, url: str | None = None, profile: str | None = None, *, visible: bool = True) -> dict:
         """Open a window where the user does a task once while Sentient writes down the steps."""
-        if self.recording_active:
+        if self.recording_active or self._recording_starts:
             raise BrowserError("Sentient is already watching. Press Done or Discard first.")
+        self._recording_starts = True
+        try:
+            return await self._start_recording(url, profile, visible)
+        finally:
+            self._recording_starts = False
+
+    async def _start_recording(self, url: str | None, profile: str | None, visible: bool) -> dict:
         await self._restart(headless=not visible, url=url, profile=profile)
         async with self._lock:
             page = self._active
@@ -925,10 +933,12 @@ class BrowserService(Service):
 
     async def discard_recording(self, only: Recording | None = None) -> dict:
         """Forget the recording; with ``only``, unless the user has started another one meanwhile."""
-        if only is not None and self._recording is not only:
+        rec = self._recording
+        if only is not None and rec is not only:
             return await self.status()
         await self._end_recording()
-        self._recording = None
+        if self._recording is rec:  # another one may have started while this one ended
+            self._recording = None
         await self._publish_status()
         return await self.status()
 
@@ -1955,8 +1965,8 @@ class BrowserService(Service):
             field = set(str(info.get("name") or "").casefold().split())
             # "sleeper class" for "Sleeper" in the list called "Class"
             bare = " ".join(w for w in asked.split() if w not in field)
-            options = {o: " ".join(str(o).split()).casefold() for o in info.get("options") or []}
-            alike = [o for o, name in options.items() if name == asked] or [o for o, name in options.items() if name == bare]
+            options = [(o, " ".join(str(o).split()).casefold()) for o in info.get("options") or []]  # two may read the same
+            alike = [o for o, name in options if name == asked] or [o for o, name in options if name == bare]
             if option not in alike and len(alike) == 1 and not await loc.evaluate(
                 "(el, v) => Array.from(el.options).some(o => o.value === v || o.label === v)", option
             ):  # "sleeper" for "Sleeper"

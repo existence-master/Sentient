@@ -199,6 +199,7 @@ def _fill_replay(arguments: dict, ctx: Any) -> dict | None:
     left = service.replay_left
     if any(v not in (None, "", {}) for v in arguments.values()) or left is None or left["run"] != service.run_of(ctx) or not left["done"]:
         return None
+    left["done"] = False  # used up: a second empty call in the same answer must not repeat those steps
     return dict(left["call"])
 
 
