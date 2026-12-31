@@ -41,6 +41,7 @@ import json
 import logging
 import re
 import sqlite3
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
@@ -88,8 +89,10 @@ BRIEF_RUN_MAX = timedelta(hours=1)  # a brief still running after this long is s
 SOON = timedelta(hours=12)        # a change to something this near is told now, also when it is already tomorrow
 DISMISSED_ENOUGH = 3              # versions of one thing dismissed until the next is treated like anything else
 CHANGE_TYPE = "calendar_change"
+SERIES_CHANGE_TYPE = "calendar_series_change"
 COMEBACK_TYPE = "dismissed_item_changed"
 CODE_TYPES = {CHANGE_TYPE, COMEBACK_TYPE, *errands.TYPES}  # only code gives these: they decide when something is told
+CALENDAR_GROUP_WINDOW = timedelta(minutes=5)  # organizer/burst calendar changes within this window group together
 HEARTBEAT_TTL_HOURS = 12
 DUPLICATE_SIMILARITY = 0.8
 FOLLOWUP_SOURCES = ("gmail", "email_imap")  # email accounts follow-ups can read; followups.sources picks among them
@@ -186,6 +189,9 @@ class ProactiveEngine(Service):
         self._background: set[asyncio.Task] = set()
         self.brief = DailyBrief(self)
         self.held_lock = asyncio.Lock()  # one at a time: a brief showing held suggestions, or the check on them
+        # group_key -> (recorded_at, bucket_updated_at, items, suggestion_id_or_None, used_model)
+        self._recent_cal_groups: dict[str, tuple[datetime, datetime | None, list[dict], str | None, bool]] = {}
+        self._model_calls = 0
 
     @property
     def cfg(self):
@@ -336,13 +342,7 @@ class ProactiveEngine(Service):
                     )
                     continue
                 await self._set_source(source, last_poll_at=_iso(started), last_success_at=_iso(started), last_error=None)
-                for item in list(items)[: self.cfg.max_items_per_poll]:
-                    if not isinstance(item, dict) or not item.get("id"):
-                        continue
-                    if not await self._mark_seen(source, item):
-                        continue
-                    events += 1
-                    await self.handle_item(source, item)
+                events += await self._process_batch(source, list(items))
             return events
 
     async def on_source_items(self, data: dict) -> int:
@@ -361,16 +361,184 @@ class ProactiveEngine(Service):
         elif source not in self.cfg.sources:
             return 0
         event_type = str(data.get("event") or SOURCE_EVENTS.get(source, "new_item"))
-        count = 0
         async with self._poll_lock:
-            for item in items[: self.cfg.max_items_per_poll]:
-                if not isinstance(item, dict) or not item.get("id"):
+            return await self._process_batch(source, items, event_type=event_type)
+
+    async def _process_batch(
+        self, source: str, items: list[dict], *, event_type: str | None = None, now: datetime | None = None
+    ) -> int:
+        """Mark items seen and run the pipeline, grouping burst calendar changes together (#601)."""
+        now = now or datetime.now(UTC)
+        fresh: list[tuple[dict, str]] = []
+        for item in items[: self.cfg.max_items_per_poll]:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            item_ev = event_type or str(item.get("_event") or SOURCE_EVENTS.get(source, "new_item"))
+            try:
+                if not await self._mark_seen(source, item, item_ev):
                     continue
-                if not await self._mark_seen(source, item, event_type):
-                    continue
-                count += 1
-                await self.handle_item(source, item, event_type=event_type)
-        return count
+            except Exception:  # the ones noted before it still have to be handled: they won't come again
+                log.exception("couldn't note %s item %s as seen", source, item.get("id"))
+                continue
+            fresh.append((item, item_ev))
+        if not fresh:
+            return 0
+        if source != "gcalendar" or not self.cfg.enabled or self.app.stopped:
+            for item, item_ev in fresh:
+                await self.handle_item(source, item, event_type=item_ev, now=now)
+            return len(fresh)
+
+        urgent_changes: list[tuple[dict, str]] = []
+        grouped_changes: list[tuple[dict, str]] = []
+        others: list[tuple[dict, str]] = []
+        for item, item_ev in fresh:
+            is_change = (
+                bool(item.get("changed_from"))
+                or timing.is_cancelled(item)
+                or item_ev in {"updated_event", "cancelled_event"}
+            )
+            if not is_change:
+                others.append((item, item_ev))
+            elif self._change_today(item, now) is not None:
+                # Leave changes affecting today/soon on their own so they keep exact times and 0 model calls.
+                urgent_changes.append((item, item_ev))
+            else:
+                grouped_changes.append((item, item_ev))
+
+        for item, item_ev in (*others, *urgent_changes):
+            await self.handle_item(source, item, event_type=item_ev, now=now)
+
+        self._prune_recent_cal_groups(now)
+        # a repeating meeting that came before its dates is in its organizer's group: they go there too
+        homes = {
+            f"series:{it['id']}": key for key, (_, _, items, _, _) in self._recent_cal_groups.items()
+            for it in items if it.get("recurrence")
+        }
+        for group_key, bucket_updated, group in self._group_calendar_changes(
+            grouped_changes, self._recent_cal_groups, homes
+        ):
+            try:
+                is_series = bool(group_key and group_key.startswith("series:"))
+                recent = (
+                    await self._open_recent_cal_group(group_key, now, bucket_updated, is_series=is_series)
+                    if group_key else None
+                )
+                if recent is not None and all(timing.is_cancelled(it) for it, _ in group):
+                    await self._leave_calendar_group(source, [it for it, _ in group], recent, group_key, now)
+                elif recent is not None:
+                    prev_updated, prev_items, prev_sid, prev_used_model = recent
+                    merged = self._merge_group_items(prev_items, [it for it, _ in group])
+                    await self.process_calendar_group(
+                        source, merged, now=now, group_key=group_key,
+                        bucket_updated=prev_updated or bucket_updated,
+                        replace_sid=prev_sid, skip_model=prev_sid is not None or prev_used_model,
+                    )
+                elif len(group) >= 2:
+                    await self.process_calendar_group(
+                        source, [it for it, _ in group], now=now, group_key=group_key, bucket_updated=bucket_updated
+                    )
+                else:
+                    item, item_ev = group[0]
+                    calls_before = self._model_calls
+                    rec = await self.handle_item(source, item, event_type=item_ev, now=now)
+                    if group_key:
+                        self._recent_cal_groups[group_key] = (
+                            now, bucket_updated, [item], rec["id"] if rec is not None else None,
+                            self._model_calls > calls_before,
+                        )
+            except Exception:
+                log.exception("proactive pipeline failed for %s calendar group %s", source, group_key)
+        return len(fresh)
+
+    async def _leave_calendar_group(
+        self, source: str, cancelled: list[dict],
+        recent: tuple[datetime | None, list[dict], str | None, bool], group_key: str, now: datetime,
+    ) -> None:
+        """Nothing but cancellations of a later day came, and those say nothing (docs/API.md): the group's suggestion goes
+        on about the changes that are left, without another alert."""
+        updated, items, sid, used_model = recent
+        gone = {str(it["id"]) for it in cancelled}
+        left = [it for it in items if str(it["id"]) not in gone]
+        still = [it for it in left if not timing.is_cancelled(it)]
+        if sid is not None and still and len(left) < len(items):
+            row = await self.app.store.fetchone("SELECT status FROM proactive_suggestions WHERE id = ?", (sid,))
+            await self.process_calendar_group(
+                source, left, now=now, group_key=group_key, bucket_updated=updated, replace_sid=sid, skip_model=True,
+                quietly=row is None or row["status"] != "deferred",  # one that waits for the morning wasn't told yet
+            )
+        else:
+            self._recent_cal_groups[group_key] = (now, updated, left, sid if still else None, used_model)
+        for item in cancelled:
+            await self._replace_older(None, source, str(item["id"]), now)
+
+    def _prune_recent_cal_groups(self, now: datetime) -> None:
+        cutoff = now - CALENDAR_GROUP_WINDOW
+        stale = [k for k, (ts, _, _, _, _) in self._recent_cal_groups.items() if ts < cutoff]
+        for k in stale:
+            self._recent_cal_groups.pop(k, None)
+
+    async def _open_recent_cal_group(
+        self, group_key: str, now: datetime, bucket_updated: datetime | None, *, is_series: bool
+    ) -> tuple[datetime | None, list[dict], str | None, bool] | None:
+        entry = self._recent_cal_groups.get(group_key)
+        if entry is None:
+            return None
+        ts, prev_updated, prev_items, sid, used_model = entry
+        if now - ts > CALENDAR_GROUP_WINDOW:
+            self._recent_cal_groups.pop(group_key, None)
+            return None
+        if (
+            not is_series
+            and prev_updated is not None
+            and bucket_updated is not None
+            and abs(bucket_updated - prev_updated) > CALENDAR_GROUP_WINDOW
+        ):
+            return None
+        if sid is not None:
+            row = await self.app.store.fetchone(
+                "SELECT status FROM proactive_suggestions WHERE id = ?", (sid,)
+            )
+            if row is None or row["status"] not in OPEN_STATUSES:
+                self._recent_cal_groups.pop(group_key, None)
+                return None
+        return prev_updated, prev_items, sid, used_model
+
+    @staticmethod
+    def _merge_group_items(prev_items: list[dict], new_items: list[dict]) -> list[dict]:
+        by_id: dict[str, dict] = {}
+        for it in (*prev_items, *new_items):
+            by_id[str(it["id"])] = it
+        return list(by_id.values())
+
+    @staticmethod
+    def _group_calendar_changes(
+        changes: list[tuple[dict, str]], recent: Collection[str] = (), homes: Mapping[str, str] | None = None,
+    ) -> list[tuple[str | None, datetime | None, list[tuple[dict, str]]]]:
+        """Group calendar changes by series, or by same organizer within ``CALENDAR_GROUP_WINDOW``. A repeating meeting
+        itself joins the group of its own dates when some changed too, now or a moment ago (``recent`` group keys).
+        ``homes``: the group a series is in already, when that isn't its own."""
+        series = {*recent, *(f"series:{sid}" for item, _ in changes if (sid := timing.calendar_series_id(item)))}
+        buckets: list[tuple[str | None, datetime | None, list[tuple[dict, str]]]] = []
+        for item, item_ev in changes:
+            own = f"series:{item.get('id')}"
+            key = own if item.get("recurrence") and own in series else timing.calendar_group_key(item)
+            key = (homes or {}).get(key, key)
+            updated = timing.parse_time(item.get("updated"))
+            is_series = bool(key and key.startswith("series:"))
+            placed = False
+            if key is not None:
+                for idx, (bkey, btime, bitems) in enumerate(buckets):
+                    if bkey != key:
+                        continue
+                    if is_series or btime is None or updated is None or abs(updated - btime) <= CALENDAR_GROUP_WINDOW:
+                        bitems.append((item, item_ev))
+                        if btime is None and updated is not None:
+                            buckets[idx] = (bkey, updated, bitems)
+                        placed = True
+                        break
+            if not placed:
+                buckets.append((key, updated, [(item, item_ev)]))
+        return buckets
 
     async def _integration_error(self, source: str, exc: Exception) -> str:
         """Prefer the message the integrations package recorded in its poll state."""
@@ -410,10 +578,37 @@ class ProactiveEngine(Service):
             old = json.loads(row["item"]) if row and row["item"] else None
         except ValueError:
             old = None
-        if not isinstance(old, dict) or timing.fingerprint(old, "gcalendar") == timing.fingerprint(item, "gcalendar"):
+        if not isinstance(old, dict):
+            return False
+        if timing.fingerprint(old, "gcalendar") == timing.fingerprint(item, "gcalendar"):
+            if old.get("start") != item.get("start") or old.get("end") != item.get("end"):
+                await store.execute(
+                    "UPDATE proactive_seen SET item = ?, starts_at = ?, seen_at = ?"
+                    " WHERE source = 'gcalendar' AND item_id = ?",
+                    (json.dumps(_trim_item(item, 1500), default=str), _to_utc_iso(event_start(item)),
+                     _iso(datetime.now(UTC)), str(item["id"])),
+                )
             return False
         if timing.is_cancelled(old) and timing.is_cancelled(item):
             return False
+        # Pre-upgrade compatibility: a stored repeating event without `recurrence` gaining it alone is not a change.
+        if not old.get("recurrence") and item.get("recurrence") and not timing.is_cancelled(item):
+            without_rec = {
+                **item, "recurrence": None,
+                "start": item.get("series_start") or item.get("start"),
+                "end": item.get("series_end") or item.get("end"),
+            }
+            if timing.fingerprint(old, "gcalendar") in {
+                timing.fingerprint(without_rec, "gcalendar"),
+                timing.fingerprint({**item, "recurrence": None}, "gcalendar"),
+            }:
+                await store.execute(
+                    "UPDATE proactive_seen SET item = ?, starts_at = ?, seen_at = ?"
+                    " WHERE source = 'gcalendar' AND item_id = ?",
+                    (json.dumps(_trim_item(item, 1500), default=str), _to_utc_iso(event_start(item)),
+                     _iso(datetime.now(UTC)), str(item["id"])),
+                )
+                return False
         if timing.is_cancelled(item):  # Google may send no more than its id
             item.update({k: v for k, v in old.items() if k != "status" and not item.get(k)})
         await store.execute(
@@ -422,10 +617,16 @@ class ProactiveEngine(Service):
             (json.dumps(_trim_item(item, 1500), default=str), _to_utc_iso(event_start(item)),
              "cancelled_event" if timing.is_cancelled(item) else "updated_event", _iso(datetime.now(UTC)), str(item["id"])),
         )
-        item["changed_from"] = {k: old.get(k) for k in ("summary", "start", "end", "location")}
+        changed_from = {k: old.get(k) for k in ("summary", "start", "end", "location")}
+        for extra in ("series_start", "series_end", "recurrence"):
+            if old.get(extra) is not None:
+                changed_from[extra] = old.get(extra)
+        item["changed_from"] = changed_from
         return True
 
-    async def handle_item(self, source: str, item: dict, *, event_type: str | None = None) -> dict | None:
+    async def handle_item(
+        self, source: str, item: dict, *, event_type: str | None = None, now: datetime | None = None
+    ) -> dict | None:
         """Run the suggestion pipeline for one new item (triggered tasks are the tasks package's job)."""
         if not self.cfg.enabled or self.app.stopped:
             return None
@@ -438,7 +639,7 @@ class ProactiveEngine(Service):
             if mailbox is not None and source in ("gmail", "email_imap") and mailbox.addressed(item):
                 log.info("%s item %s went to the Sentient address: tasks by email handle it", source, item.get("id"))
                 return None
-            return await self.process_event(source, event_type, item)
+            return await self.process_event(source, event_type, item, now=now)
         except Exception:
             log.exception("proactive pipeline failed for %s item %s", source, item.get("id"))
             return None
@@ -478,6 +679,183 @@ class ProactiveEngine(Service):
             (source, item_id),
         )
         return row is not None
+
+    def _calendar_group_summary(self, items: list[dict], now: datetime) -> str:
+        """Compact summary for a group of calendar changes, naming the meetings and times."""
+        tz = resolve_tz(self.app.config.assistant.timezone)
+        n = len(items)
+        titles = list(dict.fromkeys(" ".join(str(i.get("summary") or "").split()) for i in items if i.get("summary")))
+        all_cancelled = all(timing.is_cancelled(i) for i in items)
+        all_moved = all(
+            not timing.is_cancelled(i) and bool(i.get("changed_from")) and timing.moved(i)
+            for i in items
+        )
+        starts = [dt for i in items if (dt := timing.parse_time(i.get("start"), tz)) is not None]
+        events = f", {n} events" if n > 1 else ""
+        if len(titles) == 1:
+            label = quoted(titles[0], 80)
+            if all_cancelled:
+                return f"{label} cancelled{events}"
+            if all_moved and starts:
+                days = {dt.astimezone(tz).strftime("%A") for dt in starts}
+                if len(days) == 1:
+                    return f"{label} moved to {next(iter(days))}{'s' if n > 1 else ''}{events}"
+                return f"{label} moved{events}"
+            return f"{label} changed{events}"
+
+        def _named(ev: dict) -> str:
+            t = quoted(ev.get("summary") or "Untitled event", 40)
+            dt = timing.parse_time(ev.get("start"), tz)
+            return f"{t} ({timing.when(dt, now, tz, lasting=True)})" if dt is not None else t
+
+        verb = "cancelled" if all_cancelled else ("moved" if all_moved else "changed")
+        if len(items) <= 3:
+            names = [_named(i) for i in items]
+            joined = " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+            return f"{joined} {verb}"
+        shown = ", ".join(_named(i) for i in items[:2])
+        return f"{shown} and {n - 2} other events {verb}"
+
+    @staticmethod
+    def _group_event_details(items: list[dict]) -> list[dict]:
+        return [
+            {
+                "id": str(i.get("id") or ""),
+                "summary": i.get("summary"),
+                "start": i.get("start"),
+                "end": i.get("end"),
+                "status": i.get("status"),
+                "changed_from": i.get("changed_from"),
+            }
+            for i in items
+        ]
+
+    async def process_calendar_group(
+        self, source: str, items: list[dict], *, now: datetime | None = None,
+        group_key: str | None = None, bucket_updated: datetime | None = None,
+        replace_sid: str | None = None, skip_model: bool = False, quietly: bool = False,
+    ) -> dict | None:
+        """Process a group of related calendar changes into one suggestion and at most two model calls (#601).
+        ``quietly``: it only brings one the user has up to date."""
+        now = now or datetime.now(UTC)
+        user_email = await self._user_email(source)
+        kept: list[dict] = []
+        for item in items:
+            cancelled = timing.is_cancelled(item)
+            if not event_pre_filter({**item, "status": "confirmed"} if cancelled else item, "gcalendar", user_email):
+                await self._replace_older(None, source, str(item.get("id")), now)
+                continue
+            kept.append(item)
+        if not kept:
+            return None
+        # Later-day cancellations say nothing (docs/API.md): withdraw older open suggestions for them and stop.
+        if all(timing.is_cancelled(i) for i in kept):
+            for item in kept:
+                await self._replace_older(None, source, str(item.get("id")), now)
+            return None
+        if len(kept) == 1 and not replace_sid:
+            ev = "cancelled_event" if timing.is_cancelled(kept[0]) else "updated_event"
+            calls_before = self._model_calls
+            rec = await self.process_event(source, ev, kept[0], now=now)
+            if group_key:
+                self._recent_cal_groups[group_key] = (
+                    now, bucket_updated, kept, rec["id"] if rec is not None else None, self._model_calls > calls_before
+                )
+            return rec
+
+        tz = resolve_tz(self.app.config.assistant.timezone)
+        upcoming = sorted(
+            [(dt, i) for i in kept if (dt := timing.parse_time(i.get("start"), tz)) is not None and dt >= now],
+            key=lambda pair: pair[0],
+        )
+        rep = upcoming[0][1] if upcoming else kept[0]
+        summary_line = self._calendar_group_summary(kept, now)
+        event_type = "updated_event"
+        member_ids = [str(i["id"]) for i in kept if i.get("id")]
+        event_details = self._group_event_details(kept)
+        group_item = {
+            **rep,
+            "summary": summary_line,
+            "changed_from": rep.get("changed_from") or {"count": len(kept)},
+            "grouped_count": len(kept),
+            "grouped_events": event_details[:10],
+            "_member_ids": member_ids,
+        }
+
+        fallback_result = {
+            "actionable": True,
+            "confidence_score": 1.0,
+            "suggestion_description": f"{summary_line}. Check your schedule for clashes?",
+            "reasoning": "Multiple related calendar events changed together.",
+            "suggestion_action_details": {
+                "action_type": "check_calendar_clashes",
+                "summary": summary_line,
+                "count": len(kept),
+                "events": event_details,
+                "instructions": (
+                    "These calendar events changed together. Review the schedule around the new times, note any "
+                    "clashes or affected plans, and report back. Do not move or change anything."
+                ),
+            },
+        }
+
+        stype = SERIES_CHANGE_TYPE
+        if skip_model:
+            result = fallback_result
+            scratchpad = None
+        else:
+            queries = {"event_context": summary_line[:500]}
+            scratchpad = await self.gather_context(source, event_type, group_item, queries, include_live=False)
+            about = await self._user_model_context(summary_line)
+            if about:
+                scratchpad["about_the_user"] = about
+            scratchpad["user_preferences"] = await self.preference_scores()
+            scratchpad["suggestions_already_made"] = await self._recent_descriptions(now)
+            scratchpad["trigger_event"] = {
+                "event_type": source, "event": event_type, "event_data": _trim_item(group_item),
+            }
+            scratchpad["current_time_utc"] = _iso(now)
+            scratchpad["user"] = self._user_block(now)
+            result = await self.run_reasoner(scratchpad)
+            threshold = self.threshold_for((await self.preference_scores()).get(stype, 0))
+            try:
+                conf = float(result.get("confidence_score") or 0.0) if isinstance(result, dict) else 0.0
+            except (TypeError, ValueError):
+                conf = 0.0
+            has_one = (
+                isinstance(result, dict)
+                and bool(result.get("actionable"))
+                and bool(result.get("suggestion_description"))
+                and conf >= threshold
+            )
+            if has_one:
+                details = result.get("suggestion_action_details")
+                details = dict(details) if isinstance(details, dict) else {"action_type": stype}
+                details.setdefault("events", event_details)
+                details.setdefault("count", len(kept))
+                result = {**result, "suggestion_action_details": details}
+            else:
+                result = fallback_result
+
+        replacing = {replace_sid} if replace_sid else None
+        record = await self.handle_reasoner_result(
+            result, source=source, event_type=event_type, item=group_item, context=scratchpad, now=now, stype=stype,
+            replacing=replacing, quietly=quietly,
+        )
+        if record is not None:
+            new_sid = record["id"]
+            for item in kept:
+                await self._replace_older(new_sid, source, str(item.get("id")), now)
+            if replace_sid and replace_sid != new_sid:
+                prev_row = await self.app.store.fetchone(
+                    "SELECT id, notification_id FROM proactive_suggestions WHERE id = ? AND status IN ('pending', 'deferred', 'held')",
+                    (replace_sid,),
+                )
+                if prev_row is not None:
+                    await self._replace([prev_row], now)
+            if group_key:
+                self._recent_cal_groups[group_key] = (now, bucket_updated, kept, new_sid, True)
+        return record
 
     async def process_event(self, source: str, event_type: str, item: dict, *, now: datetime | None = None) -> dict | None:
         """Run the whole proactive pipeline for one item. Returns the suggestion record, or None."""
@@ -616,6 +994,7 @@ class ProactiveEngine(Service):
 
     async def formulate_queries(self, source: str, event_type: str, item: dict) -> dict[str, str]:
         kind = source_kind(source)
+        self._model_calls += 1
         try:
             raw = await self.app.llm.complete_json(
                 "fast",
@@ -644,7 +1023,9 @@ class ProactiveEngine(Service):
             queries = {"event_context": (extract_query_text(item, kind) or event_summary(item, kind))[:500]}
         return queries
 
-    async def gather_context(self, source: str, event_type: str, item: dict, queries: dict[str, str]) -> dict:
+    async def gather_context(
+        self, source: str, event_type: str, item: dict, queries: dict[str, str], *, include_live: bool = True
+    ) -> dict:
         results: dict[str, Any] = {}
         mem = self.app.memory
         for key, question in queries.items():
@@ -661,9 +1042,10 @@ class ProactiveEngine(Service):
         related = await self.related_tasks(f"{extract_query_text(item, source_kind(source))} {' '.join(queries.values())}")
         if related:
             results["related_tasks"] = related
-        live = await self.live_search(source, event_type, item, queries)
-        if live:
-            results["connected_apps_search"] = live
+        if include_live:
+            live = await self.live_search(source, event_type, item, queries)
+            if live:
+                results["connected_apps_search"] = live
         return {"universal_search_results": results}
 
     async def _task_list(self) -> list[dict]:
@@ -724,6 +1106,7 @@ class ProactiveEngine(Service):
         ]
         result = LoopResult()
         ctx = self.app.agent.tool_context(None, "proactive", origin="proactive")  # look-ups only (ADR 0017)
+        self._model_calls += 1
         try:
             async for _event in self.app.agent.run_loop(
                 messages, ctx, result=result, role="fast", tool_names=names, max_rounds=rounds,
@@ -753,6 +1136,7 @@ class ProactiveEngine(Service):
             {"role": "user", "content": prompts.REASONER_USER.format(scratchpad=body)},
         ]
         for attempt in (1, 2):
+            self._model_calls += 1
             try:
                 raw = await self.app.llm.complete_json(self.cfg.reasoner_role, messages)
             except Exception as exc:
@@ -811,6 +1195,7 @@ class ProactiveEngine(Service):
     async def handle_reasoner_result(
         self, result: dict, *, source: str, event_type: str, item: dict, context: dict | None = None,
         now: datetime | None = None, stype: str | None = None, came_back: bool = False,
+        replacing: set[str] | None = None, quietly: bool = False,
     ) -> dict | None:
         now = now or datetime.now(UTC)
         if not isinstance(result, dict) or not result.get("actionable"):
@@ -818,7 +1203,7 @@ class ProactiveEngine(Service):
         description = " ".join(str(result.get("suggestion_description") or "").split())
         if not description:
             return None
-        repeats = await self._repeats_open(description, source, item, now)
+        repeats = await self._repeats_open(description, source, item, now, exclude_ids=replacing)
         # one kept for the brief hasn't been seen yet, and a newer message may not be able to wait: it takes over
         same = timing.fingerprint(item, source_kind(source))
         if any(r["status"] != "held" or r["fingerprint"] == same or source == "heartbeat" for r in repeats):
@@ -839,6 +1224,8 @@ class ProactiveEngine(Service):
             "source": source, "event_type": event_type, "summary": event_summary(item, kind),
             "item_id": str(item.get("id")) if item.get("id") else None,
         }
+        if item.get("_member_ids"):
+            source_event["member_ids"] = [str(mid) for mid in item["_member_ids"]]
         if item.get("url"):
             source_event["url"] = item["url"]
         if source == "webhook" and item.get("name"):
@@ -859,22 +1246,56 @@ class ProactiveEngine(Service):
             "universal_search_results": (context or {}).get("universal_search_results"),
             "trigger_event": {"event_type": source, "event": event_type, "summary": source_event["summary"], "url": item.get("url")},
         }
-        return await self._deliver(payload, pruned, threshold=threshold, now=now, item=item, takes_over=repeats)
+        return await self._deliver(payload, pruned, threshold=threshold, now=now, item=item, takes_over=repeats, quietly=quietly)
 
     def _quiet(self, now: datetime) -> bool:
         spec = self.cfg.quiet_hours
         return bool(spec) and in_quiet_hours(spec, now.astimezone(resolve_tz(self.app.config.assistant.timezone)))
 
-    async def _repeats_open(self, description: str, source: str, item: dict, now: datetime) -> list[Any]:
+    @staticmethod
+    def _row_member_ids(row: Any) -> tuple[set[str], bool]:
+        ids: set[str] = set()
+        is_group = False
+        if row["item_id"]:
+            ids.add(str(row["item_id"]))
+        try:
+            raw = row["payload"]
+        except (KeyError, IndexError):
+            raw = None
+        if raw:
+            with contextlib.suppress(Exception):
+                ev = (json.loads(raw).get("suggestion") or {}).get("source_event") or {}
+                mids = [str(mid) for mid in (ev.get("member_ids") or ()) if mid]
+                if mids:
+                    is_group = True
+                    ids.update(mids)
+        return ids, is_group
+
+    async def _repeats_open(
+        self, description: str, source: str, item: dict, now: datetime, *, exclude_ids: set[str] | None = None
+    ) -> list[Any]:
         """The same suggestion where it is still open. One about this very event before it changed doesn't count: the
-        new one replaces it."""
+        new one replaces it; disjoint groups of calendar events never shadow each other."""
         rows = await self.app.store.fetchall(
-            "SELECT id, notification_id, status, description, source, item_id, fingerprint FROM proactive_suggestions WHERE status = 'held'"
+            "SELECT id, notification_id, status, description, source, item_id, fingerprint, payload FROM proactive_suggestions WHERE status = 'held'"
             " OR (status IN ('pending', 'deferred') AND created_at >= ?) ORDER BY created_at DESC LIMIT 50",
             (_iso(now - timedelta(hours=24)),),
         )
         own = (source, str(item.get("id"))) if item.get("changed_from") or timing.is_cancelled(item) else None
-        return [r for r in rows if (r["source"], r["item_id"]) != own and similar(description, r["description"])]
+        skip = exclude_ids or set()
+        cand_group_ids = {str(mid) for mid in (item.get("_member_ids") or ()) if mid}
+        cand_ids = cand_group_ids or ({str(item["id"])} if source == "gcalendar" and item.get("id") else set())
+        out = []
+        for r in rows:
+            if r["id"] in skip or (r["source"], r["item_id"]) == own:
+                continue
+            if source == "gcalendar" and r["source"] == "gcalendar" and cand_ids:
+                row_ids, row_is_group = self._row_member_ids(r)
+                if (cand_group_ids or row_is_group) and row_ids and cand_ids.isdisjoint(row_ids):
+                    continue
+            if similar(description, r["description"]):
+                out.append(r)
+        return out
 
     async def _superseded(self, source: str, item: dict, changed: bool) -> set[str]:
         """Suggestions the reasoner isn't told about, because a new one would take their place: kept ones the user hasn't
@@ -906,7 +1327,8 @@ class ProactiveEngine(Service):
         old = item.get("changed_from") or {}
         cancelled = timing.is_cancelled(item)
         before, after = self._change_times(item)
-        if after is None or after < now:
+        end_dt = timing.parse_time(item.get("end"), tz)
+        if after is None or (after < now and (end_dt is None or end_dt <= now)):
             return None
         if not self._touches_today(item, now) and not any(now <= d <= now + SOON for d in (before, after) if d):
             return None
@@ -1007,9 +1429,14 @@ class ProactiveEngine(Service):
             repeats = [r for r in rows if r not in same and similar(s["description"], r["description"])]
         else:
             repeats = [r for r in rows if r in same or similar(s["description"], r["description"])]
+        due_at = timing.due_time(item, kind, tz)
+        if kind == "gcalendar" and changed and due_at is not None and due_at <= now:
+            end_dt = timing.parse_time(item.get("end"), tz)
+            if end_dt is not None and end_dt > now:
+                due_at = end_dt
         return timing.Facts(
             now=now, next_brief=await self.next_brief_at(now), source=source, tz=tz,
-            due_at=timing.due_time(item, kind, tz), starts=kind == "gcalendar",
+            due_at=due_at, starts=kind == "gcalendar",
             changed_today=changed and self._touches_today(item, now), changed_soon=changed,
             person_waiting=str(follow_up.get("person") or "Someone") if waiting_on_you else "",
             waiting_on_them=bool(follow_up) and not waiting_on_you,
@@ -1021,10 +1448,10 @@ class ProactiveEngine(Service):
 
     async def _deliver(
         self, payload: dict, context: dict, *, threshold: float, now: datetime, item: dict | None = None,
-        takes_over: list[Any] | None = None,
+        takes_over: list[Any] | None = None, quietly: bool = False,
     ) -> dict | None:
         """Decide when the suggestion is told and store that before anything is sent. None when it stays quiet.
-        ``takes_over``: kept ones that say the same and that this one replaces."""
+        ``takes_over``: kept ones that say the same and that this one replaces. ``quietly``: listed without an alert."""
         s = payload["suggestion"]
         source, item = s["source_event"]["source"], item or {}
         # every check-in looks the same from outside: what it suggests is what makes it the same one
@@ -1061,17 +1488,17 @@ class ProactiveEngine(Service):
             await self._replace_older(sid, source, s["source_event"].get("item_id"), now)
         await self._replace(takes_over or [], now)
         record = {"id": sid, "notification_id": None, "status": status, "threshold": threshold, "suggestion": s}
-        if unclear:
+        if unclear and not quietly:
             answer = await self._ask_timing(s, item, facts)
             if answer is None or not await self._decide_again(sid, payload, timing.answered(answer), now):
                 return record
             status = record["status"] = "deferred" if answer == timing.NOW else "held"
         if status == "held":
             return record
-        if self._quiet(now):
+        if self._quiet(now) and not quietly:
             log.info("quiet hours: suggestion %s deferred", sid)
             return record
-        return await self._notify(sid, payload, record)
+        return await self._notify(sid, payload, record, silent=quietly)
 
     async def _ask_timing(self, s: dict, item: dict, facts: timing.Facts) -> str | None:
         """One short question for the fast model; None when it gives no usable answer."""
@@ -1098,11 +1525,14 @@ class ProactiveEngine(Service):
 
     async def _replace_older(self, sid: str | None, source: str, item_id: str | None, now: datetime) -> None:
         """The event changed: suggestions about how it was before are out of date (``sid`` is the new one)."""
+        if not item_id:
+            return
         rows = await self.app.store.fetchall(
-            "SELECT id, notification_id FROM proactive_suggestions WHERE source = ? AND item_id = ? AND id != ?"
-            " AND status IN ('pending', 'deferred', 'held')", (source, item_id, sid or ""),
+            "SELECT id, notification_id, item_id, payload FROM proactive_suggestions WHERE source = ? AND id != ?"
+            " AND status IN ('pending', 'deferred', 'held')", (source, sid or ""),
         )
-        await self._replace(rows, now)
+        matching = [r for r in rows if r["item_id"] == item_id or (source == "gcalendar" and item_id in self._row_member_ids(r)[0])]
+        await self._replace(matching, now)
 
     async def _replace(self, rows: list[Any], now: datetime) -> None:
         for r in rows:

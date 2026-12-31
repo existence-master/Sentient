@@ -1834,7 +1834,7 @@ right away, as before, and suggestions already held are listed in Notifications 
 link only the site counts, because tracking codes differ in every copy). An event that moves back to a time the user
 dismissed has changed too. Events the user declined are left out.
 An event that moved to, from or within today or the next 12 hours, or was cancelled then, becomes a `calendar_change` suggestion written by
-code, and suggestions about how it was before expire (also when it is cancelled on a later day, which says nothing, or moved and nothing new is suggested). Only code gives the
+code, and suggestions about how it was before expire (also when it is cancelled on a later day, which says nothing: a suggestion about several events goes on about the others, without another alert; or moved and nothing new is suggested). Only code gives the
 types `calendar_change` and `dismissed_item_changed`; the model is never offered them.
 When a dismissed item really changed (the same event, email conversation, or sender and subject, with another
 fingerprint), code lets it back in: the reasoner's prompt leaves the dismissed suggestion out of what was already suggested

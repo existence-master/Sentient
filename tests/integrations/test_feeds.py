@@ -208,6 +208,343 @@ async def test_events_the_user_declined_say_so(app, keychain):
     assert [event_pre_filter(i, "gcalendar", "me@example.com") for i in polled] == [True, False]
 
 
+async def test_calendar_feed_uses_next_upcoming_date_for_repeating_meetings(app, keychain):
+    """A changed repeating meeting whose first date is in the past still emits with its next upcoming date (#601)."""
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    await mgr.feeds.save("gcalendar", cursor="s1")
+    now = datetime.now(UTC)
+    past_start = (now - timedelta(days=60)).replace(minute=0, second=0, microsecond=0)
+    active_series = {
+        **cal_event("rec1", "Design sync", created=past_start, updated=now, start=past_start),
+        "recurrence": ["RRULE:FREQ=WEEKLY"],
+    }
+    ended_series = {
+        **cal_event("rec_done", "Old bootcamp", created=past_start, updated=now, start=past_start),
+        "recurrence": ["RRULE:FREQ=WEEKLY;COUNT=2"],
+    }
+    all_day_start = (now - timedelta(days=30)).date()
+    all_day_series = {
+        "id": "rec_day",
+        "summary": "Monthly review",
+        "status": "confirmed",
+        "created": past_start.isoformat().replace("+00:00", "Z"),
+        "updated": now.isoformat().replace("+00:00", "Z"),
+        "start": {"date": all_day_start.isoformat()},
+        "end": {"date": (all_day_start + timedelta(days=1)).isoformat()},
+        "recurrence": ["RRULE:FREQ=WEEKLY"],
+        "organizer": {"email": "jane@example.com"},
+    }
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(
+            return_value=httpx.Response(200, json={"items": [active_series, ended_series, all_day_series], "nextSyncToken": "s2"})
+        )
+        async with app.bus.subscribe() as q:
+            res = await mgr.feeds.sync("gcalendar")
+            events = source_items(drain(q))
+    assert res == {"ok": True, "emitted": 2, "rebaselined": False}
+    emitted = {i["id"]: i for b in events for i in b["items"]}
+    assert set(emitted) == {"rec1", "rec_day"}
+    next_dt = datetime.fromisoformat(emitted["rec1"]["start"])
+    assert next_dt >= now - timedelta(hours=1)
+    assert next_dt < now + timedelta(days=8)
+    assert emitted["rec1"]["recurrence"] == ["RRULE:FREQ=WEEKLY"]
+    assert emitted["rec_day"]["start"] >= now.date().isoformat()
+
+
+async def test_calendar_feed_caps_bare_cancellation_lookups_per_check(app, keychain, monkeypatch):
+    """Extra Google requests for bare cancellations are capped per check; the rest wait for the next check (#601)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 3)
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    await mgr.feeds.save("gcalendar", cursor="s1")
+    now = datetime.now(UTC)
+    soon = now + timedelta(hours=4)
+
+    bare = [{"id": f"c{i}", "status": "cancelled", "updated": now.isoformat()} for i in range(1, 8)]
+    details = {}
+    for i in range(1, 8):
+        ev = cal_event(f"c{i}", f"Meeting {i}", created=now, updated=now, start=soon, status="cancelled")
+        ev["organizer"] = {"email": "me@example.com", "self": True} if i == 2 else {"email": "jane@example.com"}
+        details[f"c{i}"] = ev
+
+    lookup_hits: list[str] = []
+
+    def lookup_handler(request: httpx.Request) -> httpx.Response:
+        eid = request.url.path.rsplit("/", 1)[-1]
+        lookup_hits.append(eid)
+        return httpx.Response(200, json=details[eid])
+
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(
+            return_value=httpx.Response(200, json={"items": bare, "nextSyncToken": "s2"})
+        )
+        router.get(host=CAL, path__regex=rf"^{EVENTS}/c\d+$").mock(side_effect=lookup_handler)
+        async with app.bus.subscribe() as q:
+            r1 = await mgr.feeds.sync("gcalendar")
+            s1_state = await mgr.feeds.state("gcalendar")
+            r2 = await mgr.feeds.sync("gcalendar")
+            s2_state = await mgr.feeds.state("gcalendar")
+            r3 = await mgr.feeds.sync("gcalendar")
+            s3_state = await mgr.feeds.state("gcalendar")
+            emitted = [i["id"] for b in source_items(drain(q)) for i in b["items"]]
+
+    # Check 1: c1..c3 looked up (c2 is user's own -> 2 emitted), cursor stays at s1.
+    assert r1["emitted"] == 2 and s1_state["cursor"] == "s1"
+    # Check 2: c4..c6 looked up (c1..c3 skipped with 0 extra requests), cursor still s1.
+    assert r2["emitted"] == 3 and s2_state["cursor"] == "s1"
+    # Check 3: c7 looked up, all done -> cursor advances to s2.
+    assert r3["emitted"] == 1 and s3_state["cursor"] == "s2"
+    assert lookup_hits == ["c1", "c2", "c3", "c4", "c5", "c6", "c7"]
+    assert emitted == ["c1", "c3", "c4", "c5", "c6", "c7"]
+
+
+async def test_calendar_poll_caps_bare_cancellation_lookups(app, keychain, monkeypatch):
+    """Polling caps extra Google GET lookups for bare cancellations; excess ones wait for the next poll (#601)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 2)
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    now = datetime.now(UTC)
+    soon = now + timedelta(hours=3)
+    bare = [{"id": f"p{i}", "status": "cancelled", "updated": now.isoformat()} for i in range(1, 6)]
+
+    lookup_hits: list[str] = []
+
+    def lookup_handler(request: httpx.Request) -> httpx.Response:
+        eid = request.url.path.rsplit("/", 1)[-1]
+        lookup_hits.append(eid)
+        ev = cal_event(eid, f"Event {eid}", created=now, updated=now, start=soon, status="cancelled")
+        ev["organizer"] = {"email": "jane@example.com"}
+        return httpx.Response(200, json=ev)
+
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(side_effect=[
+            httpx.Response(200, json={"items": bare}),
+            httpx.Response(200, json={"items": []}),
+            httpx.Response(200, json={"items": []}),
+        ])
+        router.get(host=CAL, path__regex=rf"^{EVENTS}/p\d+$").mock(side_effect=lookup_handler)
+        p1 = await mgr.poll_source("gcalendar", None)
+        p2 = await mgr.poll_source("gcalendar", None)
+        p3 = await mgr.poll_source("gcalendar", None)
+
+    assert lookup_hits == ["p1", "p2", "p3", "p4", "p5"]
+    assert [(i["id"], i["summary"]) for i in p1] == [("p1", "Event p1"), ("p2", "Event p2")]
+    assert [(i["id"], i["summary"]) for i in p2] == [("p3", "Event p3"), ("p4", "Event p4")]
+    assert [(i["id"], i["summary"]) for i in p3] == [("p5", "Event p5")]
+
+
+async def test_calendar_feed_interrupted_check_does_not_lose_cancellations(app, keychain, monkeypatch):
+    """Raw cancel keys are claimed only after delivery, so an interrupted check loses nothing (#601)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 3)
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    await mgr.feeds.save("gcalendar", cursor="s1")
+    now = datetime.now(UTC)
+    soon = now + timedelta(hours=3)
+    bare = [{"id": "k1", "status": "cancelled"}, {"id": "k2", "status": "cancelled"}]
+    full_k1 = cal_event("k1", "First", created=now, updated=now, start=soon, status="cancelled")
+    full_k1["organizer"] = {"email": "jane@example.com"}
+    full_k2 = cal_event("k2", "Second", created=now, updated=now, start=soon, status="cancelled")
+    full_k2["organizer"] = {"email": "jane@example.com"}
+
+    original_emit = mgr.feeds.emit
+    fail_once = True
+
+    async def flaky_emit(*args, **kwargs):
+        nonlocal fail_once
+        if fail_once:
+            fail_once = False
+            raise RuntimeError("interrupted before delivery")
+        return await original_emit(*args, **kwargs)
+
+    monkeypatch.setattr(mgr.feeds, "emit", flaky_emit)
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(
+            return_value=httpx.Response(200, json={"items": bare, "nextSyncToken": "s2"})
+        )
+        router.get(host=CAL, path=f"{EVENTS}/k1").mock(return_value=httpx.Response(200, json=full_k1))
+        router.get(host=CAL, path=f"{EVENTS}/k2").mock(return_value=httpx.Response(200, json=full_k2))
+        with pytest.raises(RuntimeError, match="interrupted before delivery"):
+            await mgr.feeds.sync("gcalendar")
+        # Nothing was prematurely claimed; retry delivers both cancellations.
+        async with app.bus.subscribe() as q:
+            res = await mgr.feeds.sync("gcalendar")
+            emitted = [i["id"] for b in source_items(drain(q)) for i in b["items"]]
+    assert res == {"ok": True, "emitted": 2, "rebaselined": False}
+    assert emitted == ["k1", "k2"]
+
+
+async def test_calendar_feed_410_resync_drains_deferred_cancellations(app, keychain, monkeypatch):
+    """Deferred cancellations survive an HTTP 410 sync-token reset (#601)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 1)
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    await mgr.feeds.save("gcalendar", cursor="s1")
+    now = datetime.now(UTC)
+    soon = now + timedelta(hours=3)
+    bare = [{"id": "d1", "status": "cancelled"}, {"id": "d2", "status": "cancelled"}]
+    full_d1 = {**cal_event("d1", "One", created=now, updated=now, start=soon, status="cancelled"), "organizer": {"email": "jane@example.com"}}
+    full_d2 = {**cal_event("d2", "Two", created=now, updated=now, start=soon, status="cancelled"), "organizer": {"email": "jane@example.com"}}
+
+    def events_handler(request: httpx.Request) -> httpx.Response:
+        p = request.url.params
+        if "syncToken" not in p:
+            return httpx.Response(200, json={"items": [], "nextSyncToken": "fresh"})
+        if not hasattr(events_handler, "seen_once"):
+            events_handler.seen_once = True  # type: ignore[attr-defined]
+            return httpx.Response(200, json={"items": bare, "nextSyncToken": "s2"})
+        return httpx.Response(410, json={"error": {"message": "Sync token expired"}})
+
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(side_effect=events_handler)
+        router.get(host=CAL, path=f"{EVENTS}/d1").mock(return_value=httpx.Response(200, json=full_d1))
+        router.get(host=CAL, path=f"{EVENTS}/d2").mock(return_value=httpx.Response(200, json=full_d2))
+        async with app.bus.subscribe() as q:
+            r1 = await mgr.feeds.sync("gcalendar")
+            r2 = await mgr.feeds.sync("gcalendar")
+            emitted = [i["id"] for b in source_items(drain(q)) for i in b["items"]]
+    assert r1["emitted"] == 1 and r2["emitted"] == 1 and r2["rebaselined"] is True
+    assert emitted == ["d1", "d2"]
+
+
+async def test_calendar_poll_retains_pending_cancels_until_delivered_and_disconnect_clears(app, keychain, monkeypatch):
+    """Poll keeps looked-up cancellations pending until feeds.emit records them, 410 checks seen keys,
+    and disconnecting clears pending cancellations (#601)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    monkeypatch.setattr(gcal_mod, "MAX_CANCEL_LOOKUPS", 1)
+    mgr = app.integrations
+    await connect_google(app, keychain, "gcalendar")
+    now = datetime.now(UTC)
+    soon = now + timedelta(hours=3)
+    bare = [{"id": "q1", "status": "cancelled"}, {"id": "q2", "status": "cancelled"}]
+    full_q1 = {**cal_event("q1", "First", created=now, updated=now, start=soon, status="cancelled"), "organizer": {"email": "jane@example.com"}}
+    full_q2 = {**cal_event("q2", "Second", created=now, updated=now, start=soon, status="cancelled"), "organizer": {"email": "jane@example.com"}}
+
+    original_emit = mgr.feeds.emit
+    fail_second = 0
+
+    async def fail_on_second_emit(*args, **kwargs):
+        nonlocal fail_second
+        fail_second += 1
+        if fail_second == 2:
+            raise RuntimeError("delivery failed")
+        return await original_emit(*args, **kwargs)
+
+    monkeypatch.setattr(mgr.feeds, "emit", fail_on_second_emit)
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(side_effect=[
+            httpx.Response(200, json={"items": bare}),
+            httpx.Response(200, json={"items": []}),
+            httpx.Response(200, json={"items": []}),
+            httpx.Response(200, json={"items": []}),
+        ])
+        q1_route = router.get(host=CAL, path=f"{EVENTS}/q1").mock(return_value=httpx.Response(200, json=full_q1))
+        q2_route = router.get(host=CAL, path=f"{EVENTS}/q2").mock(return_value=httpx.Response(200, json=full_q2))
+
+        p1 = await mgr.poll_source("gcalendar", None)
+        with pytest.raises(RuntimeError, match="delivery failed"):
+            await mgr.poll_source("gcalendar", None)
+        p3 = await mgr.poll_source("gcalendar", None)
+        p4 = await mgr.poll_source("gcalendar", None)
+
+    assert [i["id"] for i in p1] == ["q1"]
+    assert [i["id"] for i in p3] == ["q2"]
+    assert p4 == []
+    assert q1_route.call_count == 1  # dropped via feeds.seen without re-fetching
+    assert q2_route.call_count == 2  # retried after failed delivery, then dropped on p4
+    assert await gcal_mod._load_pending_cancels(mgr) == []
+
+    # 410 resync skips already-seen pending cancellations without extra Google GETs.
+    await mgr.feeds.save("gcalendar", cursor="s1")
+    await gcal_mod._save_pending_cancels(mgr, [{"id": "q1", "status": "cancelled", "seen_key": f"q1:cancelled:{full_q1['updated']}"}])
+    with respx.mock() as router:
+        router.get(host=CAL, path=EVENTS).mock(side_effect=[
+            httpx.Response(410, json={"error": {"message": "Sync token expired"}}),
+            httpx.Response(200, json={"items": [], "nextSyncToken": "fresh"}),
+        ])
+        r410 = await mgr.feeds.sync("gcalendar")
+    assert r410 == {"ok": True, "emitted": 0, "rebaselined": True}
+    assert await gcal_mod._load_pending_cancels(mgr) == []
+
+    # Disconnecting clears pending cancellations so another account never inherits them.
+    await gcal_mod._save_pending_cancels(mgr, [{"id": "stale-old-acct", "status": "cancelled"}])
+    await mgr.disconnect("gcalendar")
+    assert await gcal_mod._load_pending_cancels(mgr) == []
+
+
+def test_recurring_expansion_dst_rdate_and_local_date():
+    """Timed recurrences expand in their named timezone (DST), RDATE-only keeps DTSTART, and all-day uses local date."""
+    from zoneinfo import ZoneInfo
+
+    from sentient.integrations.plugins.gcalendar import _with_next_occurrence
+
+    # 1. DST transition: New York 09:00 EST in Jan stays 09:00 EDT (-04:00) in July, not 10:00.
+    ny_event = {
+        "id": "ny1",
+        "start": {"dateTime": "2026-01-05T09:00:00-05:00", "timeZone": "America/New_York"},
+        "end": {"dateTime": "2026-01-05T09:30:00-05:00", "timeZone": "America/New_York"},
+        "recurrence": ["RRULE:FREQ=WEEKLY;UNTIL=20260801T000000Z"],
+    }
+    resolved, ended = _with_next_occurrence(ny_event, datetime(2026, 7, 1, 12, 0, tzinfo=UTC))
+    assert not ended
+    assert resolved["start"]["dateTime"] == "2026-07-06T09:00:00-04:00"
+    assert resolved["end"]["dateTime"] == "2026-07-06T09:30:00-04:00"
+    assert resolved["_series_start"] == "2026-01-05T09:00:00-05:00"
+
+    # 2. RDATE-only set includes DTSTART before DTSTART has started, while EXDATE still excludes it.
+    rdate_event = {
+        "id": "rd1",
+        "start": {"dateTime": "2026-12-28T09:00:00Z"},
+        "end": {"dateTime": "2026-12-28T10:00:00Z"},
+        "recurrence": ["RDATE:20261230T090000Z"],
+    }
+    resolved, ended = _with_next_occurrence(rdate_event, datetime(2026, 12, 28, 8, 0, tzinfo=UTC))
+    assert not ended and resolved["start"]["dateTime"].startswith("2026-12-28T09:00:00")
+
+    rdate_excluded = {**rdate_event, "recurrence": ["RDATE:20261230T090000Z", "EXDATE:20261228T090000Z"]}
+    resolved, ended = _with_next_occurrence(rdate_excluded, datetime(2026, 12, 28, 8, 0, tzinfo=UTC))
+    assert not ended and resolved["start"]["dateTime"].startswith("2026-12-30T09:00:00")
+
+    # 3. All-day weekly Sunday series at 2026-12-28T01:00Z is still Sunday Dec 27 in New York.
+    sunday_all_day = {
+        "id": "ad1",
+        "start": {"date": "2026-12-06"},
+        "end": {"date": "2026-12-07"},
+        "recurrence": ["RRULE:FREQ=WEEKLY"],
+    }
+    resolved, ended = _with_next_occurrence(
+        sunday_all_day, datetime(2026, 12, 28, 1, 0, tzinfo=UTC), cal_tz=ZoneInfo("America/New_York")
+    )
+    assert not ended and resolved["start"]["date"] == "2026-12-27"
+
+    # 4. EXDATE with TZID (same zone or different zone) skips the excluded date instead of falling back to start.
+    exdate_same_zone = {
+        "id": "ny-ex1",
+        "start": {"dateTime": "2026-01-05T09:00:00-05:00", "timeZone": "America/New_York"},
+        "end": {"dateTime": "2026-01-05T09:30:00-05:00", "timeZone": "America/New_York"},
+        "recurrence": ["RRULE:FREQ=WEEKLY", "EXDATE;TZID=America/New_York:20260112T090000"],
+    }
+    resolved, ended = _with_next_occurrence(exdate_same_zone, datetime(2026, 1, 5, 15, 0, tzinfo=UTC))
+    assert not ended and resolved["start"]["dateTime"] == "2026-01-19T09:00:00-05:00"
+
+    exdate_other_zone = {
+        **exdate_same_zone,
+        "recurrence": ["RRULE:FREQ=WEEKLY", "EXDATE;TZID=America/Los_Angeles:20260112T060000"],
+    }
+    resolved, ended = _with_next_occurrence(exdate_other_zone, datetime(2026, 1, 5, 15, 0, tzinfo=UTC))
+    assert not ended and resolved["start"]["dateTime"] == "2026-01-19T09:00:00-05:00"
+
+
 # ----------------------------------------------------------------------------- poll + feed dedupe
 async def test_poll_and_feed_never_emit_the_same_item_twice(app, keychain):
     mgr = app.integrations
