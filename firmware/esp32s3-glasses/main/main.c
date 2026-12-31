@@ -50,7 +50,8 @@ static void on_button(button_event_t event) {
             break;
         case BUTTON_TAP:
             node_client_send_event("button", "{\"action\":\"release\"}");
-            if (voice_is_speaking()) voice_interrupt(); // a tap while it talks silences it, and records nothing
+            // ending a recording comes first: its own beeps count as speaking
+            if (!capture_active() && voice_is_speaking()) voice_interrupt(); // silences it, and records nothing
             else capture_toggle();
             break;
         case BUTTON_RELEASE:

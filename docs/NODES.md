@@ -250,7 +250,10 @@ then. The conversation becomes a meeting in Sentient with a transcript, notes an
 - To end it send `{"type": "stop"}`. The answer is `{"type": "stopped", "id"}` and the socket closes. The same message
   comes when it is ended in Sentient (Stop, Turn off, Stop everything, too long): **turn the microphone off** then.
 - `{"type": "error", "code": "not_recording", "message"}` and a close: something else is being recorded, or Sentient is stopped.
-- A connection that drops doesn't end it. Connect again within 45 seconds and it goes on; after that it ends by itself.
+- A connection that drops doesn't end it. Connect again within 45 seconds with `&id=<id from recording>` and it goes on;
+  after that it ends by itself. If it was ended in Sentient meanwhile the answer is `not_recording`: **turn the microphone
+  off**. Without `id` a new conversation starts, so leave it out only when the user starts one.
+- The token is in the address, so check the certificate before you send that request, not after.
 - Show the user that it records. Sentient shows the microphone with the device's name; don't also report `mic` in `state`.
 - The reference node does this with a file: type `r conversation.wav`.
 

@@ -9,6 +9,7 @@ import socket
 import ssl
 import threading
 import time
+import wave
 from types import SimpleNamespace
 
 import httpx
@@ -125,6 +126,82 @@ async def test_reference_node_over_lan_tls(live, tmp_path):
         )
         assert await asyncio.wait_for(bad.run(), 20) == 1
         assert any("does not match" in line for line in lines)
+
+
+async def test_recording_sends_the_token_only_to_the_pinned_certificate(tmp_path):
+    """The token is in the address, so another computer that answers must not even see the request (#171)."""
+    from sentient.nodes.reference import NodeFatal
+    from sentient.nodes.tls import ensure_certificate
+
+    ours, theirs = ensure_certificate(tmp_path / "a", ips=["127.0.0.1"]), ensure_certificate(tmp_path / "b", ips=["127.0.0.1"])
+    seen: list[bytes] = []
+
+    async def listen(reader, writer):
+        with contextlib.suppress(OSError):
+            seen.append(await reader.read(100))
+        writer.close()
+
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(theirs.cert_file, theirs.key_file)
+    server = await asyncio.start_server(listen, "127.0.0.1", 0, ssl=server_ctx)
+    port = server.sockets[0].getsockname()[1]
+    wav = tmp_path / "talk.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setparams((1, 2, 16000, 0, "NONE", ""))
+        w.writeframes(b"\0" * 3200)
+
+    def node(fingerprint: str) -> ReferenceNode:
+        n = ReferenceNode(f"wss://127.0.0.1:{port}/ws/node", fingerprint=fingerprint, speech=False,
+                          directory=tmp_path, out=lambda _: None, interactive=False)
+        n.saved["token"] = "secret-token"
+        return n
+
+    try:
+        with pytest.raises(NodeFatal):
+            await node(ours.fingerprint).record(str(wav))
+        # it answered the check with the right certificate and the connection with another one
+        pinned = await node(theirs.fingerprint).pinned_context()
+        server_ctx.load_cert_chain(ours.cert_file, ours.key_file)
+        with pytest.raises(ssl.SSLCertVerificationError):
+            await connect(f"wss://127.0.0.1:{port}/ws/capture?node_token=secret-token", ssl=pinned)
+        await asyncio.sleep(0.1)
+        assert b"".join(seen) == b""
+    finally:
+        server.close()
+
+
+async def test_reference_node_records_over_tls_and_can_be_called_off(live, tmp_path):
+    lines: list[str] = []
+    async with httpx.AsyncClient(timeout=20) as http:
+        pairing = (await http.post(f"{live.gw}/api/nodes/pairing", headers=live.auth)).json()
+    node = ReferenceNode(f"wss://{live.lan}/ws/node", code=pairing["code"], name="Glasses", speech=False,
+                         fingerprint=pairing["fingerprint"], directory=tmp_path, out=lines.append, interactive=False)
+    task = asyncio.create_task(node.run())
+    await asyncio.wait_for(node.welcomed.wait(), 20)
+    wav = tmp_path / "talk.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setparams((1, 2, 16000, 0, "NONE", ""))
+        w.writeframes(b"\0" * 32000 * 20)
+    try:
+        assert await asyncio.wait_for(node.record(str(wav), speed=100), 30)
+        # called off as soon as Sentient has begun, before its answer was read
+        start = asyncio.create_task(node.record(str(wav)))
+        for _ in range(500):
+            if live.core.meetings.recording is not None:
+                break
+            await asyncio.sleep(0.01)
+        start.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await start
+        for _ in range(200):
+            if live.core.meetings.recording is None:
+                break
+            await asyncio.sleep(0.01)
+        assert live.core.meetings.recording is None
+    finally:
+        task.cancel()
+        with contextlib.suppress(BaseException):
+            await task
 
 
 def test_lan_listener_follows_config(live):

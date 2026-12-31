@@ -43,6 +43,7 @@ Track = Literal["you", "others"]
 TRACKS: tuple[Track, ...] = ("you", "others")
 
 
+OVER = "This recording has already ended."
 STOPPED = "Stopped before the notes were written."
 
 
@@ -76,6 +77,7 @@ class Recording:
     last_at: dict[str, int] = field(default_factory=lambda: dict.fromkeys(TRACKS, -1))  # the newest piece's time
     worker: asyncio.Task | None = None
     node_id: str | None = None  # the paired device that records it (#171)
+    begun: asyncio.Event = field(default_factory=asyncio.Event)  # saved and on the microphone indicator, or it failed
     ended: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -149,6 +151,8 @@ class MeetingService(Service):
         meeting_id = new_id()
         device = device or {}
         rec = self.recording = Recording(meeting_id, time.monotonic(), node_id=device.get("node_id"))  # before the first await: only one at a time
+        # also before it, so that whatever ends it while it is being saved finds everything to end
+        rec.worker = asyncio.create_task(self._write_down(rec), name="meetings:write", context=detached("background", requested=True))
         title = " ".join(title.split())[:120]
         try:
             await self.app.store.execute(
@@ -158,29 +162,46 @@ class MeetingService(Service):
         except BaseException:
             if self.recording is rec:
                 self.recording = None
+            rec.worker.cancel()
+            rec.begun.set()
             raise
-        if self.recording is not rec:  # Stop everything came in between
-            await self._set(meeting_id, status="stopped", ended_at=now_iso(), error=STOPPED)
-            raise MeetingError("Sentient is stopped. Resume it first.", 409)
-        rec.worker = asyncio.create_task(self._write_down(rec), name="meetings:write", context=detached("background", requested=True))
+        if self.recording is not rec:  # ended in between
+            rec.begun.set()
+            if getattr(self.app, "stopped", False) is True:
+                await self._set(meeting_id, status="stopped", ended_at=now_iso(), error=STOPPED)
+                raise MeetingError("Sentient is stopped. Resume it first.", 409)
+            raise MeetingError(OVER, 409)
         self.app.sensors.start(
             self._sensor(meeting_id), "mic", device_id=device.get("node_id") or "desktop",
             device=device.get("name") or "This computer", device_kind=device.get("kind") or "desktop",
             purpose="Recording a conversation" if device else "Recording a meeting", stop=lambda: self._turn_off(meeting_id),
         )
+        rec.begun.set()
         self._publish(meeting_id)
         meeting = await self.get(meeting_id)
-        assert meeting is not None
+        if meeting is None:  # deleted already
+            raise MeetingError(OVER, 409)
         return meeting
 
-    async def capture(self, device: dict | None) -> Recording:
-        """A device records a conversation (#171). One that lost its connection goes on with the one it was recording."""
+    async def capture(self, device: dict | None, resume: str = "") -> Recording:
+        """A device records a conversation (#171). ``resume``: the one it was recording when it lost its connection. When
+        that has ended meanwhile, nothing is recorded: only the person wearing the device starts a new one."""
+        node_id = (device or {}).get("node_id")
         rec = self.recording
-        if rec is None or rec.node_id is None or rec.node_id != (device or {}).get("node_id"):
-            await self.begin(others=False, device=device)
+        if rec is not None and rec.node_id is not None and rec.node_id == node_id and resume in ("", rec.id):
+            await rec.begun.wait()  # a second connection can come while the first one is still starting it
+        elif resume:
+            raise MeetingError(OVER, 409)
+        else:
+            meeting = await self.begin(others=False, device=device)
             rec = self.recording
-            if rec is None:  # Stop everything came in between
-                raise MeetingError("Sentient is stopped. Resume it first.", 409)
+            if rec is not None and rec.id != meeting["id"]:  # it ended already, and this one is somebody else's
+                rec = None
+            # removed since it connected: from here on forget_device ends it, before here nothing did
+            if rec is not None and node_id and await self.app.nodes.get_node(node_id) is None:
+                await self.end(rec.id)
+        if rec is None or self.recording is not rec:
+            raise MeetingError(OVER, 409)
         rec.heard = time.monotonic()
         return rec
 
@@ -285,9 +306,11 @@ class MeetingService(Service):
         rec.queue.put_nowait(None)
         # before the first await, so Stop everything and Remove find the worker whenever they come
         self._work(meeting_id, self._finish(rec), rec.worker)
-        await self._set(meeting_id, status="transcribing", ended_at=now_iso(), **({"error": error} if error else {}))
-        await self._add_missed(meeting_id, missed_ms)
-        rec.ended.set()  # only now: the device may hang up at once, and the rest must be on its way by then
+        try:
+            await self._set(meeting_id, status="transcribing", ended_at=now_iso(), **({"error": error} if error else {}))
+            await self._add_missed(meeting_id, missed_ms)
+        finally:  # the device turns its microphone off, whatever went wrong with saving; the rest is on its way by now
+            rec.ended.set()
         await self._apply_visibility()
 
     async def _add_missed(self, meeting_id: str, ms: int) -> None:

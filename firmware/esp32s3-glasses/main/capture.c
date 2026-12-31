@@ -26,6 +26,7 @@ static volatile bool s_wanted;  // the user wants it recorded (the tap)
 static volatile bool s_running; // the task still has the microphone or the socket
 static volatile bool s_ready;   // the engine answered `recording`
 static volatile bool s_ended;   // the engine ended or refused it
+static char s_id[40];           // the conversation, to go on with it after a lost connection; empty before it began
 
 static int16_t s_chunk[MIC_CHUNK_SAMPLES];
 
@@ -51,23 +52,36 @@ static void on_ws_event(void *arg, esp_event_base_t base, int32_t event_id, void
     }
     if (event_id != WEBSOCKET_EVENT_DATA || d->op_code != 0x01 || d->payload_offset != 0) return;
     // three short messages exist: {"type": "recording"|"stopped"|"error", ...}, with the type first
-    char head[40];
+    char head[128];
     size_t n = d->data_len < (int)sizeof(head) - 1 ? (size_t)d->data_len : sizeof(head) - 1;
     memcpy(head, d->data_ptr, n);
     head[n] = '\0';
     if (strstr(head, "\"recording\"") != NULL) {
-        s_ready = true;
+        const char *id = strstr(head, "\"id\": \"");
+        if (id != NULL && sscanf(id + 7, "%39[0-9a-zA-Z-]", s_id) == 1) s_ready = true;
     } else if (strstr(head, "\"stopped\"") != NULL || strstr(head, "\"error\"") != NULL) {
         ESP_LOGI(TAG, "Sentient: %.*s", d->data_len, d->data_ptr);
         s_ended = true;
     }
 }
 
+static void close_socket(esp_websocket_client_handle_t client, bool stop) {
+    if (client == NULL) return;
+    if (stop && esp_websocket_client_is_connected(client)) {
+        const char *msg = "{\"type\":\"stop\"}";
+        esp_websocket_client_send_text(client, msg, strlen(msg), pdMS_TO_TICKS(WS_SEND_TIMEOUT_MS));
+        for (int i = 0; i < 60 && !s_ended; i++) vTaskDelay(pdMS_TO_TICKS(50)); // `stopped`
+        esp_websocket_client_close(client, pdMS_TO_TICKS(1000));
+    }
+    esp_websocket_client_destroy(client);
+}
+
+// Starts a conversation, or goes on with s_id. NULL when it couldn't, was ended, or the user tapped again meanwhile.
 static esp_websocket_client_handle_t open_socket(void) {
     const char *token = node_client_token();
     if (token == NULL || token[0] == '\0') return NULL;
-    char uri[256];
-    snprintf(uri, sizeof(uri), "wss://%s:%d/ws/capture?node_token=%s", s_host, s_port, token);
+    char uri[320];
+    snprintf(uri, sizeof(uri), "wss://%s:%d/ws/capture?node_token=%s%s%s", s_host, s_port, token, s_id[0] ? "&id=" : "", s_id);
     esp_websocket_client_config_t cfg = {
         .uri = uri, // copied by the client
         .cert_pem = s_cert,
@@ -82,22 +96,12 @@ static esp_websocket_client_handle_t open_socket(void) {
     if (client == NULL) return NULL;
     esp_websocket_register_events(client, WEBSOCKET_EVENT_ANY, on_ws_event, NULL);
     if (esp_websocket_client_start(client) == ESP_OK) {
-        for (int i = 0; i < 100 && !s_ready && !s_ended; i++) vTaskDelay(pdMS_TO_TICKS(50));
-        if (s_ready) return client;
+        for (int i = 0; i < 100 && s_wanted && !s_ready && !s_ended; i++) vTaskDelay(pdMS_TO_TICKS(50));
+        if (s_ready && s_wanted) return client;
     }
-    esp_websocket_client_destroy(client);
+    // the engine may have begun without this side knowing: tell it, unless a lost conversation gets another try
+    close_socket(client, !s_wanted || s_id[0] == '\0');
     return NULL;
-}
-
-static void close_socket(esp_websocket_client_handle_t client, bool stop) {
-    if (client == NULL) return;
-    if (stop && esp_websocket_client_is_connected(client)) {
-        const char *msg = "{\"type\":\"stop\"}";
-        esp_websocket_client_send_text(client, msg, strlen(msg), pdMS_TO_TICKS(WS_SEND_TIMEOUT_MS));
-        for (int i = 0; i < 60 && !s_ended; i++) vTaskDelay(pdMS_TO_TICKS(50)); // `stopped`
-        esp_websocket_client_close(client, pdMS_TO_TICKS(1000));
-    }
-    esp_websocket_client_destroy(client);
 }
 
 static void capture_task(void *arg) {
@@ -132,9 +136,12 @@ static void capture_task(void *arg) {
     }
     audio_mic_stop();
     close_socket(client, true);
-    beep(began ? 660 : 220, began ? 90 : 300);
-    if (began) beep(440, 140);
-    caps_show("Recording", began ? "Ended. The notes appear in Sentient." : "Couldn't start. Is Sentient running?");
+    bool failed = !began && s_wanted; // else the user tapped again before it began
+    beep(failed ? 220 : 660, failed ? 300 : 90);
+    if (!failed) beep(440, 140);
+    caps_show("Recording", began    ? "Ended. The notes appear in Sentient."
+                           : failed ? "Couldn't start. Is Sentient running?"
+                                    : "Ended before it began.");
     s_wanted = false;
     s_running = false;
     vTaskDelete(NULL);
@@ -153,6 +160,7 @@ void capture_toggle(void) {
     }
     s_wanted = s_running = true;
     s_ended = false;
+    s_id[0] = '\0';
     if (xTaskCreate(capture_task, "capture", 6144, NULL, 6, NULL) != pdPASS) {
         ESP_LOGE(TAG, "no memory to record");
         s_wanted = s_running = false;

@@ -2,7 +2,8 @@
 
 The device sends its microphone as binary frames of raw 16 kHz mono PCM16; the conversation becomes a meeting like the
 ones recorded on this computer. Unlike ``/ws/voice`` nothing talks back. A socket that drops doesn't end the
-conversation: glasses lose Wi-Fi for a moment, and the same device may come back within ``SILENT_CLIENT_S`` seconds.
+conversation: glasses lose Wi-Fi for a moment, and the same device may come back within ``SILENT_CLIENT_S`` seconds with
+``&id=`` of the conversation. If that one has ended meanwhile, nothing is recorded.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ async def serve_capture_socket(ws: WebSocket, core: Any, node: dict[str, Any] | 
 
     service = core.meetings
     try:
-        rec = await service.capture(node)
+        rec = await service.capture(node, ws.query_params.get("id") or "")
     except MeetingError as exc:
         await refuse(exc)
         return
