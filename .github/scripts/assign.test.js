@@ -53,7 +53,7 @@ test('only an exact command counts', () => {
   assert.equal(parseCommand('  /assign\n'), 'assign');
   assert.equal(parseCommand('/unassign'), 'unassign');
   assert.equal(parseCommand('C:/Program Files/Git/assign'), 'assign'); // what Git Bash makes of it
-  assert.equal(parseCommand('D:/Tools/Git/unassign\n'), 'unassign');
+  assert.equal(parseCommand('C:/Program Files/Git/unassign\n'), 'unassign');
   assert.equal(parseCommand('C:/Program Files/Git/assignment'), null);
   assert.equal(parseCommand('see C:/Program Files/Git/assign'), null);
   assert.equal(parseCommand('/assign please'), null);

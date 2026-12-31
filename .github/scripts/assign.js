@@ -20,7 +20,7 @@ const MESSAGES = {
 /** Returns "assign", "unassign" or null. The whole comment must be the command. */
 function parseCommand(body) {
   // Git Bash on Windows turns "/assign" into "C:/Program Files/Git/assign" before gh sends it
-  const text = String(body || '').trim().replace(/^[A-Za-z]:\/[^\n]*\/Git(?=\/\w+$)/, '');
+  const text = String(body || '').trim().replace(/^C:\/Program Files\/Git(?=\/)/, '');
   if (text === '/assign') return 'assign';
   if (text === '/unassign') return 'unassign';
   return null;
