@@ -190,7 +190,7 @@ def _list(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
-_FILLER = {"the", "a", "an", "and", "to", "of", "is", "are", "be", "this", "that", "please"}
+_FILLER = {"the", "an", "and", "to", "of", "is", "are", "be", "this", "that", "please"}
 
 
 def same_item(a: str, b: str) -> bool:

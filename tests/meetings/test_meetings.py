@@ -532,6 +532,7 @@ async def _stopped(app, said: list[tuple[str, str]]) -> str:
     ("Send 2 laptops to the office", "Send 3 laptops to the office", False),
     ("Tell the client about the delay", "Don't tell the client about the delay", False),
     ("Alice sends the list to Bob", "Bob sends the list to Alice", False),
+    ("Review A and B", "Review B", False),
     ("Send the price list", "Send price list.", True),
 ])
 def test_only_the_same_words_make_the_same_item(a, b, same):
