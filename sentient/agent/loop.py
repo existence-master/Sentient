@@ -1333,7 +1333,7 @@ class Agent:
                     if p.tool is not None and p.preset is None and not is_error and not _error_text(res):
                         result.findings.append((p.tc.name, untrusted_source(p.tool, self.registry), res))
                         if skill_tools and tool_names is not None and p.tc.name == "skill_view" and isinstance(res, dict):
-                            more = [n for n in self._tools_named_in(str(res.get("body") or ""), ctx) if n not in tool_names]
+                            more = self._tools_named_in(str(res.get("body") or ""), ctx, tool_names)
                             if more:
                                 tool_names = [*tool_names, *more]
                                 tools = self.registry.openai_schemas(tool_names) or None
@@ -2866,9 +2866,10 @@ class Agent:
             names = [n for n in names if n not in INCOGNITO_LEARNING_TOOLS]
         return names if ctx.memory_allowed else without_memory_tools(names)
 
-    def _tools_named_in(self, text: str, ctx: ToolContext) -> list[str]:
-        """The tools a skill's text names, at most ``MAX_SKILL_TOOLS``: those the user turned off stay off."""
-        visible = {t.name for t in self.registry.tools()}
+    def _tools_named_in(self, text: str, ctx: ToolContext, offered: list[str]) -> list[str]:
+        """The tools a skill's text names that aren't ``offered`` yet, at most ``MAX_SKILL_TOOLS``: those the user turned
+        off stay off."""
+        visible = {t.name for t in self.registry.tools()} - set(offered)
         return self._allowed_here([w for w in dict.fromkeys(re.findall(r"\w+", text)) if w in visible], ctx)[:MAX_SKILL_TOOLS]
 
     def _unknown_tool(self, name: str, offered: Any) -> str:

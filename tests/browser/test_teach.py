@@ -48,7 +48,7 @@ LOGIN = """<!doctype html><meta charset="utf-8"><title>Sign in</title><main>
 def shop(site, tmp_path_factory):
     # the site fixture serves a folder: put this file's pages next to the others
     root = next(p for p in tmp_path_factory.getbasetemp().glob("site*") if (p / "index.html").exists())
-    for name, html in {"trains.html": TRAINS, "found.html": FOUND, "seat.html": SEAT, "login.html": LOGIN, "list.html": LIST}.items():
+    for name, html in {"trains.html": TRAINS, "found.html": FOUND, "seat.html": SEAT, "login.html": LOGIN, "list.html": LIST, "twins.html": TWINS}.items():
         (root / name).write_text(html, encoding="utf-8")
     return site
 
@@ -150,6 +150,63 @@ async def test_a_replay_stops_before_buying_and_goes_on_after(browser, shop, tmp
         ctx.extra.pop(key)
     res = await bt.browser_replay.call(ctx, {"skill": "find-trains", "from_step": 3})
     assert res["done"] and "ordered rated" in res["page"]
+
+
+TWINS = """<!doctype html><meta charset="utf-8"><title>Twins</title><main><h1>Lamps</h1><p id="o">all there</p>
+<button id="red" onclick="o.textContent+=' red-gone'">Delete</button>
+<button id="blue" onclick="o.textContent+=' blue-gone'">Delete</button>
+<form onsubmit="event.preventDefault(); if (confirm('Sure?')) o.textContent+=' paid'">
+<label>Note <input id="note"></label><button>Pay now</button></form>
+<form onsubmit="event.preventDefault(); o.textContent+=' bought'"><label>Code <input id="code"></label><button>Buy now</button></form>
+<button onclick="o.textContent+=' rated'">Rate us</button></main>"""
+
+
+async def by_id(browser, ctx, wanted: str) -> str:
+    await bt.browser_snapshot.call(ctx, {})
+    return next(e["ref"] for e in browser.snapshot_elements() if e.get("id") == wanted)
+
+
+async def test_only_the_same_element_counts_as_the_step_it_stopped_at(browser, shop, tmp_path):
+    script = {"version": 1, "inputs": [], "steps": [
+        {"do": "open", "url": f"{shop}/twins.html"}, {"do": "click", "target": {"role": "button", "name": "Delete", "id": "blue"}},
+        {"do": "press", "key": "Enter", "target": {"role": "textbox", "name": "Note", "id": "note"}},
+        {"do": "click", "target": {"role": "button", "name": "Rate us"}}]}
+    ctx, fill = replay_ctx(browser, tmp_path, script), bt.browser_replay.fill_fn
+    assert (await bt.browser_replay.call(ctx, {"skill": "find-trains"}))["step"] == 2
+    await bt.browser_click.call(ctx, {"ref": await by_id(browser, ctx, "red")})
+    assert fill({}, ctx) is None  # the other Delete button
+    await bt.browser_click.call(ctx, {"ref": await by_id(browser, ctx, "blue")})
+    assert fill({}, ctx) == {"skill": "find-trains", "from_step": 3}
+    assert fill({"inputs": {"to": "Delhi"}}, ctx) is None and fill({"from_step": 4}, ctx) is None  # never replaced
+
+    assert (await bt.browser_replay.call(ctx, {"skill": "find-trains", "from_step": 3}))["step"] == 3
+    await browser._active.focus("#code")
+    assert (await bt.browser_press.call(ctx, {"key": "Enter"}))["ok"] and fill({}, ctx) is None  # another field's Enter
+    await browser._active.focus("#note")
+    assert (await bt.browser_press.call(ctx, {"key": "Enter"}))["ok"]
+    assert "paid" in (await browser._active.inner_text("#o"))  # the page's own "Sure?" was allowed with it
+    assert fill({}, ctx) == {"skill": "find-trains", "from_step": 4}
+
+
+async def test_a_replay_that_fails_halfway_does_not_go_on_from_the_old_stop(browser, shop, tmp_path, monkeypatch):
+    from playwright.async_api import Error as PlaywrightError
+
+    script = {"version": 1, "inputs": [], "steps": [
+        {"do": "open", "url": f"{shop}/seat.html"}, {"do": "click", "target": {"role": "button", "name": "Place order"}},
+        {"do": "click", "target": {"role": "button", "name": "Rate us"}}, {"do": "back"}]}
+    ctx = replay_ctx(browser, tmp_path, script)
+    await bt.browser_replay.call(ctx, {"skill": "find-trains"})
+    await bt.browser_snapshot.call(ctx, {})
+    await bt.browser_click.call(ctx, {"ref": next(e["ref"] for e in browser.snapshot_elements() if e["name"] == "Place order")})
+    call = bt.browser_replay.fill_fn({}, ctx)
+
+    async def breaks(ctx):
+        raise PlaywrightError("Timeout 30000ms exceeded")
+
+    monkeypatch.setattr(browser, "back", breaks)
+    assert "error" in await bt.browser_replay.call(ctx, call)
+    assert "rated" in await browser._active.inner_text("#o")
+    assert bt.browser_replay.fill_fn({}, ctx) is None  # or step 3 would be done twice
 
 
 async def test_a_replay_hands_over_when_the_page_changed(browser, shop, tmp_path, monkeypatch):

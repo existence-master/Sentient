@@ -182,6 +182,7 @@ async def browser_replay(ctx: ToolContext, skill: str = "", inputs: dict | None 
         run = replay.Replay(service, ctx, found.name, script, inputs)
         if found.browser_profile:
             service.use_profile(ctx, found.browser_profile)
+        service.replay_left = None  # what an earlier stop named is over, also when this one fails halfway
         result = await run.run(int(from_step or 1))
     except replay.ReplayError as exc:
         return {"error": str(exc)}
@@ -196,7 +197,7 @@ def _fill_replay(arguments: dict, ctx: Any) -> dict | None:
     named, once the user allowed that step and it was done. After any other stop it isn't clear what was done."""
     service = service_from(ctx)
     left = service.replay_left
-    if str(arguments.get("skill") or "").strip() or left is None or left["run"] != service.run_of(ctx) or not left["done"]:
+    if any(v not in (None, "", {}) for v in arguments.values()) or left is None or left["run"] != service.run_of(ctx) or not left["done"]:
         return None
     return dict(left["call"])
 

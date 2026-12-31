@@ -375,3 +375,9 @@ def focus_on_question(text: str, question: str, max_chars: int) -> tuple[str, bo
         used += len(paras[i]) + 2
     picked = "\n\n".join(paras[i] for i in sorted(keep))
     return picked + "\n\n...(only the parts most related to the question are shown)", True
+
+
+def identity(url: object, el: dict | None) -> tuple:
+    """Which element of which page this is, to tell later that it was the same one. Not its ref: that changes with every
+    snapshot."""
+    return (str(url or ""), *(str((el or {}).get(k) or "") for k in ("role", "name", "id", "name_attr", "href")))

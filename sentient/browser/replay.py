@@ -22,7 +22,7 @@ from typing import Any
 from sentient.browser import safety
 from sentient.browser.record import KEYS, MAX_STEPS, VERSION, fill, step_text
 from sentient.browser.service import BrowserError
-from sentient.browser.snapshot import DESCRIBE_JS, ELEMENT_INFO_JS, REF_ATTR
+from sentient.browser.snapshot import DESCRIBE_JS, ELEMENT_INFO_JS, REF_ATTR, identity
 from sentient.tools.base import Risk
 
 log = logging.getLogger(__name__)
@@ -148,7 +148,7 @@ class Replay:
         self.steps = script["steps"]
         self.downloads: dict[str, list] = {}
         self.next_call: dict | None = None  # the arguments that go on after a stop
-        self.asks_for: tuple | None = None  # what the user has to allow first: ("click", role, name) or ("press", key)
+        self.asks_for: tuple | None = None  # what the user has to allow first: ("click" or "press <key>", identity(...))
 
     async def run(self, from_step: int = 1) -> dict:
         total = len(self.steps)
@@ -205,7 +205,7 @@ class Replay:
             now = self._on_page(await self._target(step, number))
             if now is None:
                 await self._gone(number, "it was there a moment ago and isn't any more")
-            self.asks_for = ("click", now.get("role"), now.get("name"))
+            self.asks_for = ("click", identity(page["url"], now))
             await self._pause(number, f'browser_click with ref "{now["ref"]}"', page)
         self._check(await self.service.click(self.ctx, el["ref"]), number)
 
@@ -229,8 +229,9 @@ class Replay:
                 el = {**(await loc.evaluate(ELEMENT_INFO_JS)), "near": el.get("near"), "near_cut": el.get("near_cut")}
             self.service._focused = el
         if self._asks(safety.press_risk(key, el)):
-            self.asks_for = ("press", key)
-            await self._pause(number, f'browser_press with key "{key}"', await self.service.snapshot(self.ctx))
+            snap = await self.service.snapshot(self.ctx)
+            self.asks_for = (f"press {key}", identity(snap["url"], await self.service.focused_now(self.ctx)))
+            await self._pause(number, f'browser_press with key "{key}"', snap)
         self._check(await self.service.press(self.ctx, key), number)
 
     async def _signed_in(self, step: dict, number: int) -> None:

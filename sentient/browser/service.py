@@ -45,6 +45,7 @@ from sentient.browser.snapshot import (
     focus_on_question,
     format_element,
     format_snapshot,
+    identity,
 )
 from sentient.config.schema import BrowserProfileConfig
 from sentient.services import Service
@@ -1699,6 +1700,12 @@ class BrowserService(Service):
         if left is not None and left["run"] == self.run_of(ctx) and left["asks_for"] == what:
             left["done"] = True
 
+    async def focused_now(self, ctx: Any) -> dict | None:
+        """The element the keyboard goes to, or None."""
+        with contextlib.suppress(Exception):
+            return await (await self._page(ctx)).evaluate(FOCUSED_INFO_JS)
+        return None
+
     async def _after_action(self, ctx: Any, page: Any) -> None:
         self._last_used = time.monotonic()
         if self.app.config.browser.live_view and page is not None and not page.is_closed():
@@ -1815,6 +1822,7 @@ class BrowserService(Service):
             refusal = self._guard("click", info["ref"], live_risk)
             if refusal:
                 return {"error": refusal}
+            target = identity(page.url, info)
             tabs_before = list(self._usable_pages(self._context))
             pages_before = len(tabs_before)
             self._accept_confirm = live_risk >= Risk.send or self.app.config.tools.approvals.mode == "off"
@@ -1855,7 +1863,7 @@ class BrowserService(Service):
                     active = now
             await self._settle(active)
             await self._enforce_domains(active)
-            self._did(ctx, "click", info.get("role"), info.get("name"))
+            self._did(ctx, "click", target)
             out = {
                 "ok": True,
                 "clicked": format_element(info),
@@ -1917,7 +1925,11 @@ class BrowserService(Service):
                     ) from exc
             self._focused = info
             if submit:
-                await loc.press("Enter")
+                self._accept_confirm = live_risk >= Risk.send or self.app.config.tools.approvals.mode == "off"
+                try:
+                    await loc.press("Enter")
+                finally:
+                    self._accept_confirm = False
                 await self._settle(page)
             active = self._active or page
             await self._enforce_domains(active)
@@ -1982,15 +1994,20 @@ class BrowserService(Service):
             refusal = self._guard("press", str(key), live_risk)
             if refusal:
                 return {"error": refusal}
+            target = identity(page.url, focused)
+            # as in click(): what the user allowed isn't undone by dismissing the page's own "Are you sure?"
+            self._accept_confirm = live_risk >= Risk.send or self.app.config.tools.approvals.mode == "off"
             try:
                 await page.keyboard.press(name)
             except Exception as exc:
                 raise BrowserError(f"'{key}' isn't a key the browser knows. Try Enter, Tab, Escape, ArrowDown or PageDown.") from exc
+            finally:
+                self._accept_confirm = False
             await self._settle(page, 1_000)
             active = self._active or page
             await self._enforce_domains(active)
             if live_risk >= Risk.send:
-                self._did(ctx, "press", name)
+                self._did(ctx, f"press {name}", target)
             out = {"ok": True, "pressed": name, "url": active.url}
             await self._after_action(ctx, active)
             out = await self._include_downloads(

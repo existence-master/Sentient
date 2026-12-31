@@ -1188,3 +1188,19 @@ async def test_arguments_the_model_left_out_are_put_in_before_the_user_is_asked(
         assert '{"number": 3}' in str(saved[-1])
     finally:
         await s.stop()
+
+
+async def test_tools_already_offered_do_not_use_up_what_a_skill_can_add(config, isolated_home):
+    """#166: a skill that names many tools the chat already has still brings the one it is about."""
+    from types import SimpleNamespace
+
+    from sentient.agent.loop import MAX_SKILL_TOOLS
+
+    s = await SentientApp(config, llm=FakeProvider(), db_path=isolated_home / "cap.db").start()
+    try:
+        names = [t.name for t in s.registry.tools()][: MAX_SKILL_TOOLS + 1]
+        ctx = SimpleNamespace(incognito=False, memory_allowed=True)
+        assert s.agent._tools_named_in(" ".join(names), ctx, names[:-1]) == names[-1:]
+        assert len(s.agent._tools_named_in(" ".join(t.name for t in s.registry.tools()), ctx, [])) == MAX_SKILL_TOOLS
+    finally:
+        await s.stop()
