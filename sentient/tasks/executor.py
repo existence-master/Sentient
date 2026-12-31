@@ -34,6 +34,7 @@ from sentient.agent.loop import (
     Budget,
     LoopResult,
     action_call_history,
+    browser_click_history,
     history_to_openai,
 )
 from sentient.agent.second_look import BRIEF_FROM_KEY, TASK_REQUEST_KEY
@@ -490,6 +491,7 @@ async def execute_single(
                 # it (its result is already recorded in the checkpoint), and so did every earlier action call.
                 # Rebuild it all, so a true summary of any of them is never "corrected" (#492 review).
                 result.action_call_history.extend(action_call_history(checkpoint, app.registry))
+                result.browser_click_history.extend(browser_click_history(checkpoint))
                 messages = app.agent.mark_outside_messages(history_to_openai(checkpoint))
                 if not answered and not is_first_retry_attempt(run):  # a retry's checkpoint already has its note
                     messages.append({"role": "user", "content": RESUME_NOTE})

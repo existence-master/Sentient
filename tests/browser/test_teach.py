@@ -123,7 +123,11 @@ async def test_a_replay_stops_before_buying_and_goes_on_after(browser, shop, tmp
     ctx = replay_ctx(browser, tmp_path, script)
     res = await bt.browser_replay.call(ctx, {"skill": "find-trains"})
     assert "done" not in res and "error" not in res and res["step"] == 2
-    assert "nothing ordered" in res["page"] and "Only the user can allow that" in res["paused"]
+    assert "nothing ordered" in res["page"] and "Only the user can allow that" in res["paused"] and "already_clicked" not in res
+    open_page, order, rate = script["steps"]
+    other = replay_ctx(browser, tmp_path / "rated", {**script, "steps": [open_page, rate, order]})
+    assert (await bt.browser_replay.call(other, {"skill": "find-trains"}))["already_clicked"] is True
+    res = await bt.browser_replay.call(ctx, {"skill": "find-trains"})
     ref = res["paused"].split('ref "')[1].split('"')[0]
     assert f'[{ref}] button "Place order"' in res["page"]  # the ref it names is the one on the page now
     assert browser.risk_for("click", {"ref": ref}).name == "send"  # so the ordinary tool asks
