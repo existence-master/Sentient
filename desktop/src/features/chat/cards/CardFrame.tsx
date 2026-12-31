@@ -25,12 +25,12 @@ export function CardFrame({
   /** Loads even when scrolled out of view: the assistant waits for it. */
   eager?: boolean
   onMessage: (data: unknown) => void
-  /** It tried to go to another page, which it can't: it is closed. */
-  onLeft?: () => void
+  /** It is closed: it tried to go to another page (`moved`), which it can't, or it stopped answering. */
+  onLeft?: (moved: boolean) => void
   ref?: Ref<FrameHandle>
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
-  const [left, setLeft] = useState(false)
+  const [left, setLeft] = useState<'moved' | 'stuck' | null>(null)
   const now = useRef({ page, onMessage, onLeft })
   now.current = { page, onMessage, onLeft }
   // Another origin on purpose, so "*": what is sent is the page itself, its own arguments and its own results.
@@ -41,6 +41,7 @@ export function CardFrame({
     let given = false
     let asking: ReturnType<typeof setInterval> | undefined
     let missed = 0
+    let moved = false
     // Asks for ten seconds whether the page is still there. It counts questions, not time: a hidden window's timers are slow.
     watch.current = () => {
       if (!given) return
@@ -48,8 +49,8 @@ export function CardFrame({
       let asked = missed = 0
       asking = setInterval(() => {
         if (missed >= 4) {
-          setLeft(true)
-          now.current.onLeft?.()
+          setLeft(moved ? 'moved' : 'stuck')
+          now.current.onLeft?.(moved)
         }
         if (missed >= 4 || asked >= 10) return clearInterval(asking)
         asked++
@@ -62,8 +63,10 @@ export function CardFrame({
       if (e.data?.sentientFrame === 'ready') {
         if (!given) post({ sentientPage: now.current.page })
         given = true
-      } else if (e.data?.sentientFrame === 'leaving') watch.current()
-      else if (e.data?.sentientFrame === 'here') missed = 0
+      } else if (e.data?.sentientFrame === 'leaving') {
+        moved = true
+        watch.current()
+      } else if (e.data?.sentientFrame === 'here') missed = 0
       else now.current.onMessage(e.data)
     }
     window.addEventListener('message', listen)
@@ -72,7 +75,7 @@ export function CardFrame({
       window.removeEventListener('message', listen)
     }
   }, [])
-  if (left) return <p className="px-3.5 py-3 text-sm text-fg-muted">This tried to open another page, so I closed it.</p>
+  if (left) return <p className="px-3.5 py-3 text-sm text-fg-muted">{left === 'moved' ? 'This tried to open another page' : 'This stopped answering'}, so I closed it.</p>
   return (
     <iframe
       ref={frame}

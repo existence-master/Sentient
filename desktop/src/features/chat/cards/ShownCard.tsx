@@ -45,8 +45,9 @@ export function ShownCard({ tool }: { tool: ToolCallView }) {
     if (m.ready) waiting.current = false
   }
 
-  const onLeft = () => {
-    void api.cards.report(tool.callId, sessionId, ['The card tried to go to another page. It can only show what is in its html.']).catch(() => {})
+  const onLeft = (moved: boolean) => {
+    const why = moved ? 'The card tried to go to another page. It can only show what is in its html.' : 'The card stopped answering. Look for a loop that never ends.'
+    void api.cards.report(tool.callId, sessionId, [why]).catch(() => {})
     if (waiting.current) setFailed(true)
   }
 
