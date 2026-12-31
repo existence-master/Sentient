@@ -257,12 +257,13 @@ class Store:
         return bool(row and row["incognito"])
 
     async def incognito_sessions(self, idle_before: str | None = None) -> list[str]:
-        """Ids of incognito chats, or only those last used before ``idle_before`` (ISO time)."""
+        """Ids of incognito chats, or only those last used before ``idle_before`` (ISO time). Turns taken out of a chat by
+        a rewind (#188) are never idle on their own: they go with their chat."""
         if idle_before is None:
             rows = await self.fetchall("SELECT id FROM sessions WHERE incognito = 1")
         else:
             rows = await self.fetchall(
-                "SELECT id FROM sessions WHERE incognito = 1 AND updated_at < ?", (idle_before,)
+                "SELECT id FROM sessions WHERE incognito = 1 AND rewound_from IS NULL AND updated_at < ?", (idle_before,)
             )
         return [r["id"] for r in rows]
 

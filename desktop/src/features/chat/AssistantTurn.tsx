@@ -242,7 +242,7 @@ export const AssistantTurn = memo(function AssistantTurn({ turn, assistantName, 
           <AnswerSources sources={turn.sources} memorySources={turn.memorySources} assistantName={assistantName} />
         )}
 
-        {!streaming && (textOut || isLast) && (
+        {!streaming && (textOut || isLast || onContinue) && (
           <div className={cn('-ml-1.5 flex h-7 items-center gap-0.5 transition-opacity', isLast ? 'opacity-100' : 'opacity-0 focus-within:opacity-100 group-hover/turn:opacity-100')}>
             {textOut && (
               <IconButton

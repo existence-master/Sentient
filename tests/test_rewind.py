@@ -12,6 +12,7 @@ from sentient import paths
 from sentient.agent import incognito, rewind
 from sentient.app import SentientApp
 from sentient.gateway.app import create_app
+from sentient.memory.usermodel import REFRESH_MARKS
 from sentient.tools.base import Risk, Tool, ToolPlugin, tool
 from tests.conftest import FakeProvider, tool_call
 
@@ -330,3 +331,142 @@ async def test_the_routes(app):
         assert (await client.post("/api/sessions/nope/fork", json={})).status_code == 404
         wrong = await client.post(f"/api/sessions/{sid}/rewind", json={"message_id": await message(app, sid, "Which day?")})
         assert wrong.status_code == 409 and "your own messages" in wrong.json()["detail"]
+
+
+# ------------------------------------------------------------------ while something else is going on
+async def test_a_fork_that_gets_long_learns_only_what_was_said_in_it(app, monkeypatch):
+    sid = await chat(app)
+    for i in range(3):
+        await say(app, sid, f"Goa question {i}", f"Goa answer {i}")
+    new = await rewind.fork(app, sid)
+    app.config.chat.compress_after_messages, app.config.chat.history_window = 1, 0
+    read = []
+
+    async def flush(transcript, user_name, **kwargs):
+        read.append(transcript)
+
+    async def summary(role, messages, **kwargs):
+        return "They talk about a trip."
+
+    monkeypatch.setattr(app.agent.memory, "flush_conversation", flush, raising=False)
+    monkeypatch.setattr(app.llm, "complete_text", summary)
+    monkeypatch.setattr(app.agent, "_summary_due", lambda total: True)
+    await app.agent._maybe_compress(new)
+    assert read == [] and (await app.store.get_session(new))["context_summary"]
+    await app.store.execute("UPDATE sessions SET context_summary = NULL, context_upto = NULL WHERE id = ?", (new,))
+    await app.store.add_message(new, "user", "I moved to Pune")
+    await app.agent._maybe_compress(new)
+    assert len(read) == 1 and "Pune" in read[0] and "Goa" not in read[0]
+
+
+async def test_what_was_taken_out_of_an_incognito_chat_goes_with_the_chat(app):
+    sid = await app.store.create_session(channel="desktop", incognito=True)
+    first = await app.store.add_message(sid, "user", "One")
+    aside = (await rewind.rewind(app, sid, first))["rewound_id"]
+    await app.store.execute("UPDATE sessions SET updated_at = '2020-01-01' WHERE id = ?", (aside,))
+    assert await app.store.incognito_sessions("2021-01-01") == []
+    await app.store.execute("UPDATE sessions SET updated_at = '2020-01-01' WHERE id = ?", (sid,))
+    assert await app.store.incognito_sessions("2021-01-01") == [sid]
+    await app.delete_chat(sid)
+    assert await app.store.incognito_sessions() == []
+
+
+async def test_a_helper_that_reports_back_doesnt_end_undo(app):
+    sid = await chat(app)
+    res = await rewind.rewind(app, sid, await message(app, sid, "Book the train"))
+    await app.store.add_message(sid, "assistant", "**Background work finished:** hotels")
+    await rewind.undo(app, sid, res["rewound_id"])
+    assert "Which day?" in await texts(app, sid)
+
+
+SKILL = {"decision": "create", "name": "post-notes", "description": "Post notes about a trip.",
+         "body": "# Post notes\n\n## When to use\nFor trips.\n\n## Procedure\n1. Write the note.\n2. Post it with post_note.\n3. Say it was posted."}
+
+
+async def test_no_skill_is_drafted_from_turns_taken_back_while_they_were_reviewed(app, monkeypatch):
+    app.config.evolution.min_tool_calls_for_review = 1
+    sid = await chat(app)
+    res = await rewind.rewind(app, sid, await message(app, sid, "Post it"))
+    assert (await app.evolution.review_session(res["rewound_id"], force=True))["decision"] == "skipped"  # asked for by its id
+    await rewind.undo(app, sid, res["rewound_id"])
+    back = [await message(app, sid, "Post it")]
+
+    async def review(role, messages, **kwargs):
+        if back:
+            await rewind.rewind(app, sid, back.pop())
+        return SKILL
+
+    monkeypatch.setattr(app.llm, "complete_json", review)
+    assert await app.evolution.review_session(sid) == {"reviewed": False, "decision": "skipped"}
+    assert app.skills.get_pending("post-notes") is None
+    await say(app, sid, "Post it now", [tool_call("post_note", text="Goa")], "Posted now.")
+    assert (await app.evolution.review_session(sid))["skill"] == "post-notes"  # what is left is still read
+
+
+async def test_a_correction_taken_back_changes_nothing_and_the_turn_before_can_still_be_corrected(app, monkeypatch):
+    evolution, outcomes, asked = app.evolution, [], []
+
+    async def outcome(name, ok, store, **kwargs):
+        outcomes.append((name, ok))
+
+    async def repair(name, *, turn, **kwargs):
+        asked.append(turn["turn_id"])
+
+    monkeypatch.setattr(app.skills, "record_outcome", outcome)
+    monkeypatch.setattr(evolution, "repair_skill", repair)
+    sid = await chat(app)
+
+    async def turn(turn_id: str, text: str, reply: str, skills=()) -> dict:
+        return {"session_id": sid, "turn_id": turn_id, "message_id": await message(app, sid, reply), "user_text": text,
+                "skills_viewed": list(skills), "reply": reply}
+
+    back: list[str] = []
+
+    async def corrected(reply, text):
+        if back:
+            await rewind.rewind(app, sid, await message(app, sid, back.pop()))
+        return "the wrong day"
+
+    monkeypatch.setattr(evolution, "detect_correction", corrected)
+    await evolution._on_turn(await turn("t1", "Book the train", "Which day?", ["travel"]))
+    # the event of a turn that is gone already, and one that goes while the model reads it
+    await say(app, sid, "No, wrong", "Sorry.")
+    late = await turn("t2", "No, wrong", "Sorry.")
+    await rewind.rewind(app, sid, await message(app, sid, "No, wrong"))
+    await evolution._on_turn(late)
+    await say(app, sid, "No, Friday", "Oh.")
+    back.append("No, Friday")
+    await evolution._on_turn(await turn("t3", "No, Friday", "Oh."))
+    assert outcomes == [("travel", True)] and asked == []
+    await say(app, sid, "No, Monday", "Monday.")
+    await evolution._on_turn(await turn("t4", "No, Monday", "Monday."))
+    assert outcomes[1:] == [("travel", False)] and asked == ["t4"]
+
+
+async def test_the_picture_of_the_user_keeps_nothing_taken_back_while_it_was_drawn(app, monkeypatch):
+    model, store = app.user_model, app.store
+    sid = await chat(app)
+    await store.set_meta("user_model.summary", "Likes tea.")
+    back = [await message(app, sid, "Book the train")]
+    answer = {"summary": "Plans train trips.", "operations": [
+        {"op": "add", "dimension": "goals", "statement": "Wants to travel by train", "confidence": 0.7, "evidence": ["m3"]}]}
+
+    async def read(role, messages, **kwargs):
+        if back:
+            await rewind.rewind(app, sid, back.pop())
+        return answer
+
+    monkeypatch.setattr(app.llm, "complete_json", read)
+    counts = await model.refresh()
+    assert not any(counts.values()) and await model._insights() == []
+    assert await store.get_meta("user_model.summary") == "Likes tea."
+    assert not any([await store.get_meta(k) for k in ("user_model.last_refresh_at", *REFRESH_MARKS.values())])
+    answer["operations"][0] |= {"statement": "Wants to go to Goa", "evidence": ["m1"]}
+    assert (await model.refresh())["added"] == 1  # read again, without it
+
+    # a rewind waits for what is being saved
+    async with model.writing:
+        going = asyncio.create_task(rewind.rewind(app, sid, await message(app, sid, "Post it")))
+        await asyncio.sleep(0.05)
+        assert not going.done()
+    assert (await going)["removed"] == 1

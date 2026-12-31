@@ -3054,7 +3054,7 @@ class Agent:
         """The user and assistant messages of a chat that are not in its summary yet, oldest first."""
         after, params = after_watermark(upto, "created_at", "rowid")  # same-tick messages are not skipped (#236)
         return await self.store.fetchall(
-            f"SELECT rowid, id, role, name, content, created_at FROM messages WHERE session_id = ? AND {after}"
+            f"SELECT rowid, id, role, name, content, created_at, copied_from FROM messages WHERE session_id = ? AND {after}"
             " AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY created_at, rowid",
             (session_id, *params),
         )
@@ -3104,17 +3104,19 @@ class Agent:
             # Trusting a chat does not turn another app's words into the owner's statements when they are
             # compressed later. Keep their source in the transcript and hold any extracted facts for review.
             api_source = API_SOURCE if any(r["role"] == "user" and r["name"] == API_SOURCE for r in older) else ""
-            lines = []
+            lines, new = [], []
             for row in older:
                 source = f"(from {API_SOURCE}) " if row["role"] == "user" and row["name"] == API_SOURCE else ""
                 content = row["content"] or ""
                 if self.config.integrations.hide_one_time_codes:  # a summary would keep a code for good (#128)
                     content = hide_secrets(content)
                 lines.append(f"{row['role']}: {source}{content[:800]}")
+                if not row["copied_from"]:
+                    new.append(lines[-1])
             transcript = "\n".join(lines)
-            if flush:
+            if flush and new:  # copies in a fork (#188) were learned from where they were said
                 await self._flush_memory(
-                    transcript, (session or {}).get("untrusted") or api_source, session_id,
+                    "\n".join(new), (session or {}).get("untrusted") or api_source, session_id,
                     memory_scopes.of_session(self.config, session),
                     still=lambda: self._in_chat(session_id, older[-1]["id"]),
                 )

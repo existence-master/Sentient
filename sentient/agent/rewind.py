@@ -77,7 +77,8 @@ async def rewind(app: Any, session_id: str, message_id: str) -> dict:
     did in those turns (they stay done)."""
     await _chat(app, session_id)
     with _held(app, session_id):
-        return await _rewind(app, session_id, message_id)
+        async with app.user_model.writing if app.user_model is not None else contextlib.nullcontext():
+            return await _rewind(app, session_id, message_id)
 
 
 async def _rewind(app: Any, session_id: str, message_id: str) -> dict:
@@ -140,8 +141,9 @@ async def _undo(app: Any, session_id: str, rewound_id: str) -> None:
     aside = await store.get_session(rewound_id)
     if aside is None or aside["rewound_from"] != session_id:
         raise NotFound("those messages are not there any more")
-    newer = await store.fetchone(
-        "SELECT 1 FROM messages WHERE session_id = ? AND created_at >= ? LIMIT 1", (session_id, aside["created_at"])
+    newer = await store.fetchone(  # a helper started before then may still report back: that isn't the user going on
+        "SELECT 1 FROM messages WHERE session_id = ? AND created_at >= ? AND role = 'user' LIMIT 1",
+        (session_id, aside["created_at"]),
     )
     if newer is not None:
         raise CantRewind("The chat went on since then, so the old messages can't be put back.")

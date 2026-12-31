@@ -363,8 +363,8 @@ accept or loosen a rule.
   a plain `detail` while a reply is running, for a message that isn't the user's own or was added to a running reply, and
   in a chat another app writes in (`mcp`). A message sent while the turns move waits until they have. Publishes
   `session.updated` with `messages: true`.
-- `POST /api/sessions/{id}/rewind/undo` `{rewound_id}` → `{ok}`: put those turns back. 409 once something new was said in
-  the chat, or while a later rewind of it isn't undone; 404 when they are gone.
+- `POST /api/sessions/{id}/rewind/undo` `{rewound_id}` → `{ok}`: put those turns back. 409 once the user wrote something
+  new in the chat (a background helper reporting back doesn't count), or while a later rewind of it isn't undone; 404 when they are gone.
 - `POST /api/sessions/{id}/fork` `{message_id?}` → `{session_id}` (#188): a new `desktop` chat that starts with a copy of this
   one, up to the end of the turn `message_id` is in (all of it without one). It keeps the chat's model, memory scope,
   incognito, outside-content mark and visited sites, but no "Allow for this chat" answers. The copies have `copied_from`

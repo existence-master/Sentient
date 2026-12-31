@@ -5,7 +5,7 @@ import { test } from 'node:test'
 // only the pure helpers are tested here, so everything the hook needs is empty
 registerHooks({
   resolve: (specifier, context, next) =>
-    /^(@\/|react|sonner|zustand)/.test(specifier) ? { url: `data:text/javascript,${encodeURIComponent('export const useCallback=0,useState=0,useNavigate=0,toast=0,qk=0,api=0,errorMessage=0,isApiError=0,queryClient=0,useChat=0,create=()=>()=>0')}`, shortCircuit: true }
+    /^(@\/|@tanstack|react|sonner|zustand)/.test(specifier) ? { url: `data:text/javascript,${encodeURIComponent('export const useCallback=0,useRef=0,useState=0,useNavigate=0,toast=0,qk=0,api=0,errorMessage=0,isApiError=0,queryClient=0,useChat=0,isCancelledError=0,create=()=>()=>0')}`, shortCircuit: true }
     : specifier.startsWith('./') && !specifier.endsWith('.ts') ? next(`${specifier}.ts`, context) : next(specifier, context)
 })
 const { savedId, stayedDone, withDraft } = await import('../src/features/chat/useBranch.ts')

@@ -1,5 +1,5 @@
 /** Go back to one of your messages, or carry on from a reply in a new chat (#188). */
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { qk } from '@/hooks/queryKeys'
@@ -8,6 +8,7 @@ import { queryClient } from '@/lib/queryClient'
 import type { TranscriptMessage } from '@/lib/types'
 import { useChat, type LiveSession } from '@/stores/chat'
 import { draftOf, putDraft } from './drafts'
+import { readAgain } from './reread'
 import { useRewound } from './rewound'
 
 /** The message comes back above what was already typed. */
@@ -31,6 +32,20 @@ export function savedId(itemId: string, rows: TranscriptMessage[], live: LiveSes
   return rows.slice(0, reply).findLast((r) => r.role === 'user' && !r.interjection)?.id
 }
 
+/** Read the chat after its messages moved. The box stays closed until that worked (`isBehind`). */
+async function show(sessionId: string): Promise<void> {
+  try {
+    await readAgain(sessionId)
+  } catch (e) {
+    toast.error("The messages moved, but the chat couldn't be read again", {
+      id: `reread-${sessionId}`,
+      description: `${errorMessage(e)} You can write here again after that works.`,
+      duration: Infinity,
+      action: { label: 'Try again', onClick: () => void show(sessionId) }
+    })
+  }
+}
+
 interface Opts {
   incognito: boolean
   attach: (names: string[]) => string[]
@@ -39,24 +54,36 @@ interface Opts {
 
 export function useBranch(sessionId: string | undefined, { incognito, attach, detach }: Opts) {
   const navigate = useNavigate()
-  const [busy, setBusy] = useState(false) // the engine moves the messages: nothing is sent until the chat was read again
+  const [busy, setBusy] = useState(false) // the engine moves the messages
+  const running = useRef(false) // one at a time, also for a double click
+  const alone = useCallback(async (work: () => Promise<void>) => {
+    if (running.current) return
+    running.current = true
+    setBusy(true)
+    try {
+      await work()
+    } finally {
+      running.current = false
+      setBusy(false)
+    }
+  }, [])
 
   const move = useCallback(
     async (failed: string, change: (id: string) => Promise<void>) => {
-      if (!sessionId || busy) return
-      setBusy(true)
-      try {
-        await change(sessionId)
+      if (!sessionId) return
+      await alone(async () => {
+        try {
+          await change(sessionId)
+        } catch (e) {
+          toast.error(failed, { description: errorMessage(e) })
+          return
+        }
         useChat.getState().dropLive(sessionId)
-        await queryClient.invalidateQueries({ queryKey: qk.messages(sessionId) })
-      } catch (e) {
-        toast.error(failed, { description: errorMessage(e) })
-      } finally {
-        setBusy(false)
-        window.dispatchEvent(new Event('sentient:focus-composer'))
-      }
+        await show(sessionId)
+      })
+      window.dispatchEvent(new Event('sentient:focus-composer'))
     },
-    [sessionId, busy]
+    [sessionId, alone]
   )
 
   const goBack = useCallback(
@@ -91,7 +118,7 @@ export function useBranch(sessionId: string | undefined, { incognito, attach, de
   )
 
   const continueInNewChat = useCallback(
-    async (messageId: string) => {
+    (messageId: string) => alone(async () => {
       if (!sessionId) return
       try {
         const { session_id } = await api.sessions.fork(sessionId, messageId)
@@ -106,8 +133,8 @@ export function useBranch(sessionId: string | undefined, { incognito, attach, de
       } catch (e) {
         toast.error("Couldn't start a new chat from here", { description: errorMessage(e) })
       }
-    },
-    [sessionId, incognito, navigate]
+    }),
+    [sessionId, incognito, navigate, alone]
   )
 
   return { goBack, undo, continueInNewChat, busy }
