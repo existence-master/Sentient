@@ -275,6 +275,7 @@ class BrowserService(Service):
         self._engine: str | None = None
         self._headless = True
         self._active: Any = None
+        self._tab_sites: dict[Any, set[str]] = {}  # tab -> every site it or a frame in it showed (its session storage)
         self._snap: dict | None = None  # {"page", "url", "refs": {ref: element descriptor}}
         self._focused: dict | None = None
         self._risk_evals: dict[tuple[str, str], tuple[float, Risk]] = {}
@@ -1095,17 +1096,16 @@ class BrowserService(Service):
                     self._profile = profile
                     await self._launch(headless=True)
             context = self._context
-            for page in self._usable_pages(context):  # an open page could write its sign-in back
-                if signins.site_of(page.url) == site:
-                    await page.goto("about:blank")
-                    continue
-                for frame in page.frames[1:]:  # the site inside another site's page
-                    if signins.site_of(frame.url) == site and not frame.is_detached():
-                        try:
-                            await frame.goto("about:blank")
-                        except Exception:  # it can't be emptied alone
-                            await page.goto("about:blank")
-                            break
+            # An open page could write its sign-in back, and what a site keeps for one tab (session storage) goes only
+            # with the tab: each tab that showed the site is replaced, and opens its page again after the clearing.
+            again, active = [], self._active
+            for page in self._usable_pages(context):
+                if site in self._tab_sites.get(page, ()) or any(signins.site_of(f.url) == site for f in page.frames):
+                    url = page.url if page.url.startswith("http") and signins.site_of(page.url) != site else ""
+                    again.append((await context.new_page(), url))
+                    if page is active:
+                        active = again[-1][0]
+                    await self._close_page(page)
             cookies = await context.cookies()
             for domain in {c["domain"] for c in cookies if signins.covers(site, c["domain"])}:
                 await context.clear_cookies(domain=domain)
@@ -1119,6 +1119,12 @@ class BrowserService(Service):
                     await cdp.send("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
             finally:
                 await page.close()
+            for tab, url in again:
+                if url:
+                    with contextlib.suppress(Exception):  # the tab stays empty when its page doesn't open
+                        await tab.goto(url, wait_until="commit")
+            if active is not None and not active.is_closed():
+                self._active = active
             self._snap = None
             if opened:
                 await self._shutdown(publish=False)
@@ -1355,6 +1361,7 @@ class BrowserService(Service):
         # any website shown, by the assistant or by the user in a visible window
         if frame is page.main_frame and str(frame.url or "").startswith(("http://", "https://")):
             self._site_seen = True
+        self._tab_sites.setdefault(page, set()).add(signins.site_of(frame.url))
         if not self._attached and self.signins.visited(self._profile, str(frame.url or "")):
             self._spawn(self.signins.save_visited())
 
@@ -1386,6 +1393,8 @@ class BrowserService(Service):
 
     def _on_popup(self, opener: Any, popup: Any) -> None:
         self._came_from[popup] = opener
+        # it starts with a copy of what the sites kept in the first tab
+        self._tab_sites.setdefault(popup, set()).update(self._tab_sites.get(opener, ()))
         if self._is_downloads_hub(popup.url):
             self._mark_internal_page(popup)
             return
@@ -1397,6 +1406,7 @@ class BrowserService(Service):
     def _on_page_closed(self, page: Any) -> None:
         self._download_pages.discard(page)
         self._internal_pages.discard(page)
+        self._tab_sites.pop(page, None)
         back = self._came_from.pop(page, None)
         if self._snap and self._snap.get("page") is page:
             self._snap = None

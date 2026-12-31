@@ -441,7 +441,33 @@ async def test_sign_out_empties_the_site_inside_another_sites_page(desk, club):
         const frame = document.createElement('iframe'); frame.onload = done; frame.src = url; document.body.append(frame) })""", f"{club}/box")
     assert [f.url for f in desk._active.frames] == [f"{outer}/pay", f"{club}/box"]
     await desk.sign_out("default", "127.0.0.1")
-    assert [f.url for f in desk._active.frames] == [f"{outer}/pay", "about:blank"]
+    assert [f.url for f in desk._active.frames] == [f"{outer}/pay"]  # opened again, as it comes from its server
+
+
+async def test_sign_out_forgets_what_the_site_kept_for_a_tab(desk, club):
+    """Session storage: also in a tab that is on another page now, or that a page of the site opened."""
+    ctx, other = chat(desk), club.replace("127.0.0.1", "localhost")
+    keep = "sessionStorage.setItem('token', 'x'); localStorage.setItem('token', 'x')"
+    await bt.browser_open.call(ctx, {"url": f"{club}/pay"})
+    here = desk._active
+    await here.evaluate(keep)
+    async with here.expect_popup() as opened:
+        await here.evaluate("url => { window.open(url) }", f"{other}/pay")
+    popup = await opened.value
+    await popup.wait_for_url(f"{other}/pay")
+    moved = await desk._context.new_page()
+    await moved.goto(f"{club}/box")
+    await moved.evaluate(keep)
+    await moved.goto(f"{other}/box")
+    apart = await desk._context.new_page()
+    await apart.goto(f"{other}/login")
+    await desk.sign_out("default", "127.0.0.1")
+    pages = desk._usable_pages(desk._context)
+    assert sorted(p.url for p in pages) == sorted(["about:blank", f"{other}/pay", f"{other}/box", f"{other}/login"])
+    assert not apart.is_closed() and all(p.is_closed() for p in (here, popup, moved)) and desk._active in pages
+    for page in pages:
+        await page.goto(f"{club}/pay")
+        assert await page.evaluate("[sessionStorage.getItem('token'), localStorage.getItem('token')]") == [None, None], page
 
 
 async def test_a_replay_has_its_whole_time_again_when_the_user_had_the_browser_during_the_look(desk, club, monkeypatch):
