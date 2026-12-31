@@ -105,6 +105,8 @@ from sentient.skills.loader import SkillLibrary
 from sentient.store.db import Store, after_watermark, new_id, next_watermark, now_iso
 from sentient.tools import sensitive
 from sentient.tools.base import (
+    SIGN_IN_KEY,
+    SIGN_IN_TOOLS,
     UNPROMPTED_ORIGINS,
     Risk,
     Tool,
@@ -535,6 +537,19 @@ def _error_text(res: Any) -> str | None:
     if isinstance(res, dict) and res.get("error"):
         return str(res["error"])[:500]
     return None
+
+
+def _met_sign_in(messages: list[dict]) -> bool:
+    """True when ``web_fetch`` brought back a sign-in page earlier in this transcript. The key is looked for as JSON:
+    inside a page's own text its quotes would be escaped."""
+    fetches = {
+        c.get("id") for m in messages for c in m.get("tool_calls") or []
+        if (c.get("function") or {}).get("name") == "web_fetch"
+    }
+    return bool(fetches) and any(
+        m.get("role") == "tool" and m.get("tool_call_id") in fetches and f'"{SIGN_IN_KEY}": "' in str(m.get("content"))
+        for m in messages
+    )
 
 
 @dataclass
@@ -1044,6 +1059,8 @@ class Agent:
             # (#525): nothing that would keep something from an incognito chat (#154), and no memory tools without
             # memory. A call made anyway is refused as not offered, and the tools themselves refuse too.
             tool_names = self._allowed_here(tool_names if tool_names is not None else [t.name for t in self.registry.tools()], ctx)
+        if tool_names is not None and _met_sign_in(messages):  # earlier in this run, before a pause or a nudge
+            tool_names = self._with_sign_in_tools(tool_names, ctx)
         tools = self.registry.openai_schemas(tool_names) or None
         result.tool_result_limit = await self.tool_result_limit(role, model)
         rounds = max_rounds or self.config.models.max_tool_rounds
@@ -1349,6 +1366,9 @@ class Agent:
                             if more:
                                 tool_names = [*tool_names, *more]
                                 tools = self.registry.openai_schemas(tool_names) or None
+                        elif tool_names is not None and p.tc.name == "web_fetch" and isinstance(res, dict) and res.get(SIGN_IN_KEY):
+                            tool_names = self._with_sign_in_tools(tool_names, ctx)
+                            tools = self.registry.openai_schemas(tool_names) or None
             ruled = next((p for p in plans if p.rule_stop), None)
             if ruled is not None:  # an "ask" rule and nobody to ask: end the run and say why
                 assert ruled.preset is not None
@@ -2883,6 +2903,12 @@ class Agent:
         off stay off."""
         visible = {t.name for t in self.registry.tools()} - set(offered)
         return self._allowed_here([w for w in dict.fromkeys(re.findall(r"\w+", text)) if w in visible], ctx)[:MAX_SKILL_TOOLS]
+
+    def _with_sign_in_tools(self, offered: list[str], ctx: ToolContext) -> list[str]:
+        """``offered`` plus the browser tools that read a page behind a sign-in (#111). They never act in the page: a
+        run whose plan has no browser in it doesn't get to click or type."""
+        visible = {t.name for t in self.registry.tools()} - set(offered)
+        return [*offered, *self._allowed_here([n for n in SIGN_IN_TOOLS if n in visible], ctx)]
 
     def _unknown_tool(self, name: str, offered: Any) -> str:
         """The refusal of a tool that isn't there. Small models call a skill by its name as if it were one."""

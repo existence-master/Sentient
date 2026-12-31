@@ -1445,6 +1445,24 @@ export interface BrowserStatus {
   attached?: boolean
   /** A task the user is showing, or showed and hasn't saved or discarded yet (#166). */
   recording?: BrowserRecording | null
+  /** You have the browser: Sentient's own steps wait until it is handed back (#111, #191). */
+  hold?: BrowserHold | null
+}
+
+export interface BrowserHold {
+  /** What only you can do there ("sign in to example.com"); empty when you took over yourself. */
+  why: string
+  site: string
+  /** Sentient asked for it. */
+  asked: boolean
+  since: ISODate
+}
+
+/** A site you signed in to in Sentient's browser (`GET /api/browser/sign-ins`). */
+export interface BrowserSignIn {
+  profile: string
+  site: string
+  at: ISODate | null
 }
 
 export interface BrowserRecording {
@@ -1754,6 +1772,8 @@ export interface RunQuestion {
    * `approval`: it holds a call until you allow it (a tool set to Ask, or sending after outside content, #139). */
   kind?: 'question' | 'limit' | 'stuck' | 'approval'
   reason?: string | null
+  /** `stuck` only: the browser page you have to do something on (#111). */
+  page?: { url: string; profile: string } | null
   /** Approvals only: after this a late answer can't approve it. */
   expires_at?: ISODate | null
   /** Approvals only (#142): what the held call would send, the way a person reads it. */

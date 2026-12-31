@@ -79,7 +79,7 @@ def test_card_number_in_text():
     assert safety.looks_like_card_number("my card is 5555-5555-5555-4444 thanks")
     assert not safety.looks_like_card_number("1234567890123")
     assert not safety.looks_like_card_number("call 9876543210")
-    assert "Open browser" in safety.sensitive_refusal("password")
+    assert "browser_ask_user" in safety.sensitive_refusal("password")
 
 
 # ----------------------------------------------------------------------------- domains

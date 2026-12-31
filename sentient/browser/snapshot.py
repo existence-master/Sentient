@@ -36,6 +36,7 @@ function readable(root) {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const tag = node.tagName.toUpperCase();
     if (SKIP.has(tag) || hiddenEl(node)) return;
+    if (node.hasAttribute('data-sentient-private')) { if (node.textContent.trim()) out.push(' (filled in) '); return; }
     const block = BLOCK.has(tag);
     if (block) out.push('\n');
     if (tag === 'H1' || tag === 'H2' || tag === 'H3') out.push('#'.repeat(Number(tag[1])) + ' ');
@@ -231,6 +232,21 @@ return {
 };
 }"""
 )
+
+# The editable boxes that are not inputs. Their text is page text, so those for a card or a code are marked before a read.
+EDITABLES_JS = (
+    "() => {\n"
+    + DESCRIBE_JS
+    + r"""
+document.querySelectorAll('[data-sentient-private]').forEach(el => el.removeAttribute('data-sentient-private'));
+window.__sentientEditables = Array.from(document.querySelectorAll('[contenteditable]'))
+  .filter(el => el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)).slice(0, 200);
+return window.__sentientEditables.map((el, i) => describe(el, i));
+}"""
+)
+MARK_PRIVATE_JS = """(which) => {
+  for (const i of which) window.__sentientEditables[i]?.setAttribute('data-sentient-private', '');
+}"""
 
 EXTRACT_JS = (
     "(args) => {\n"

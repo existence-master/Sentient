@@ -1,5 +1,6 @@
 import {
   IconAppWindow,
+  IconHandStop,
   IconLayoutSidebarRightCollapse,
   IconLock,
   IconLogin2,
@@ -97,7 +98,9 @@ function PanelBody({ onClose }: { onClose: () => void }) {
   }
 
   const dot = missing || s?.available === false ? 'neutral' : running ? 'success' : 'neutral'
-  const label = missing ? 'Not available yet' : s?.available === false ? 'Not set up' : running ? (live ? 'Working now' : 'Open') : 'Closed'
+  const hold = s?.hold
+  const takeOver = () => actions.takeOver.mutate(undefined, { onError: (e) => toast.error("Couldn't hand you the browser", { description: errorMessage(e) }) })
+  const label = hold ? 'You have it' : missing ? 'Not available yet' : s?.available === false ? 'Not set up' : running ? (live ? 'Working now' : 'Open') : 'Closed'
 
   return (
     <>
@@ -156,7 +159,7 @@ function PanelBody({ onClose }: { onClose: () => void }) {
                     src={imageSrc}
                     alt={frame?.title ?? activeTab?.title ?? 'Browser'}
                     onError={() => !frame && setShotFailed(true)}
-                    className={cn('absolute inset-0 size-full object-cover object-top transition-opacity', !running && 'opacity-45 grayscale-[35%]')}
+                    className={cn('absolute inset-0 size-full object-cover object-left-top transition-opacity', !running && 'opacity-45 grayscale-[35%]')}
                   />
                 ) : (
                   <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-8 text-center">
@@ -170,6 +173,24 @@ function PanelBody({ onClose }: { onClose: () => void }) {
               <p className="-mt-3 text-2xs text-fg-faint">
                 {frame.title ? `${frame.title} · ` : ''}updated {relativeTime(new Date(frame.at).toISOString(), now)}
               </p>
+            )}
+
+            {running && !s?.recording && (
+              <div className="flex items-center gap-3 rounded-xl border border-border bg-elevated/40 px-3 py-2.5">
+                <div className="min-w-0 flex-1 text-xs text-fg-muted">
+                  <div className="text-sm font-medium text-fg">{hold ? 'You have the browser' : live ? 'Sentient is using this tab' : 'Sentient has the browser'}</div>
+                  {hold ? 'Sentient waits until you hand it back.' : 'Take over to sign in or do a step yourself. Sentient waits meanwhile.'}
+                </div>
+                {hold ? (
+                  <Button size="sm" variant="primary" loading={actions.handBack.isPending} onClick={() => actions.handBack.mutate(true, { onError: (e) => toast.error("Couldn't hand it back", { description: errorMessage(e) }) })}>
+                    Hand back
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="secondary" leftIcon={<IconHandStop size={14} />} loading={actions.takeOver.isPending} onClick={takeOver}>
+                    Take over
+                  </Button>
+                )}
+              </div>
             )}
 
             {!!s?.tabs.length && (
