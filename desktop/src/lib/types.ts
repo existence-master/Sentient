@@ -2907,6 +2907,8 @@ export type VoiceClientMessage =
   | { type: 'stop' }
 
 export interface VoiceAudioMetrics {
+  /** Silence that ended what the user said, before the other times start. */
+  wait_ms?: number
   audio_ms?: number
   stt_ms?: number
   first_token_ms?: number
@@ -2922,6 +2924,8 @@ export type VoiceServerMessage =
   /** Followed by one binary frame: a complete PCM16 mono WAV for this sentence. */
   | { type: 'audio'; format: 'wav'; sentence_index: number; text: string; session_id?: string }
   | { type: 'audio_end'; session_id?: string; sentences?: number; metrics?: VoiceAudioMetrics; interrupted?: boolean; reason?: 'client' | 'barge_in' | 'cancelled' }
+  /** The user talks over a reply whose turn is over but which is still playing: stop the sound. */
+  | { type: 'audio_stop'; session_id?: string; reason: 'barge_in' }
   /** `code: "mic_stopped"`: the microphone was turned off from the indicator (#170); the socket closes next. */
   | { type: 'error'; message: string; recoverable?: boolean; session_id?: string; code?: string }
   | ApprovalAckEvent

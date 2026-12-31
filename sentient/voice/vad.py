@@ -91,6 +91,19 @@ class EnergyVAD:
         self._voiced_since_reset = 0
 
     @property
+    def pause_ms(self) -> int:
+        """How long it has been quiet within the current breath."""
+        return self._silence_run
+
+    def last_speech(self, ms: int) -> bytes:
+        """The current breath so far, at most its last ``ms``."""
+        return b"".join(self._speech[-max(1, ms // self.frame_ms):])
+
+    def drop_speech_before(self, ms: int) -> None:
+        """Forget the first ``ms`` of the current breath."""
+        self._speech = self._speech[ms // self.frame_ms:]
+
+    @property
     def speech_ms(self) -> int:
         return len(self._speech) * self.frame_ms
 

@@ -75,6 +75,9 @@ static void handle_text(const char *text) {
         } else if (strcmp(t, "audio_end") == 0) {
             audio_play_end(3000);
             s_speaking = false;
+        } else if (strcmp(t, "audio_stop") == 0) {
+            audio_play_stop(); // the user talks over what is still queued
+            s_speaking = false;
         } else if (strcmp(t, "transcript") == 0) {
             const cJSON *value = cJSON_GetObjectItem(msg, "text");
             if (cJSON_IsString(value)) ESP_LOGI(TAG, "you said: %s", value->valuestring);
