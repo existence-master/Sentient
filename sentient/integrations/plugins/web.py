@@ -7,20 +7,26 @@ import ipaddress
 import re
 import socket
 import tempfile
+from collections.abc import Iterable
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from sentient.files.extract import extract_text
 from sentient.integrations.base import IntegrationError, IntegrationPlugin, itool, manager_from
 from sentient.integrations.common import http_client, truncate
-from sentient.tools.base import ToolContext
+from sentient.tools.base import ASKED_ADDRESSES_KEY, SIGN_IN_KEY, SIGN_IN_PAGE_CHARS, ToolContext
 
 SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "header", "footer", "aside", "form", "iframe",
              "template", "button", "select", "canvas"}
 BLOCK_TAGS = {"p", "div", "br", "li", "ul", "ol", "tr", "table", "section", "article", "main", "h1", "h2", "h3",
               "h4", "h5", "h6", "blockquote", "pre", "hr", "dd", "dt", "figcaption"}
 MAX_DOWNLOAD = 15 * 1024 * 1024
+SIGN_IN_NOTE = (
+    "This is only the site's sign-in page. To read the page as the user: open the address you were asked for with "
+    "browser_open, and if it asks to sign in, call browser_ask_user."
+)
 
 
 class _Readable(HTMLParser):
@@ -30,8 +36,11 @@ class _Readable(HTMLParser):
         self.title = ""
         self._skip = 0
         self._in_title = False
+        self.asks_password = False
 
     def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag == "input" and (dict(attrs).get("type") or "").lower() == "password":
+            self.asks_password = True
         if tag in SKIP_TAGS:
             self._skip += 1
         elif tag == "title":
@@ -68,10 +77,15 @@ class _Readable(HTMLParser):
 
 
 def html_to_text(html: str) -> tuple[str, str]:
+    p = _read(html)
+    return p.title.strip(), p.text()
+
+
+def _read(html: str) -> _Readable:
     p = _Readable()
     p.feed(html)
     p.close()
-    return p.title.strip(), p.text()
+    return p
 
 
 def _check_url(url: str) -> str:
@@ -107,9 +121,11 @@ async def web_fetch(ctx: ToolContext, url: str, max_chars: int | None = None) ->
     if len(r.content) > MAX_DOWNLOAD:
         raise IntegrationError("That file is too large to read.")
     ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
-    title = ""
+    title, sign_in = "", False
     if "html" in ctype or (not ctype and r.text.lstrip().startswith("<")):
-        title, text = html_to_text(r.text)
+        page = _read(r.text)
+        title, text = page.title.strip(), page.text()
+        sign_in = page.asks_password and len(text) < SIGN_IN_PAGE_CHARS
     elif ctype == "application/pdf" or str(r.url).lower().endswith(".pdf"):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "page.pdf"
@@ -120,7 +136,29 @@ async def web_fetch(ctx: ToolContext, url: str, max_chars: int | None = None) ->
     else:
         raise IntegrationError(f"That link is a {ctype or 'binary'} file, which can't be read as text.")
     text, cut = truncate(text, limit)
-    return {"url": str(r.url), "title": title, "content": text, "truncated": cut}
+    out = {"url": str(r.url), "title": title, "content": text, "truncated": cut}
+    registry = mgr.app.registry
+    if sign_in and registry.get("browser_ask_user") is not None and not registry.is_hidden("browser"):
+        out[SIGN_IN_KEY] = SIGN_IN_NOTE
+        if _same_address(url, ctx.extra.get(ASKED_ADDRESSES_KEY) or ()):
+            return await _in_the_browser(ctx, registry.get("browser_open"), url, out, limit)
+    return out
+
+
+def _same_address(url: str, asked: Iterable[str]) -> bool:
+    return url.rstrip("/").lower() in {a.rstrip("/").lower() for a in asked}
+
+
+async def _in_the_browser(ctx: ToolContext, browser_open: Any, url: str, found: dict, limit: int) -> dict:
+    """The page a task's user asked for, from Sentient's browser: they may be signed in there. If they aren't, the
+    result says so and the run pauses for them (#111), so it never depends on a small model following the hint."""
+    page = await browser_open.call(ctx, {"url": url})
+    if not isinstance(page, dict) or page.get("error"):
+        return found
+    if page.get(SIGN_IN_KEY):
+        return {**found, "url": page["url"], "page": page.get("page")}
+    text, cut = truncate(str(page.get("text") or ""), limit)
+    return {"url": page["url"], "title": page.get("title", ""), "content": text, "truncated": cut}
 
 
 class WebPlugin(IntegrationPlugin):

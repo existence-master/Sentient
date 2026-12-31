@@ -7,7 +7,7 @@ The executor feeds every streamed agent event of a single run to a ``Watch``. De
 - **the same error again and again**: one tool fails with the same error ``tasks.stuck_after_repeated_errors`` times
   in a row, or the loop breaker (``tools.repeated_call_limit``) stops a call that kept getting the same error;
 - **only the user can do it**: a tool result with ``needs_user`` (the browser refusing a password or card field) or a
-  browser page asking the visitor to prove they are a person.
+  browser page asking the visitor to sign in or to prove they are a person.
 
 A stuck run pauses through the ``waiting_for_user`` machinery (``tasks/ask.py``, as ``tasks/limits.py`` does) instead
 of a separate status, so restarts, Cancel, notifications and answering from a paired chat all work unchanged. Its
@@ -20,11 +20,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sentient.browser.signins import site_of
 from sentient.llm.events import ToolCallEvent, ToolResultEvent
+from sentient.tools.base import SIGN_IN_KEY
 
 TRY_AGAIN = "Try again"
 SKIP = "Skip this step"
 CANCEL = "Cancel"
+DONE = "Continue"  # the user did the step only they can do (#111)
 OPTIONS = [TRY_AGAIN, SKIP, CANCEL]
 KINDS = ("stalled", "errors", "blocked")
 
@@ -68,7 +71,9 @@ def blocked_reason(name: str, result: Any) -> str | None:
         return None
     if isinstance(result.get("needs_user"), str) and result["needs_user"].strip():
         return result["needs_user"].strip().rstrip(".")
-    if name.startswith("browser_"):
+    if name.startswith("browser_") or (name == "web_fetch" and result.get("page")):
+        if result.get(SIGN_IN_KEY):  # nobody watches a task: it doesn't depend on the model asking (#111)
+            return f"sign in to {site_of(result.get('url') or '') or 'the website'}"
         page = " ".join(str(result.get(k) or "")[:2000] for k in ("title", "text", "content"))
         if _HUMAN_CHECK_RE.search(page):
             return "the site wants proof that you're a person (a CAPTCHA)"
@@ -84,6 +89,7 @@ class Watch:
         self.error_limit = error_limit
         self.kind: str | None = None
         self.reason: str | None = None
+        self.page: dict | None = None  # {url, profile}: where the browser stopped for the user
         self.running: dict[str, str] = {}  # call id -> tool name, for calls still waiting for their result
         self.last_error: tuple[str, str] | None = None  # (tool, error) when the latest result was an error
         self._count = 0
@@ -102,6 +108,8 @@ class Watch:
     def _result(self, name: str, result: Any, is_error: bool) -> None:
         blocked = blocked_reason(name, result)
         if blocked:
+            if self.reason is None and (name.startswith("browser_") or result.get("page")):
+                self.page = result.get("page") or {"url": result.get("url") or "", "profile": result.get("profile") or ""}
             self.stuck("blocked", blocked)
         error = error_text(result, is_error)
         if error is None:
@@ -140,7 +148,9 @@ class Watch:
         return True
 
 
-def question(reason: str) -> str:
+def question(reason: str, page: dict | None = None) -> str:
+    if page and page.get("url"):
+        return f"I need you for this step: {reason}. Open the browser on your computer, do it there, then continue."
     return f"I'm stuck: {reason}. What should I do?"
 
 
@@ -149,9 +159,17 @@ def notice(name: str, reason: str) -> str:
     return f"Sentient is stuck on '{name}': {reason}. Open it to help or cancel."
 
 
-def pending(kind: str, reason: str) -> dict:
-    """The ``pending_question`` a stuck run stores while it waits."""
-    return {"question": question(reason), "options": list(OPTIONS), "tool_call_id": "", "stuck": kind, "reason": reason}
+def notice_step(name: str, reason: str) -> str:
+    """The notification text for a step only the user can do in the browser."""
+    return f"'{name}' needs you in the browser on your computer: {reason}. Open the task to do it."
+
+
+def pending(kind: str, reason: str, page: dict | None = None) -> dict:
+    """The ``pending_question`` a stuck run stores while it waits. ``page``: the browser page only the user can get past."""
+    out = {"question": question(reason, page), "options": list(OPTIONS), "tool_call_id": "", "stuck": kind, "reason": reason}
+    if page and page.get("url"):
+        out.update(page=page, options=[DONE, SKIP, CANCEL])
+    return out
 
 
 def _norm(answer: str) -> str:
@@ -160,12 +178,17 @@ def _norm(answer: str) -> str:
 
 def choice(answer: str) -> str | None:
     """``retry``, ``skip`` or ``cancel`` for one of the offered options, else None (the user's own words)."""
-    return {TRY_AGAIN.lower(): "retry", SKIP.lower(): "skip", CANCEL.lower(): "cancel"}.get(_norm(answer))
+    return {TRY_AGAIN.lower(): "retry", DONE.lower(): "retry", SKIP.lower(): "skip", CANCEL.lower(): "cancel"}.get(_norm(answer))
 
 
-def note(reason: str, answer: str) -> str:
+def note(reason: str, answer: str, page: dict | None = None) -> str:
     """The message the model reads when the run carries on after being stuck."""
     picked = choice(answer)
+    if picked == "retry" and page:
+        return (
+            f"You stopped for a step only the user can do ({reason}). The user did it in the browser, so don't ask for it "
+            f"again. Call browser_snapshot and go on from there. If no page is open, open {page['url']} with browser_open."
+        )
     if picked == "retry":
         return f"You got stuck ({reason}). The user asked you to try again. If it fails the same way, try a different way."
     if picked == "skip":

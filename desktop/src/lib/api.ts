@@ -28,6 +28,7 @@ import type {
   BrowserProfileCreate,
   BrowserProfilePatch,
   BrowserProfiles,
+  BrowserSignIn,
   BrowserStatus,
   RecordedSkill,
   Channel,
@@ -886,6 +887,13 @@ export const api = {
     updateProfile: (name: string, patch: BrowserProfilePatch) => http.patch<BrowserProfiles>(`/api/browser/profiles/${enc(name)}`, patch),
     deleteProfile: (name: string) => http.delete<BrowserProfiles>(`/api/browser/profiles/${enc(name)}`),
     close: () => http.post<BrowserStatus>('/api/browser/close'),
+    /** You get the browser in a window and Sentient's steps wait. `run`: the paused task run it is for. */
+    takeOver: (run?: { task_id: string; run_id: string }) => http.post<BrowserStatus>('/api/browser/take-over', run ?? {}),
+    /** `done` false: you couldn't do the step Sentient asked for. */
+    handBack: (done = true) => http.post<BrowserStatus>('/api/browser/hand-back', { done }),
+    signIns: () => http.get<{ sign_ins: BrowserSignIn[] }>('/api/browser/sign-ins').then((r) => r.sign_ins),
+    signOut: (profile: string, site: string) =>
+      http.delete<{ sign_ins: BrowserSignIn[] }>('/api/browser/sign-ins', { query: { profile, site } }).then((r) => r.sign_ins),
     /** Opens a window where the user does a task once while Sentient writes down the steps (#166). */
     startRecording: (url?: string, profile?: string) => http.post<BrowserStatus>('/api/browser/recording', { ...(url ? { url } : {}), ...(profile ? { profile } : {}) }),
     saveRecording: (about: string) => http.post<RecordedSkill>('/api/browser/recording/save', { about }),

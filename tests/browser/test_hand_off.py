@@ -1,0 +1,269 @@
+"""The browser goes to the user for a step only they can do, and back (#111, #191). Real hidden browser, local site."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import http.server
+import threading
+
+import pytest
+
+from sentient.browser import service as browser_service
+from sentient.browser import signins
+from sentient.browser import tools as bt
+from sentient.tasks import stuck
+from tests.browser.conftest import make_ctx
+
+LOGIN = """<!doctype html><title>Sign in</title><h1>Sign in to the club</h1>
+<form method="post" action="/login"><label>Password <input type="password" name="p"></label><button>Sign in</button></form>"""
+
+
+class Club(http.server.BaseHTTPRequestHandler):
+    """A members page behind a sign-in that is kept in a cookie without an end date, like many sites do."""
+
+    def log_message(self, *args):
+        return
+
+    def _page(self, body: str, status: int = 200, **headers: str) -> None:
+        self.send_response(status)
+        for k, v in {"Content-Type": "text/html; charset=utf-8", **headers}.items():
+            self.send_header(k.replace("_", "-"), v)
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def do_GET(self):
+        if self.path == "/pay":
+            return self._page('<!doctype html><title>Pay</title><label>Card number <input name="cc" autocomplete="cc-number"></label>')
+        if "member=yes" in (self.headers.get("Cookie") or ""):
+            return self._page("<!doctype html><title>Members</title><h1>The next club night is on Friday</h1>")
+        if self.path == "/login":
+            return self._page(LOGIN)
+        return self._page("", 302, Location="/login")
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self._page("", 302, Location="/members", Set_Cookie="member=yes; HttpOnly; Path=/")
+
+
+@pytest.fixture
+def club():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Club)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+class Meta:
+    def __init__(self):
+        self.data: dict[str, str] = {}
+
+    async def get_meta(self, key):
+        return self.data.get(key)
+
+    async def set_meta(self, key, value):
+        self.data[key] = value
+
+
+@pytest.fixture
+def desk(browser, monkeypatch):
+    """The browser with a store; the window for the user stays hidden so none pops up during tests."""
+    launch = browser._launch_persistent
+    monkeypatch.setattr(browser, "_launch_persistent", lambda prof, headless: launch(prof, True))
+    monkeypatch.setattr(browser_service, "TURN_TICK_S", 0.05)
+    browser.app.store = Meta()
+    return browser
+
+
+def chat(desk, **kw):
+    ctx = make_ctx(desk.app)
+    ctx.channel = "desktop"
+    for k, v in kw.items():
+        setattr(ctx, k, v)
+    return ctx
+
+
+async def until(check, seconds: float = 15.0) -> None:
+    for _ in range(int(seconds / 0.05)):
+        if check():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("waited in vain")
+
+
+async def sign_in(desk) -> None:
+    """What the user does in the window."""
+    await until(lambda: desk._hold is not None and desk._hold["site"])
+    await desk._active.fill("input[type=password]", "correct horse")
+    await desk._active.click("button")
+    await desk._active.wait_for_url("**/members")
+
+
+async def test_the_user_signs_in_and_sentient_goes_on_from_there(desk, club):
+    ctx = chat(desk)
+    ctx.progress = (shown := []).append  # what the chat's card shows
+    login = await bt.browser_open.call(ctx, {"url": f"{club}/members"})
+    assert login["title"] == "Sign in" and 'browser_ask_user now with step "sign in to 127.0.0.1"' in login["sign_in"]
+    asking = asyncio.create_task(bt.browser_ask_user.call(ctx, {"step": "sign in to the club"}))
+    await sign_in(desk)
+    status = await desk.status()
+    assert status["hold"] | {"since": ""} == {"why": "sign in to the club", "site": "127.0.0.1", "asked": True, "since": ""}
+    assert status["headless"] is False and not asking.done()
+    # another step waits as well while the user has the browser
+    reading = asyncio.create_task(bt.browser_extract.call(chat(desk), {}))
+    await asyncio.sleep(0.3)
+    assert not reading.done()
+    await desk.hand_back()
+    page = await asyncio.wait_for(asking, 20)
+    assert page["ok"] and page["title"] == "Members" and "Friday" in page["text"] and "sign_in" not in page
+    assert shown[-1]["kind"] == "frame"  # a new picture, not the one of the sign-in page
+    assert "Friday" in str(await asyncio.wait_for(reading, 20))
+    assert (await desk.status())["hold"] is None
+
+    # later, after the browser closed: still signed in, although the site's cookie has no end date
+    await desk.close()
+    assert (await bt.browser_open.call(chat(desk), {"url": f"{club}/members"}))["title"] == "Members"
+
+    # Settings: the site is listed, and Sign out really signs out
+    assert [(s["profile"], s["site"]) for s in await desk.sign_ins()] == [("default", "127.0.0.1")]
+    assert await desk.sign_out("default", "127.0.0.1") == []
+    assert (await bt.browser_open.call(chat(desk), {"url": f"{club}/members"}))["title"] == "Sign in"
+    await desk.close()
+    assert (await bt.browser_open.call(chat(desk), {"url": f"{club}/members"}))["title"] == "Sign in"
+
+
+async def test_a_password_field_gives_the_user_the_browser_and_not_now_ends_the_wait(desk, club):
+    ctx = chat(desk)
+    text = (await bt.browser_open.call(ctx, {"url": f"{club}/login"}))["text"]
+    ref = text.split("] textbox")[0].rsplit("[", 1)[1]
+    typing = asyncio.create_task(bt.browser_type.call(ctx, {"ref": ref, "text": "guess"}))
+    await until(lambda: desk._hold is not None and desk._hold["site"])
+    assert await desk._active.input_value("input") == ""
+    await desk.hand_back(done=False)
+    out = await asyncio.wait_for(typing, 20)
+    assert "didn't do this step" in out["error"]
+    assert await desk.sign_ins() == []  # nobody signed in: nothing to list
+
+
+async def test_what_the_user_typed_in_a_card_field_never_reaches_the_model(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/pay"})
+    await desk.take_over()
+    await desk._active.fill("input", "4111 1111 1111 1111")
+    await desk.hand_back()
+    text = (await bt.browser_snapshot.call(ctx, {}))["text"]
+    assert "4111" not in text and "(filled in)" in text
+
+
+async def test_taking_over_keeps_the_page_and_stop_everything_ends_the_wait(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/pay"})
+    await desk.take_over()
+    assert desk._active.url == f"{club}/pay" and desk._hold["asked"] is False
+    tabs = len(desk._usable_pages(desk._context))
+    await desk.hand_back()
+    await desk.take_over()  # it is a window already: no second tab
+    assert len(desk._usable_pages(desk._context)) == tabs
+    waiting = asyncio.create_task(bt.browser_snapshot.call(ctx, {}))
+    await asyncio.sleep(0.2)
+    await desk.halt()
+    assert "hasn't handed it back" in (await asyncio.wait_for(waiting, 10))["error"]
+
+
+async def test_closing_the_window_hands_the_browser_back(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/members"})
+    asking = asyncio.create_task(bt.browser_ask_user.call(ctx, {"step": "sign in"}))
+    await sign_in(desk)
+    await until(lambda: any(c["name"] == "member" for c in desk._session_cookies.get("default", [])))
+    await desk._context.close()  # the user closes the window
+    page = await asyncio.wait_for(asking, 40)
+    assert page["ok"] and page["title"] == "Members"
+
+
+async def test_a_stopped_turn_lets_go_of_the_browser(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/members"})
+    asking = asyncio.create_task(bt.browser_ask_user.call(ctx, {"step": "sign in"}))
+    await until(lambda: desk._hold is not None and desk._hold["site"])
+    asking.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await asking
+    assert desk._hold is None
+
+    # also when it is stopped while the window has only just opened
+    opened, publish = asyncio.Event(), desk._publish_status
+
+    async def slow():
+        if desk._hold is not None and desk._hold["site"]:
+            opened.set()
+            await asyncio.sleep(5)
+        await publish()
+
+    desk._publish_status = slow
+    asking = asyncio.create_task(bt.browser_ask_user.call(ctx, {"step": "sign in"}))
+    await asyncio.wait_for(opened.wait(), 20)
+    asking.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await asking
+    assert desk._hold is None
+
+
+async def test_a_task_or_a_phone_chat_never_opens_a_window(desk, club):
+    page = {"url": f"{club}/login", "profile": "default"}
+    task = chat(desk)
+    task.extra["task_id"] = "t1"
+    assert (await bt.browser_open.call(task, {"url": page["url"]}))["page"] == page  # tasks/stuck.py pauses the run there
+    out = await bt.browser_ask_user.call(task, {"step": "sign in to the club"})
+    assert out["needs_user"] == "sign in to the club" and out["page"] == page and desk._hold is None
+    phone = await bt.browser_ask_user.call(chat(desk, channel="telegram"), {"step": "sign in to the club"})
+    assert "Take over" in phone["error"] and desk._hold is None
+    assert (await bt.browser_ask_user.call(chat(desk, origin="proactive"), {"step": "sign in"}))["page"] == page and desk._hold is None
+
+    # the paused run remembers the page: the card opens it, and handing back answers the run
+    pending = stuck.pending("blocked", "sign in to the club", page)
+    assert pending["options"] == ["Continue", "Skip this step", "Cancel"] and pending["page"] == page
+    done = []
+
+    class Tasks:
+        async def user_step_done(self, *run):
+            done.append(run)
+
+    desk.app.tasks = Tasks()
+    await desk.close()
+    await desk.take_over(run=("t1", "r1"), page=page)
+    assert desk._active.url == page["url"]
+    await desk.hand_back()
+    await until(lambda: done == [("t1", "r1")])
+
+
+async def test_a_picture_that_never_comes_does_not_hold_up_the_work(desk, club, monkeypatch):
+    class Stuck:
+        async def send(self, *args):
+            await asyncio.Event().wait()
+
+        detach = send
+
+    async def session(page):
+        return Stuck()
+
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/pay"})
+    monkeypatch.setattr(browser_service, "PICTURE_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(desk._context, "new_cdp_session", session)
+    page = await asyncio.wait_for(bt.browser_open.call(ctx, {"url": f"{club}/login"}), 20)
+    assert page["title"] == "Sign in"
+
+
+@pytest.mark.parametrize("url, site", [
+    ("https://login.example.com/a", "example.com"), ("https://www.shop.co.uk", "shop.co.uk"), ("https://irctc.co.in", "irctc.co.in"),
+    ("http://127.0.0.1:80/", "127.0.0.1"), ("http://localhost:3000", "localhost"), ("about:blank", ""), ("", ""),
+])
+def test_site_of(url, site):
+    assert signins.site_of(url) == site
+
+
+def test_a_cookie_belongs_to_its_site_only():
+    assert signins.covers("example.com", ".example.com") and signins.covers("example.com", "login.example.com")
+    assert not signins.covers("example.com", "notexample.com")

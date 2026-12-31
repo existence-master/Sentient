@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 
+from sentient.llm.events import ToolResultEvent
 from sentient.llm.provider import StreamChunk, ToolCall
 from sentient.tasks import executor, stuck
 from sentient.tools.base import Risk, Tool, ToolContext, ToolPlugin, tool
@@ -225,6 +226,42 @@ async def test_a_step_only_the_user_can_do_gets_stuck_at_once(make_app):
     assert "The user replied: I signed in myself, carry on" in last["content"]
 
 
+async def test_a_browser_step_for_the_user_goes_on_when_they_hand_the_browser_back(make_app):
+    page = {"url": "https://club.example/login", "profile": "default"}
+
+    @tool("browser_look", risk=Risk.read)
+    async def look(ctx: ToolContext) -> dict:
+        """Look at the page."""
+        return {"error": "Only the user can do this.", "needs_user": "sign in to club.example", "page": page}
+
+    llm = FakeProvider(replies=[call("browser_look", 1), "The next night is on Friday."], json_replies=[dict(RESULT)])
+    app = await make_app(llm)
+    task_id = await start_task(app, look)
+    run = (await app.tasks.get(task_id))["runs"][-1]
+    question = run["pending_question"]
+    assert question["page"] == page and question["options"] == ["Continue", "Skip this step", "Cancel"]
+    assert "I need you for this step: sign in to club.example" in question["question"]
+    [note] = [n for n in await app.notifications.list() if n["payload"].get("event") == "question"]
+    assert note["title"].endswith("needs you") and "in the browser on your computer" in note["message"]
+    assert await app.tasks.step_page(task_id, run["run_id"]) == {**page, "reason": "sign in to club.example"}
+    assert await app.tasks.step_page("another", run["run_id"]) is None
+
+    # what the browser does when the user hands it back
+    app.browser._hold = {"why": "", "site": "", "asked": False, "since": ""}
+    app.browser._hold_run = (task_id, run["run_id"])
+    await app.browser.hand_back()
+    await until_status(app, task_id, "completed")
+    last = stream_calls(llm)[1]["messages"][-1]
+    assert "The user did it in the browser" in last["content"] and page["url"] in last["content"]
+    assert await app.tasks.step_page(task_id, run["run_id"]) is None
+
+
+async def until_status(app, task_id: str, status: str) -> None:
+    async with asyncio.timeout(20):
+        while (await app.tasks.get(task_id))["status"] != status:
+            await asyncio.sleep(0.02)
+
+
 async def test_a_crash_inside_sentient_still_tells_the_user(make_app, monkeypatch):
     def boom(run):
         raise RuntimeError("broken")
@@ -260,4 +297,12 @@ def test_a_person_check_on_a_page_is_a_step_only_the_user_can_do():
     page = {"url": "https://example.com", "title": "Just a moment", "text": "Verify you are human by completing this."}
     assert stuck.blocked_reason("browser_snapshot", page) == "the site wants proof that you're a person (a CAPTCHA)"
     assert stuck.blocked_reason("web_fetch", page) is None  # only the browser's own pages
+    login = {"url": "https://login.club.example/a", "title": "Sign in", "sign_in": "This page wants the user to sign in."}
+    assert stuck.blocked_reason("browser_open", login) == "sign in to club.example"
+    assert stuck.blocked_reason("web_fetch", login) is None  # a page the run came across: it may do without
+    asked = {**login, "page": {"url": login["url"], "profile": "default"}}  # the user's own address, open in the browser
+    assert stuck.blocked_reason("web_fetch", asked) == "sign in to club.example"
+    watch = stuck.Watch(None, stall_s=60, error_limit=3)
+    watch.see(ToolResultEvent(call_id="c1", name="web_fetch", result=asked))
+    assert watch.reason and watch.page == asked["page"]
     assert stuck.blocked_reason("browser_snapshot", {"title": "Menu", "text": "Book a table"}) is None

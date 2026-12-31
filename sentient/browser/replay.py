@@ -240,8 +240,8 @@ class Replay:
         if any(e.get("type") == "password" for e in self.service.snapshot_elements()):
             site = step.get("site") or "this site"
             raise _Stop({
-                "error": f"Step {number} needs the user to be signed in to {site}, and the page asks for a password. Ask them "
-                         "to click 'Open browser' in Sentient, sign in there and tell you to continue.",
+                "error": f"Step {number} needs the user to be signed in to {site}, and the page asks for a password. "
+                         "Call browser_ask_user so they can sign in.",
                 "needs_user": f"{site} asks you to sign in", "step": number, "then": self._go_on(number - 1),
             })
 

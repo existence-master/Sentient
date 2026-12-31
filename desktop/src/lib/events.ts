@@ -290,6 +290,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
     live.onDomain('browser.updated', (e) => {
       qc.setQueryData(browserKeys.status, e.data)
       void qc.invalidateQueries({ queryKey: browserKeys.profiles })
+      void qc.invalidateQueries({ queryKey: browserKeys.signIns })
     })
   )
   offs.push(live.onDomain('browser.frame', (e) => useBrowserView.getState().setFrame(e.data)))

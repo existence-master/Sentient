@@ -12,12 +12,14 @@ from typing import Any
 
 from sentient.browser import replay
 from sentient.browser.service import BrowserError, _friendly_playwright_error, service_from
-from sentient.tools.base import Risk, Tool, ToolContext, ToolPlugin, tool
+from sentient.tools.base import SIGN_IN_KEY, Risk, Tool, ToolContext, ToolPlugin, tool
 
 SAFETY = (
     " Never type passwords, card numbers or one-time codes and never complete a purchase, payment or post without "
-    "the user's approval: when a site needs signing in, ask the user to click 'Open browser' and sign in themselves."
+    "the user's approval: when a site needs signing in, call browser_ask_user so the user signs in themselves."
 )
+# chats where the user sits at this computer and sees the browser window
+_AT_THE_COMPUTER = ("desktop", "voice")
 
 
 def _risk(kind: str, arguments: dict | None, ctx: Any) -> Risk | None:
@@ -58,7 +60,14 @@ def btool(name: str, *, risk: Risk, risk_kind: str | None = None):
         @functools.wraps(fn)
         async def safe(ctx: ToolContext, **kwargs: Any) -> Any:
             try:
-                return await fn(ctx, **kwargs)
+                service = service_from(ctx)
+                if not await service.wait_for_user(ctx):
+                    return {"error": "The user has the browser and hasn't handed it back. Go on without it, or say so."}
+                result = await fn(ctx, **kwargs)
+                why = result.get("needs_user") if isinstance(result, dict) else None
+                if not why and isinstance(result, dict) and result.get(SIGN_IN_KEY) and "task_id" in (ctx.extra or {}):
+                    result["page"] = service.stopped_for_user()  # a task pauses here (tasks/stuck.py)
+                return await _users_turn(service, ctx, result, str(why)) if why else result
             except BrowserError as exc:
                 return {"error": str(exc)}
             except Exception as exc:
@@ -79,6 +88,20 @@ def btool(name: str, *, risk: Risk, risk_kind: str | None = None):
         return t
 
     return wrap
+
+
+async def _users_turn(service: Any, ctx: ToolContext, result: dict, why: str) -> dict:
+    """A step only the user can do. In a chat at the computer they get the browser and Sentient waits; a task pauses
+    (tasks/stuck.py) and its card opens the browser; from a phone the answer says where to do it."""
+    page = service.stopped_for_user()
+    if "task_id" in (ctx.extra or {}) or ctx.origin != "user":
+        return {**result, "page": page} if page else result
+    if ctx.channel not in _AT_THE_COMPUTER:
+        return {**result, "error": f"Only the user can do this step ({why}), at the computer Sentient runs on: in Sentient, "
+                                   "open the Browser panel and press Take over. Tell them that and stop here."}
+    page = await service.ask_user(ctx, why)
+    # a replay (#166) says how to go on after the step
+    return {**page, "then": result["then"]} if result.get("then") and page.get("ok") else page
 
 
 @btool("browser_open", risk=Risk.read)
@@ -234,6 +257,16 @@ browser_replay.risk_fn = _replay_risk  # type: ignore[attr-defined]
 browser_replay.exfiltrates = lambda arguments, ctx: _shown_skill((arguments or {}).get("skill"), ctx) is not None
 
 
+@btool("browser_ask_user", risk=Risk.read)
+async def browser_ask_user(ctx: ToolContext, step: str) -> dict:
+    """Give the user the browser for a step only they can do on the page that is open now: signing in, a one-time code,
+    a CAPTCHA, card details. Sentient shows them the window, waits until they are done and returns the page after it.
+    `step` says what to do in a few words, for example "sign in to example.com"."""
+    if not service_from(ctx).running:
+        return {"error": "No page is open. Open the site with browser_open first."}
+    return {"error": "Only the user can do this step.", "needs_user": " ".join(str(step or "").split())[:160] or "do the next step on this page"}
+
+
 @btool("browser_close", risk=Risk.read)
 async def browser_close(ctx: ToolContext) -> dict:
     """Close the browser when you are done with websites. It reopens automatically when needed."""
@@ -262,5 +295,5 @@ class BrowserPlugin(ToolPlugin):
     tools = [
         browser_open, browser_snapshot, browser_click, browser_type, browser_select, browser_press,
         browser_scroll, browser_back, browser_tabs, browser_switch_tab, browser_extract, browser_screenshot,
-        browser_replay, browser_close,
+        browser_replay, browser_ask_user, browser_close,
     ]

@@ -18,6 +18,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
+import { YourTurnBar } from '@/features/browser/YourTurn'
 import { TitleBar } from '@/components/shell/TitleBar'
 import { Alert, Button, IconButton, Input, Kbd, ProgressBar, SegmentedControl, Skeleton, StatusDot, Tooltip, type Tone } from '@/components/ui'
 import { useHotkey } from '@/hooks/useHotkey'
@@ -142,6 +143,9 @@ export function VoiceMode() {
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-bg">
       <TitleBar minimal />
+      <div className="relative z-10">
+        <YourTurnBar />
+      </div>
       <Backdrop state={live ? state : 'idle'} />
 
       <header className="relative z-10 flex items-center gap-3 px-6 pb-2 pt-1">
