@@ -195,6 +195,7 @@ export const LABELS: Record<string, FieldLabel> = {
     options: { raw: 'Exactly as heard', tidy: 'Tidy: drop um and uh, fix punctuation', polish: 'Polish with the fast model' }
   },
   'voice.dictation.language': { label: 'Language I dictate in', placeholder: 'Same as speech recognition', description: "A language code such as en or de, or 'auto' to detect it." },
+  'meetings.max_hours': { label: 'Stop a recording after', unit: 'h', description: 'In case you forget to press Stop.' },
   'voice.dictation.stop_after_silence_s': { label: 'Stop dictating after a pause of', unit: 's', description: '0 waits for you to press the shortcut again.' },
   'voice.dictation.speak_replies': { label: 'Read answers aloud after push to talk' },
   // knowing you
@@ -362,6 +363,13 @@ export function schemaMatches(section: string, root: JsonSchema | undefined, que
   return collectGroups(section, root).some((g) => g.fields.some((f) => `${f.label} ${f.description ?? ''} ${f.path}`.toLowerCase().includes(q)))
 }
 
+/** "No matching settings here." once for a page with several `quiet` forms, when none of these sections has a match. */
+export function NoMatches({ query, sections }: { query: string; sections: string[] }) {
+  const schema = useConfigSchema()
+  if (!query.trim() || !schema.data || sections.some((s) => schemaMatches(s, schema.data, query.trim()))) return null
+  return <p className="px-1 text-sm text-fg-subtle">No matching settings here.</p>
+}
+
 export function SchemaForm({
   section,
   title,
@@ -369,7 +377,8 @@ export function SchemaForm({
   filter = '',
   exclude = [],
   include,
-  footer
+  footer,
+  quiet = false
 }: {
   section: string
   title?: ReactNode
@@ -379,6 +388,8 @@ export function SchemaForm({
   /** Only these field paths (in schema order); fields missing from the schema are skipped. */
   include?: string[]
   footer?: ReactNode
+  /** Say nothing when the search finds nothing: `NoMatches` does that for the whole page. */
+  quiet?: boolean
 }) {
   const schema = useConfigSchema()
   const editor = useConfigEditor()
@@ -405,7 +416,7 @@ export function SchemaForm({
     .filter((g) => g.fields.length)
 
   if (!groups.length) {
-    return q ? <p className="px-1 text-sm text-fg-subtle">No matching settings here.</p> : null
+    return q && !quiet ? <p className="px-1 text-sm text-fg-subtle">No matching settings here.</p> : null
   }
 
   return (

@@ -34,7 +34,7 @@ function friendly(err: unknown): MicError {
  * Opens the mic with echo cancellation, noise suppression and AGC, and streams
  * 16 kHz PCM16 frames to `onFrame`. Uses an AudioWorklet; falls back to a ScriptProcessor.
  */
-export async function startMic(onFrame: (pcm: ArrayBuffer, level: number) => void): Promise<MicCapture> {
+export async function startMic(onFrame: (pcm: ArrayBuffer, level: number) => void, onLost?: () => void): Promise<MicCapture> {
   if (!navigator.mediaDevices?.getUserMedia) throw new MicError('This window has no microphone support.', 'unsupported')
   let stream: MediaStream
   try {
@@ -44,7 +44,15 @@ export async function startMic(onFrame: (pcm: ArrayBuffer, level: number) => voi
   } catch (err) {
     throw friendly(err)
   }
+  return streamPcm(stream, onFrame, onLost)
+}
 
+/**
+ * Streams the sound of `stream` as 16 kHz PCM16 frames. Its tracks are stopped by `stop()`; `onLost` is called when the
+ * sound ends by itself (the microphone was unplugged).
+ */
+export async function streamPcm(stream: MediaStream, onFrame: (pcm: ArrayBuffer, level: number) => void, onLost?: () => void): Promise<MicCapture> {
+  if (onLost) stream.getAudioTracks().forEach((t) => t.addEventListener('ended', onLost, { once: true }))
   const ctx = new AudioContext({ latencyHint: 'interactive' })
   if (ctx.state === 'suspended') await ctx.resume().catch(() => undefined)
   const source = ctx.createMediaStreamSource(stream)

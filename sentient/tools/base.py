@@ -99,7 +99,7 @@ def bind_call(sink: ProgressSink | None, call_id: str, name: str) -> contextvars
 # A run without memory (``ToolContext.memory_allowed`` False) is never offered them and they refuse to run (#154, #525).
 MEMORY_TOOLS = frozenset({
     "memory_recall", "memory_search_by_source", "memory_search_history", "history_semantic_search",
-    "history_time_search", "user_model_ask", "memory_forget",
+    "history_time_search", "user_model_ask", "memory_forget", "meeting_search", "meeting_read",
 })
 MEMORY_OFF_ERROR = "This chat doesn't use what Sentient knows about the user. Answer from this chat alone."
 

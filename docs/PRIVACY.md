@@ -33,6 +33,7 @@ service name `sentient`.
 | Pair a **phone or glasses** | Traffic stays on your home network, encrypted. This is off until you turn it on. |
 | Create a **webhook** | Whoever has its secret link can start the tasks you attached to it. |
 | Use **push to talk or dictation** (global shortcuts) | Your speech is turned into text on this computer, even if you chose a cloud service for voice chats. The recording is kept only in memory and is gone once it is transcribed. Push to talk sends the text to Sentient like a typed message. Dictation leaves your computer only when you pick "Polish" in Settings > Voice: then the text goes to your fast model (to the cloud if that model is a cloud one). To type your words, Sentient puts them on the clipboard for a moment, presses paste, and puts back what you had copied; a clipboard history (such as Windows' Win+V) may keep a copy. |
+| **Record a meeting** | Your microphone and, on Windows, the sound this computer plays are turned into text on this computer (on macOS and Linux only the microphone is recorded for now), even if you chose a cloud service for voice chats, and never saved. To write the notes, the text goes to the model you chose for chats; the window that starts the recording names it, says if it runs here, and names any cloud model you set as its backup. |
 | Turn on the **terminal** | Commands run on your computer as you, so a command you approve can reach the internet (for example `git push`) or change files outside the folders you allowed. Off until you turn it on. |
 
 ## Safety rails

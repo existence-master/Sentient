@@ -89,6 +89,10 @@ TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
         "note", "notes", "my notes", "obsidian", "vault", "journal", "diary", "wrote down", "written down", "jotted",
         "documents", "my docs", "my files", "my folder", "meeting notes", "according to my",
     ),
+    "meeting_": (
+        "meeting", "meetings", "the call", "standup", "agreed", "agree on", "discussed", "decided", "action item",
+        "action items",
+    ),
     "terminal_": (
         "terminal", "command", "commands", "command line", "shell", "powershell", "bash", "git", "npm", "pip",
         "compile", "run the tests", "my repo", "repository",

@@ -1333,6 +1333,14 @@ class BackupsConfig(BaseModel):
     )
 
 
+class MeetingsConfig(BaseModel):
+    """Meeting notes: calls recorded on this computer when you press Record (owner: meetings, #160)."""
+
+    max_hours: float = Field(
+        4, ge=0.25, le=12, description="A recording that was left on stops by itself after this many hours.",
+    )
+
+
 class FoldersConfig(BaseModel):
     """Folders and Obsidian vaults the user added as searchable notes (owner: folders, #176). The folders themselves
     are kept in the database (``GET /api/folders``), since each has its own index and status."""
@@ -1411,4 +1419,5 @@ class SentientConfig(BaseModel):
     dreaming: DreamingConfig = Field(default_factory=DreamingConfig)
     backups: BackupsConfig = Field(default_factory=BackupsConfig)
     folders: FoldersConfig = Field(default_factory=FoldersConfig)
+    meetings: MeetingsConfig = Field(default_factory=MeetingsConfig)
     ui: UIConfig = Field(default_factory=UIConfig)

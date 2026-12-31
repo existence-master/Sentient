@@ -18,6 +18,7 @@ import {
   IconSparkles,
   IconSpy,
   IconSun,
+  IconUsers,
   type Icon
 } from '@tabler/icons-react'
 import { Command } from 'cmdk'
@@ -142,6 +143,9 @@ function PaletteBody({ close }: { close: () => void }) {
           </Item>
           <Item icon={IconActivity} onSelect={() => go('/activity')} keywords={['timeline', 'history', 'log', 'what did it do']}>
             Activity
+          </Item>
+          <Item icon={IconUsers} onSelect={() => go('/meetings')} keywords={['call', 'record', 'transcript', 'minutes', 'notes']}>
+            Meetings
           </Item>
           <Item icon={IconBrain} onSelect={() => go('/memory')}>
             Memory

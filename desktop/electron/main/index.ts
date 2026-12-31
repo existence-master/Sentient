@@ -6,6 +6,7 @@
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   ipcMain,
   nativeTheme,
@@ -327,6 +328,19 @@ function installSecurity(): void {
       return
     }
     callback(['notifications', 'clipboard-sanitized-write', 'fullscreen'].includes(permission))
+  })
+  // Meeting notes (#160): the sound this computer plays, only for the app's own window. The system gives it together
+  // with a picture of a screen; the renderer drops that picture before reading a frame (features/meetings/recorder.ts).
+  ses.setDisplayMediaRequestHandler((request, callback) => {
+    const ours = win && !win.isDestroyed() && request.frame === win.webContents.mainFrame
+    if (!ours || !request.audioRequested || process.platform !== 'win32') {
+      callback({})
+      return
+    }
+    desktopCapturer
+      .getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
+      .then(([screen]) => callback(screen ? { video: screen, audio: 'loopback' } : {}))
+      .catch(() => callback({}))
   })
   ses.setPermissionCheckHandler((_wc, permission) =>
     ['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen'].includes(permission)

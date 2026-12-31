@@ -21,7 +21,7 @@ import { useSpeak, useSpeechPack, useVoicePrepare, useVoiceStatus } from '@/hook
 import { errorMessage, isNotImplemented } from '@/lib/api'
 import type { VoicePrivacy } from '@/lib/types'
 import { relativeTime } from '@/lib/utils'
-import { SchemaForm } from '../SchemaForm'
+import { NoMatches, SchemaForm } from '../SchemaForm'
 import type { SectionProps } from '../SettingsPage'
 import { WAKE_KEYS, WakeWordSection } from './AbilitySections'
 import { ApprovalGrantsSection } from './ApprovalGrants'
@@ -256,7 +256,9 @@ export function VoiceSection({ query }: SectionProps) {
       {status.data?.privacy && <VoicePrivacyCard privacy={status.data.privacy} />}
       <WakeWordSection query={query} />
       <DictationSection query={query} />
-      <SchemaForm section="voice" title="Voice settings" filter={query} exclude={[...WAKE_KEYS, ...DICTATION_KEYS]} />
+      <SchemaForm section="voice" title="Voice settings" filter={query} exclude={[...WAKE_KEYS, ...DICTATION_KEYS]} quiet />
+      <SchemaForm section="meetings" title="Meetings" filter={query} quiet />
+      <NoMatches query={query} sections={['voice', 'meetings']} />
     </div>
   )
 }
