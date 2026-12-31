@@ -62,6 +62,12 @@ export function useBrowserActions() {
     close: useMutation({
       mutationFn: () => previewOr(api.browser.close, () => ({ ...previewBrowser(), running: false, tabs: [] })),
       onSuccess
+    }),
+    startRecording: useMutation({ mutationFn: ({ url, profile }: { url?: string; profile?: string }) => api.browser.startRecording(url, profile), onSuccess }),
+    discardRecording: useMutation({ mutationFn: () => api.browser.discardRecording(), onSuccess }),
+    saveRecording: useMutation({
+      mutationFn: (about: string) => api.browser.saveRecording(about),
+      onSettled: () => void qc.invalidateQueries({ queryKey: browserKeys.status })
     })
   }
 }

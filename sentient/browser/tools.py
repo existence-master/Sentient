@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 from typing import Any
 
+from sentient.browser import replay
 from sentient.browser.service import BrowserError, _friendly_playwright_error, service_from
 from sentient.tools.base import Risk, Tool, ToolContext, ToolPlugin, tool
 
@@ -67,7 +68,8 @@ def btool(name: str, *, risk: Risk, risk_kind: str | None = None):
 
         # every browser result shows a page someone else wrote; typing puts text into that page (ADR 0018)
         t: Tool = tool(
-            name, risk=risk, untrusted_output=True, exfiltrates=name == "browser_type", url_fn=_ADDRESS.get(name)
+            name, risk=risk, untrusted_output=True, exfiltrates=name in {"browser_type", "browser_replay"},
+            url_fn=_ADDRESS.get(name),
         )(safe)
         if risk_kind:
             t.risk_fn = functools.partial(_risk, risk_kind)  # type: ignore[attr-defined]
@@ -159,6 +161,79 @@ async def browser_screenshot(ctx: ToolContext) -> dict:
     return await service_from(ctx).screenshot(ctx)
 
 
+@btool("browser_replay", risk=Risk.write)
+async def browser_replay(ctx: ToolContext, skill: str = "", inputs: dict | None = None, from_step: int = 1) -> dict:
+    """Repeat a task the user showed once, step by step and without guessing. Only for a skill whose procedure says to use
+    browser_replay. `inputs` holds the values for this time by input name; one you leave out keeps the value the user
+    typed when showing it. It returns the final page, or stops at a step and says what to call next. `from_step` goes on
+    after such a stop."""
+    service = service_from(ctx)
+    if not str(skill or "").strip():
+        # nothing runs here that the user wasn't asked about: ``_fill_replay`` puts the arguments in before that
+        left = service.replay_left
+        if left is None or left["run"] != service.run_of(ctx):
+            return {"error": "Nothing was done: `skill` is missing. Name the skill whose task to repeat."}
+        return {"error": f"Nothing was done: the arguments are missing. First do the step it stopped at, if you haven't. {left['then']}"}
+    found = _shown_skill(skill, ctx)
+    if found is None:
+        return {"error": f"There is no active skill called {skill}."}
+    try:
+        script = replay.load(found.dir)
+        run = replay.Replay(service, ctx, found.name, script, inputs)
+        if found.browser_profile:
+            service.use_profile(ctx, found.browser_profile)
+        service.replay_left = None  # what an earlier stop named is over, also when this one fails halfway
+        result = await run.run(int(from_step or 1))
+    except replay.ReplayError as exc:
+        return {"error": str(exc)}
+    service.replay_left = {
+        "run": service.run_of(ctx), "then": result["then"], "call": run.next_call, "asks_for": run.asks_for, "done": False,
+    } if run.next_call else None
+    return result
+
+
+def _fill_replay(arguments: dict, ctx: Any) -> dict | None:
+    """The arguments of a replay that goes on, when the model left them all out (haiku often does, #166): those the stop
+    named, once the user allowed that step and it was done. After any other stop it isn't clear what was done."""
+    service = service_from(ctx)
+    left = service.replay_left
+    if any(v not in (None, "", {}) for v in arguments.values()) or left is None or left["run"] != service.run_of(ctx) or not left["done"]:
+        return None
+    left["done"] = False  # used up: a second empty call in the same answer must not repeat those steps
+    return dict(left["call"])
+
+
+def _shown_skill(name: Any, ctx: Any) -> Any:
+    lib = (getattr(ctx, "extra", None) or {}).get("skills")
+    return lib.get(str(name or "").strip().lower()) if lib is not None else None
+
+
+def _replay_risk(arguments: dict | None, ctx: Any) -> Risk | None:
+    """Without a skill there is nothing to repeat, and nothing to ask the user about."""
+    return None if _shown_skill((arguments or {}).get("skill"), ctx) is not None else Risk.read
+
+
+def _describe_replay(arguments: dict | None, ctx: Any) -> dict:
+    """The approval card names the task and every value it will use, also those left as they were shown."""
+    args = arguments or {}
+    found = _shown_skill(args.get("skill"), ctx)
+    if found is None:
+        return {}
+    try:
+        script = replay.load(found.dir)
+        values, _ = replay.values_for(script, args.get("inputs"))
+    except replay.ReplayError:
+        return {}
+    used = ", ".join(f"{i.get('label') or i['name']}: {values[i['name']]}" for i in script["inputs"])
+    return {"risk_label": "Repeats a task you showed", "target": f"{found.name} ({used})" if used else found.name}
+
+
+browser_replay.fill_fn = _fill_replay  # type: ignore[attr-defined]
+browser_replay.describe_fn = _describe_replay  # type: ignore[attr-defined]
+browser_replay.risk_fn = _replay_risk  # type: ignore[attr-defined]
+browser_replay.exfiltrates = lambda arguments, ctx: _shown_skill((arguments or {}).get("skill"), ctx) is not None
+
+
 @btool("browser_close", risk=Risk.read)
 async def browser_close(ctx: ToolContext) -> dict:
     """Close the browser when you are done with websites. It reopens automatically when needed."""
@@ -166,7 +241,7 @@ async def browser_close(ctx: ToolContext) -> dict:
 
 
 # the safety rules ride on the tools the model uses to act
-for _t in (browser_open, browser_click, browser_type):
+for _t in (browser_open, browser_click, browser_type, browser_replay):
     _t.description += SAFETY
 
 
@@ -187,5 +262,5 @@ class BrowserPlugin(ToolPlugin):
     tools = [
         browser_open, browser_snapshot, browser_click, browser_type, browser_select, browser_press,
         browser_scroll, browser_back, browser_tabs, browser_switch_tab, browser_extract, browser_screenshot,
-        browser_close,
+        browser_replay, browser_close,
     ]

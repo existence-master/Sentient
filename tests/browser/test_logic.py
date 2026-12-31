@@ -38,6 +38,12 @@ def test_type_and_press_risk():
     assert safety.press_risk("Enter", {"name": "Comment"}) == Risk.send
     assert safety.press_risk("ArrowDown", {"name": "Comment"}) == Risk.write
     assert safety.press_risk("Enter", None) == Risk.write
+    delete = {"role": "button", "tag": "button", "name": "Delete"}
+    assert safety.press_risk("Enter", delete) == safety.press_risk(" ", delete) == safety.press_risk("Space", delete) == Risk.send
+    assert safety.press_risk("Enter", {"role": "a", "tag": "a", "name": "Buy now"}) == Risk.send
+    assert safety.press_risk("Tab", delete) == Risk.write
+    search = {"role": "input", "tag": "input", "type": "text", "name": "Search orders to delete"}
+    assert safety.press_risk("Enter", search) == safety.press_risk("Space", search) == Risk.write
 
 
 # ----------------------------------------------------------------------------- sensitive fields

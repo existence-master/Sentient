@@ -28,6 +28,7 @@ import re
 import shutil
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from sentient.evolution import prompts
 from sentient.evolution.log import log_event
@@ -106,6 +107,11 @@ def _names(value: Any) -> list[str]:
         if name and name not in out:
             out.append(name)
     return out
+
+
+def _short(text: str, limit: int = 80) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _error_lines(value: Any, limit: int = 5) -> list[str]:
@@ -653,6 +659,95 @@ class EvolutionService(Service):
         )
         return {"name": name, "description": description, "verdict": vetting["verdict"],
                 "references": [r.path for r in refs], "kind": src.kind, "where": src.where}
+
+    # ------------------------------------------------------------------ learning from being shown (#166)
+    async def skill_from_recording(self, recording: Any, *, about: str = "") -> dict:
+        """A skill in pending from a workflow the user showed in the browser: its ``replay.json`` holds the steps, the
+        SKILL.md says when and how to replay them. The model only names it, and sees the steps without the values the
+        user typed; without a usable answer the site's name does. The words of the steps are the website's, so the draft
+        gets the safety check of skills from outside. Raises ``LearnError`` when nothing useful was recorded."""
+        from sentient.agent.prompt import mark_outside
+        from sentient.browser.record import step_text
+        from sentient.browser.replay import FILE
+        from sentient.skills import learn, vet
+
+        lib = self.app.skills
+        script = recording.script()
+        steps, inputs = script["steps"], script["inputs"]
+        if not any(s["do"] in {"click", "type", "choose", "check", "press"} for s in steps):
+            raise learn.LearnError("Sentient didn't see any steps to repeat. Press Show a task again, and do the task in the "
+                                   "window that opens.")
+        site = (urlsplit(script["start_url"]).hostname or "a website").removeprefix("www.")
+        about = " ".join(about.split())[:300]
+        lines = [step_text(s) for s in steps]
+        # what the user typed isn't for the model that names the skill, and an address can hold a search
+        named = [f"Open {urlsplit(s['url']).hostname}" if s["do"] == "open" else line for s, line in zip(steps, lines, strict=True)]
+        raw: Any = {}
+        try:
+            raw = await self.app.llm.complete_json("fast", [
+                {"role": "system", "content": prompts.RECORDING_SYSTEM},
+                {"role": "user", "content": prompts.RECORDING_USER.format(
+                    about=f"The user says it is for: {about}\n" if about else "", site=site,
+                    inputs=", ".join(i["label"] for i in inputs) or "nothing",
+                    steps=mark_outside("\n".join(f"{n}. {line}" for n, line in enumerate(named, 1)), site))},
+            ])
+        except Exception as exc:
+            log.warning("naming a recorded skill failed, using the site's name: %s", exc)
+        raw = raw if isinstance(raw, dict) else {}
+
+        def said(key: str, limit: int) -> str:
+            return " ".join(str(raw.get(key) or "").split())[:limit] if isinstance(raw.get(key), str) else ""
+
+        title = said("title", 80) or about[:80] or f"Task on {site}"
+        description = said("description", 300) or (f"{about}. " if about else "") + f"Repeats a task the user showed on {site}."
+        base = next((n for n in (slugify(said("name", 64)), slugify(title), slugify(site)) if valid_name(n)), "shown-task")
+        name, n = base, 1
+        while lib.get_any(name) or (lib.pending_dir / name).exists():
+            n += 1
+            name = f"{base[:58]}-{n}"
+        when = raw.get("when_to_use")
+        when = [" ".join(str(w).split())[:200] for w in when if str(w).strip()][:4] if isinstance(when, list) else []
+        call = f'`browser_replay` with skill "{name}"'
+        if inputs:
+            call += " and inputs " + json.dumps({i["name"]: f"<{i['label']}>" for i in inputs}, ensure_ascii=False)
+        needs = [f"- `{i['name']}`: {i['label']}. When shown it was {json.dumps(_short(i['example']), ensure_ascii=False)}."
+                 for i in inputs] or ["- Nothing changes from one time to the next."]
+        body = "\n".join([
+            f"# {title}", "", "## When to use", *[f"- {w}" for w in when or [description]], "",
+            "## Inputs and access", *needs, f"- The web browser, signed in to {site} if it needs that.", "",
+            "## Procedure",
+            f"1. Call {call}. It repeats the recorded steps by itself. Fill in every input from the request; ask the user "
+            "for one you can't tell.",
+            "2. If it pauses before a step that buys, sends or deletes, call the tool it names, which asks the user. Then go "
+            "on the way it says.",
+            "3. If it stops because the page is different, do that step with `browser_snapshot`, `browser_click` and "
+            "`browser_type`, then go on the way it says.", "",
+            "The recorded steps:", "", *[f"- {line}" for line in lines], "",
+            "## Verification", "- `browser_replay` returned `done`, and the page it shows has what the user asked for.", "",
+            "## Output", "- Tell the user what the last page says, in a sentence or two.", "",
+            "## Approval", "- Normal tool approval rules. The replay never buys, sends or deletes by itself.",
+        ])
+        path = lib.write(name, description, body, author="assistant", tags=["browser", "shown"],
+                         requires_tools=["browser"], pending=True,
+                         browser_profile=recording.profile)  # "default" too, or it would run in the chat's profile
+        folder = path.parent
+        try:
+            (folder / FILE).write_text(json.dumps(script, indent=1, ensure_ascii=False), encoding="utf-8")
+            vetting = vet.vet_folder(folder, source="shown", origin=script["start_url"])
+            await vet.record_import(self.app.store, name, vetting)
+            await lib.record_patch(name, "pending_review", self.app.store)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            with contextlib.suppress(Exception):
+                await vet.forget(self.app.store, name)
+            raise
+        await log_event(self.app.store, "skill_learned", {
+            "name": name, "pending": True, "reason": f"You showed it on {site}", "source": "shown",
+            "origin": script["start_url"], "verdict": vetting["verdict"], "steps": len(steps), "via": "app",
+        })
+        self.app.bus.publish("skill.updated", {"name": name, "state": "pending_review"})
+        return {"name": name, "description": description, "verdict": vetting["verdict"], "steps": lines,
+                "inputs": inputs, "warnings": recording.warnings}
 
     # ------------------------------------------------------------------ repair during use
     async def handle_repair_event(self, event: dict) -> list[str]:

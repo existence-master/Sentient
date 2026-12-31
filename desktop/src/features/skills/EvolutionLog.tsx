@@ -158,7 +158,7 @@ function Entry({ entry, onOpenSkill }: { entry: EvolutionLogEntry; onOpenSkill: 
     case 'skill_learned':
       title = (
         <>
-          Sentient learned <SkillLink name={name} pending onOpenSkill={onOpenSkill} /> from {str(d.origin) || 'your docs'} and asked for your review
+          Sentient learned <SkillLink name={name} pending onOpenSkill={onOpenSkill} /> from {d.source === 'shown' ? 'what you showed it' : str(d.origin) || 'your docs'} and asked for your review
         </>
       )
       break

@@ -35,6 +35,7 @@ import httpx
 
 from sentient import paths
 from sentient.browser import safety
+from sentient.browser.record import MAX_MINUTES, Recorder, Recording, step_text
 from sentient.browser.snapshot import (
     ELEMENT_INFO_JS,
     EXTRACT_JS,
@@ -44,6 +45,7 @@ from sentient.browser.snapshot import (
     focus_on_question,
     format_element,
     format_snapshot,
+    identity,
 )
 from sentient.config.schema import BrowserProfileConfig
 from sentient.services import Service
@@ -253,6 +255,7 @@ class BrowserService(Service):
         # tab closes or turns out to be Edge's downloads hub (#307)
         self._came_from: dict[Any, Any] = {}
         self._profile = DEFAULT_PROFILE  # the running profile, or the next one to start
+        self._used_by = ""  # the chat whose tools used the open browser last
         self._for_user = False  # the open window was shown for the user (Open to sign in): don't switch under them
         self._engine: str | None = None
         self._headless = True
@@ -284,6 +287,12 @@ class BrowserService(Service):
         self._attached_downloads: list[dict[str, Any]] = []
         self._attached_match_timeout_s = ATTACHED_MATCH_TIMEOUT_S
         self._target_openers: dict[str, tuple[str, ...]] = {}
+        self._recording: Recording | None = None  # a workflow the user is showing, or showed and hasn't saved (#166)
+        self._recorder: Recorder | None = None
+        self._recording_starts = False  # the window for one is being opened
+        self._recording_timer: asyncio.TimerHandle | None = None
+        self.replay_left: dict | None = None  # a replay that stopped: {run, then, call, asks_for, done}
+        self.replay_tabs: list[Any] = []  # the tabs a replay opened, in order
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -386,6 +395,7 @@ class BrowserService(Service):
             "error": why or self._last_error,
             "profile": name,
             "attached": self._attached,
+            "recording": self._recording_status(),
         }
 
     async def _publish_status(self) -> None:
@@ -411,15 +421,25 @@ class BrowserService(Service):
         return prof
 
     def _wanted(self, ctx: Any = None) -> str:
-        """The profile a tool call uses: the run's own (task default, skill or tool argument), else ``default``.
+        """The profile a tool call uses: the run's own (task default, skill or tool argument), else the open one when this
+        chat was the last to use it ("yes, go ahead" is about the page it left open), else ``default``.
 
         Profiles are signed in as different people, so a run that picked none never keeps using another run's
         profile. Internal calls without a ctx (the user's Open window) stay on the open profile."""
         if ctx is None:
             return self._profile if self._context is not None else DEFAULT_PROFILE
-        name = str(((getattr(ctx, "extra", None) or {}).get(PROFILE_KEY)) or "").strip() or DEFAULT_PROFILE
+        name = str(((getattr(ctx, "extra", None) or {}).get(PROFILE_KEY)) or "").strip()
+        if not name and self._context is not None and self._used_by and self._used_by == self._chat_of(ctx):
+            name = self._profile
+            self.use_profile(ctx, name)
+        name = name or DEFAULT_PROFILE
         self._profile_cfg(name)
         return name
+
+    @staticmethod
+    def _chat_of(ctx: Any) -> str:
+        """The chat a call belongs to, "" for a task's run: each of those starts from the task's own profile."""
+        return "" if (getattr(ctx, "extra", None) or {}).get("task_id") else str(getattr(ctx, "session_id", None) or "")
 
     def use_profile(self, ctx: Any, name: str) -> None:
         """Pin ``name`` for the rest of this run (a tool's ``profile`` argument)."""
@@ -563,6 +583,7 @@ class BrowserService(Service):
 
     async def _launch(self, headless: bool) -> None:
         """Start (or attach to) the browser of ``self._profile``. Hold ``_life_lock``."""
+        self._used_by = ""
         prof = self._profile_cfg(self._profile)
         ok, why = self.availability(self._profile)
         if not ok:
@@ -692,8 +713,15 @@ class BrowserService(Service):
         self._engine = None
         return context
 
+    def _not_while_recording(self) -> None:
+        if self.recording_active:
+            raise BrowserError("The user is showing Sentient a task in the browser right now, so you can't use it. Wait until they "
+                               "press Done in the Browser panel.")
+
     async def _ensure(self, ctx: Any = None) -> Any:
         """The context of the profile this call uses, switching profiles or launching (configured mode) when needed."""
+        if ctx is not None:
+            self._not_while_recording()
         want = self._wanted(ctx)
         async with self._life_lock:
             if self._context is not None and self._profile != want:
@@ -706,6 +734,8 @@ class BrowserService(Service):
             if self._context is None:
                 self._profile = want
                 await self._launch(headless=self.app.config.browser.headless)
+            if ctx is not None:
+                self._used_by = self._chat_of(ctx)
             return self._context
 
     async def _page(self, ctx: Any = None) -> Any:
@@ -716,13 +746,19 @@ class BrowserService(Service):
         return self._active
 
     async def _new_page(self, context: Any) -> Any:
-        page = await context.new_page()
+        try:
+            page = await context.new_page()
+        except Exception as exc:
+            log.warning("the browser opened no new tab: %s", exc)
+            raise BrowserError("The browser didn't open a new tab. Guest windows can't; otherwise close it and try again.") from exc
         if self._attached:
             self._enable_attached_page_downloads(page)
         return page
 
     async def _close_context(self) -> None:
         """Close the running profile. An attached browser is only disconnected, never closed. Hold ``_life_lock``."""
+        if self.recording_active:
+            self._spawn(self._end_recording())
         ctx, browser, attached = self._context, self._browser, self._attached
         if ctx is None and browser is None:
             return
@@ -795,6 +831,8 @@ class BrowserService(Service):
 
     async def open_for_user(self, url: str | None = None, profile: str | None = None) -> dict:
         """Show a profile in a visible window so the user can sign in or finish a step (attached: a new tab)."""
+        if self.recording_active:
+            raise BrowserError("You're showing Sentient a task right now. Press Done or Discard first.")
         await self._restart(headless=False, url=url, profile=profile)
         return await self.status()
 
@@ -833,9 +871,129 @@ class BrowserService(Service):
             self._last_used = time.monotonic()
         await self._publish_status()
 
+    # ------------------------------------------------------------------ showing a workflow (#166)
+    @property
+    def recording_active(self) -> bool:
+        return self._recording is not None and self._recording.active
+
+    def _recording_status(self) -> dict | None:
+        rec = self._recording
+        if rec is None:
+            return None
+        return {"active": rec.active, "saving": rec.saving, "steps": [step_text(s, {}) for s in rec.steps], "warnings": rec.warnings,
+                "profile": rec.profile, "max_minutes": MAX_MINUTES}
+
+    async def start_recording(self, url: str | None = None, profile: str | None = None, *, visible: bool = True) -> dict:
+        """Open a window where the user does a task once while Sentient writes down the steps."""
+        if self.recording_active or self._recording_starts:
+            raise BrowserError("Sentient is already watching. Press Done or Discard first.")
+        self._recording_starts = True
+        try:
+            return await self._start_recording(url, profile, visible)
+        finally:
+            self._recording_starts = False
+
+    async def _start_recording(self, url: str | None, profile: str | None, visible: bool) -> dict:
+        await self._restart(headless=not visible, url=url, profile=profile)
+        async with self._lock:
+            page = self._active
+            start = page.url if page is not None and page.url.startswith(("http://", "https://")) else ""
+            rec = self._recording = Recording(self._profile, start)
+            if start:
+                rec.add({"do": "open", "url": start}, url=start)
+            self._recorder = Recorder(rec, lambda: self._spawn(self._publish_status()), self._spawn)
+            try:
+                await self._recorder.watch(page)
+            except Exception as exc:
+                self._recording = self._recorder = None
+                raise BrowserError("Sentient couldn't watch this window. Close it and try again.") from exc
+            self._recording_timer = asyncio.get_running_loop().call_later(
+                MAX_MINUTES * 60, lambda: self._spawn(self._end_recording("time")))
+        await self._publish_status()
+        return await self.status()
+
+    async def _end_recording(self, why: str = "") -> None:
+        """Stop watching. The steps stay in memory until the user saves or discards them."""
+        if self._recording_timer is not None:
+            self._recording_timer.cancel()
+            self._recording_timer = None
+        rec, recorder = self._recording, self._recorder
+        self._recorder = None
+        if recorder is not None and rec is not None and rec.active:
+            with contextlib.suppress(TimeoutError):  # the last field the user typed in may not have been noted yet
+                await asyncio.wait_for(recorder.flush(), 2.0)
+        if rec is not None:
+            if why and rec.active:
+                rec.warn(why)
+            rec.active = False
+        if recorder is not None:
+            await recorder.stop()
+        await self._publish_status()
+
+    async def finish_recording(self) -> Recording:
+        """The finished recording, for the skill. It stays until ``discard_recording``, so a failed draft can be retried
+        after ``recording_not_saved``."""
+        rec = self._recording
+        if rec is None:
+            raise BrowserError("Nothing is being recorded.")
+        if rec.saving:
+            raise BrowserError("Sentient is already saving this task.")
+        rec.saving = True
+        await self._end_recording()
+        return rec
+
+    async def recording_not_saved(self, rec: Recording) -> None:
+        rec.saving = False
+        await self._publish_status()
+
+    async def discard_recording(self, only: Recording | None = None) -> dict:
+        """Forget the recording; with ``only``, unless the user has started another one meanwhile."""
+        rec = self._recording
+        if only is not None and rec is not only:
+            return await self.status()
+        await self._end_recording()
+        if self._recording is rec:  # another one may have started while this one ended
+            self._recording = None
+        await self._publish_status()
+        return await self.status()
+
+    async def _record_tab(self, page: Any) -> None:
+        if self._recorder is None or not self.recording_active or (self._attached and page not in self._download_pages):
+            return  # in the user's own browser only the tab Sentient opened, and what it opens, is watched
+        opener = None
+        with contextlib.suppress(Exception):
+            opener = await page.opener()
+        with contextlib.suppress(Exception):  # it closed again at once
+            await self._recorder.watch(page, opened_by_click=opener is not None)
+
+    # ------------------------------------------------------------------ what a replay needs (replay.py)
+    def snapshot_elements(self) -> list[dict]:
+        return list((self._snap or {}).get("refs", {}).values())
+
+    def add_snapshot_element(self, el: dict) -> None:
+        if self._snap is not None:
+            self._snap["refs"][el["ref"]] = el
+
+    async def new_tab(self, ctx: Any) -> None:
+        async with self._lock:
+            self._active = await self._new_page(await self._ensure(ctx))
+
+    def note_replay_tab(self) -> None:
+        if self._active is not None and self._active not in self.replay_tabs:
+            self.replay_tabs.append(self._active)
+
+    def use_replay_tab(self, index: int) -> bool:
+        if not 0 <= index < len(self.replay_tabs) or self.replay_tabs[index].is_closed():
+            return False
+        self._active = self.replay_tabs[index]
+        return True
+
     def _on_context_closed(self, context: Any) -> None:
         if self._context is not context:
             return
+        if self.recording_active:  # the user closed the window when they were done
+            self._spawn(self._end_recording())
+        self.replay_tabs = []
         self._context = None
         self._browser = None
         self._attached = False
@@ -894,6 +1052,7 @@ class BrowserService(Service):
             if self._active is not None and self._active is not page:
                 self._came_from.setdefault(page, self._active)
             self._active = page
+        self._spawn(self._record_tab(page))
         self._spawn(self._publish_status())
 
     def _on_popup(self, opener: Any, popup: Any) -> None:
@@ -1383,6 +1542,7 @@ class BrowserService(Service):
                 minutes
                 and self._context is not None
                 and (self._headless or self._attached)
+                and not self.recording_active
                 and not self._lock.locked()
                 and time.monotonic() - self._last_used > minutes * 60
             ):
@@ -1551,6 +1711,26 @@ class BrowserService(Service):
         except Exception:
             return await page.screenshot(type="jpeg", quality=quality, timeout=10_000)
 
+    @staticmethod
+    def run_of(ctx: Any) -> tuple[str, str]:
+        """The task run or chat a call belongs to."""
+        extra = getattr(ctx, "extra", None) or {}
+        if task := str(extra.get("task_id") or ""):
+            return task, str(extra.get("run_id") or "")
+        return "", str(getattr(ctx, "session_id", None) or "")
+
+    def _did(self, ctx: Any, *what: Any) -> None:
+        """Note that the step a replay stopped at was done: only exactly what the user had to allow counts."""
+        left = self.replay_left
+        if left is not None and left["run"] == self.run_of(ctx) and left["asks_for"] == what:
+            left["done"] = True
+
+    async def focused_now(self, ctx: Any) -> dict | None:
+        """The element the keyboard goes to, or None."""
+        with contextlib.suppress(Exception):
+            return await (await self._page(ctx)).evaluate(FOCUSED_INFO_JS)
+        return None
+
     async def _after_action(self, ctx: Any, page: Any) -> None:
         self._last_used = time.monotonic()
         if self.app.config.browser.live_view and page is not None and not page.is_closed():
@@ -1607,7 +1787,9 @@ class BrowserService(Service):
         problem = self._url_problem(target)
         if problem:
             raise BrowserError(problem)
-        self.use_profile(ctx, profile)
+        # another site is not "the page this chat left open": without a profile of its own it starts on ``default``
+        pinned = (getattr(ctx, "extra", None) or {}).get(PROFILE_KEY)
+        self.use_profile(ctx, profile or pinned or DEFAULT_PROFILE)
         async with self._lock:
             downloads_before = self._download_tasks.copy()
             page = await self._page(ctx)
@@ -1665,6 +1847,7 @@ class BrowserService(Service):
             refusal = self._guard("click", info["ref"], live_risk)
             if refusal:
                 return {"error": refusal}
+            target = identity(page.url, info)
             tabs_before = list(self._usable_pages(self._context))
             pages_before = len(tabs_before)
             self._accept_confirm = live_risk >= Risk.send or self.app.config.tools.approvals.mode == "off"
@@ -1705,6 +1888,7 @@ class BrowserService(Service):
                     active = now
             await self._settle(active)
             await self._enforce_domains(active)
+            self._did(ctx, "click", target)
             out = {
                 "ok": True,
                 "clicked": format_element(info),
@@ -1766,7 +1950,11 @@ class BrowserService(Service):
                     ) from exc
             self._focused = info
             if submit:
-                await loc.press("Enter")
+                self._accept_confirm = live_risk >= Risk.send or self.app.config.tools.approvals.mode == "off"
+                try:
+                    await loc.press("Enter")
+                finally:
+                    self._accept_confirm = False
                 await self._settle(page)
             active = self._active or page
             await self._enforce_domains(active)
@@ -1788,6 +1976,16 @@ class BrowserService(Service):
                     "and click the option instead."
                 )
             chosen = None
+            asked = " ".join(option.split()).casefold()
+            field = set(str(info.get("name") or "").casefold().split())
+            # "sleeper class" for "Sleeper" in the list called "Class"
+            bare = " ".join(w for w in asked.split() if w not in field)
+            options = [(o, " ".join(str(o).split()).casefold()) for o in info.get("options") or []]  # two may read the same
+            alike = [o for o, name in options if name == asked] or [o for o, name in options if name == bare]
+            if option not in alike and len(alike) == 1 and not await loc.evaluate(
+                "(el, v) => Array.from(el.options).some(o => o.value === v || o.label === v)", option
+            ):  # "sleeper" for "Sleeper"
+                option = str(alike[0])
             attempts: list[dict] = [{"label": option}, {"value": option}]
             if option.strip().isdigit():
                 attempts.append({"index": int(option.strip())})
@@ -1825,13 +2023,20 @@ class BrowserService(Service):
             refusal = self._guard("press", str(key), live_risk)
             if refusal:
                 return {"error": refusal}
+            target = identity(page.url, focused)
+            # as in click(): what the user allowed isn't undone by dismissing the page's own "Are you sure?"
+            self._accept_confirm = live_risk >= Risk.send or self.app.config.tools.approvals.mode == "off"
             try:
                 await page.keyboard.press(name)
             except Exception as exc:
                 raise BrowserError(f"'{key}' isn't a key the browser knows. Try Enter, Tab, Escape, ArrowDown or PageDown.") from exc
+            finally:
+                self._accept_confirm = False
             await self._settle(page, 1_000)
             active = self._active or page
             await self._enforce_domains(active)
+            if live_risk >= Risk.send:
+                self._did(ctx, f"press {name}", target)
             out = {"ok": True, "pressed": name, "url": active.url}
             await self._after_action(ctx, active)
             out = await self._include_downloads(
@@ -1868,10 +2073,11 @@ class BrowserService(Service):
         async with self._lock:
             downloads_before = self._download_tasks.copy()
             page = await self._page(ctx)
-            resp = await page.go_back(wait_until="domcontentloaded")
+            # "commit": a page that Chrome kept in memory comes back without ever saying it loaded
+            resp = await page.go_back(wait_until="commit")
             if resp is None and page.url in {"about:blank", ""}:
                 raise BrowserError("There is no earlier page in this tab.")
-            await self._settle(page)
+            await self._settle(page, 500 if resp is None else 2_000)
             await self._enforce_domains(page)
             title = ""
             with contextlib.suppress(Exception):
@@ -1944,6 +2150,7 @@ class BrowserService(Service):
             return await self._include_downloads(result, downloads_before)
 
     async def close_tool(self, ctx: Any) -> dict:
+        self._not_while_recording()
         async with self._lock:
             downloads_before = self._download_tasks.copy()
             was_running = self._context is not None

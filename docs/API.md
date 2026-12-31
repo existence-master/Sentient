@@ -3052,7 +3052,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     its tabs stay open. `browser_switch_tab` refuses a tab on a blocked or not-allowed site (it is left as it is).
   - One profile is open at a time. A tool call uses the run's profile (`ctx.extra["browser_profile"]`), else
     `default`, switching if another profile is open: profiles are signed in as different people, so a chat or run
-    that picked none never keeps using a profile another run left open. The run's profile is the task's `browser_profile` when a task run starts, and is
+    that picked none never keeps using a profile another run left open. A chat that was the last to use the open profile
+    goes on in it with its next message ("yes, go ahead"), until it opens another address with `browser_open`. The run's profile is the task's `browser_profile` when a task run starts, and is
     replaced by a skill's `browser_profile` when `skill_view` reads it and by a `profile` argument (the latest wins,
     for the rest of that chat turn or run). Switching closes the open one cleanly first, except a window the user opened
     with `POST /api/browser/open` (signing in): then the call returns `{error}` asking the user to close it. An unknown
@@ -3110,7 +3111,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     PIN, bank/ID-number and secret-key fields (type, autocomplete, name/id/label heuristics) and text containing a card
     number, telling the model to ask the user to use Open browser.
   - `browser_select(ref, option)` write (label, then value, then index) → `{ok, selected, in, url}`.
-  - `browser_press(key)` write (`send` for Enter under the same rules as submit; friendly names like `enter`, `esc`,
+  - `browser_press(key)` write (`send` for Enter under the same rules as submit, and for Enter or space on a button or link under the rules of `browser_click`; friendly names like `enter`, `esc`,
     `page down`, `ctrl+a`) → `{ok, pressed, url}`.
   - `browser_scroll(direction="down")` read (`down|up|top|bottom|left|right`) → `{ok, scrolled, from_top, more_below}`.
   - `browser_back()` read → `{ok, url, title}`; `browser_tabs(profile="")` read → `{profile, tabs: [{index, url, title, active}]}`;
@@ -3118,14 +3119,38 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   - `browser_extract(question="")` read → `{url, title, content, question?, truncated?}`: readable main text without
     nav/header/footer/scripts, capped at `browser.max_extract_chars`; with a question, the most related paragraphs are kept.
   - `browser_screenshot()` read → `{file: "outputs/browser/screenshot-....png", url, title}` (name usable with `/api/files`).
+  - `browser_replay(skill, inputs={}, from_step=1)` write (`read` without a known skill, when it only returns an error): does a task the user showed once again (below) → `{done: true,
+    steps, url, page, recorded_values_used?}`, or it stops at a step: `{paused, step, then, page}` before a click or an Enter
+    that would be `send` (it never does those itself, unless `browser.confirm_purchases` is off: `paused` names the `browser_click` or `browser_press` to call, which asks
+    the user), `{error, step, then, page}` when a step's element isn't there or can't be told apart, or `{error, needs_user,
+    step, then}` where the user has to sign in or fill in a private field. `then` says how to go on (`from_step`). Without `skill` it does nothing and, after a stop in the same chat or task run, repeats that `then`. When the user allowed the step it paused at and it was done, the engine puts the arguments of that `then` in before the call is saved and approved. An unknown
+    input, or a placeholder such as `<To>`, is an error. Counts as typing for the outside-content rules (ADR 0018).
   - `browser_close()` read → `{ok, message}`: closes the whole browser, or disconnects from an attached one (it reopens
     on the next tool call).
 - Signing in is always done by the user: `POST /api/browser/open` `{url?, profile?}` closes the hidden browser and
   relaunches the profile (default: the open one, else `default`) as a visible window at `url` (default: the page the
   assistant was on). For an `attach` profile it connects and opens `url` in Sentient's tab. When the user closes that
   window, the next tool call relaunches hidden.
-- `GET /api/browser/status` → `{available, running, engine: "msedge"|"chrome"|"chromium"|null, headless, tabs: [{index, url, title, active}], error, profile, attached}`
+- `GET /api/browser/status` → `{available, running, engine: "msedge"|"chrome"|"chromium"|null, headless, tabs: [{index, url, title, active}], error, profile, attached,
+  recording: {active, saving, steps: [text], warnings: [text], profile, max_minutes}|null}`
   (`profile`: the open profile, `default` when closed; `engine` is `null` while attached).
+- **Showing a task (#166, [ADR 0038](adr/0038-tasks-shown-once-in-the-browser.md)).** The user does a task once in a visible window;
+  Sentient writes down the steps and makes a skill of them.
+  - `POST /api/browser/recording` `{url?, profile?}` → status with `recording.active: true` (409 like `/open`, or when one is
+    already running). Until it ends, browser tools and `POST /api/browser/open` are refused with a plain reason.
+    `browser.updated` is sent after every step. It ends by itself after 10 minutes, at 150 steps or when the user closes the
+    window; the steps then wait (`active: false`) to be saved or discarded. They are only in memory until then.
+  - `POST /api/browser/recording/save` `{about?}` → `{name, description, verdict, steps: [text], inputs: [{name, label,
+    example}], warnings}` (409 `{detail}` when nothing was recorded, there is nothing to repeat or it is being saved already). The skill waits in
+    pending with tag `shown`, the recording's `browser_profile`, a `skill_imports` record with `source: "shown"`, and a
+    `replay.json`: `{version: 1, start_url, inputs, steps: [{do: "open"|"click"|"type"|"choose"|"check"|"press"|"back"|"tab"|
+    "sign_in"|"user", target?, ...}]}`. Every text typed and option chosen is an input whose `example` is the recorded value;
+    a later name that contains it follows the input (`Trains to {to}`). The model (role `fast`) only names the skill and
+    never sees the typed values. Evolution log `skill_learned {source: "shown", steps, ...}`.
+  - `DELETE /api/browser/recording` → status. Forgets the steps.
+  - Never recorded: anything in a password, card, one-time-code, PIN, bank/ID-number or secret-key field or in a form with a
+    password field (the value doesn't leave the page), card and ID numbers typed elsewhere, and sign-in parameters of
+    addresses. Not repeatable, and said so in `warnings`: embedded frames of other sites and picking a file.
 - `POST /api/browser/open` `{url?, profile?}` → status (409 `{detail}` when the browser is off, missing, the profile is
   unknown, the URL is blocked or it cannot start or attach); `POST /api/browser/close` → status (attached: disconnects);
   `GET /api/browser/screenshot` → `image/jpeg` (409 when not running).

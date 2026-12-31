@@ -1441,6 +1441,30 @@ export interface BrowserStatus {
   profile?: string
   /** True while connected to a browser the user started (an `attach` profile). */
   attached?: boolean
+  /** A task the user is showing, or showed and hasn't saved or discarded yet (#166). */
+  recording?: BrowserRecording | null
+}
+
+export interface BrowserRecording {
+  /** False once the user closed the window or the time ran out: the steps wait to be saved. */
+  active: boolean
+  /** A skill is being made of it. */
+  saving?: boolean
+  /** What was seen so far, in plain words. */
+  steps: string[]
+  warnings: string[]
+  profile: string
+  max_minutes: number
+}
+
+/** `POST /api/browser/recording/save`: the skill made from a shown task, waiting in Skills for review. */
+export interface RecordedSkill {
+  name: string
+  description: string
+  verdict: VetVerdict
+  steps: string[]
+  inputs: { name: string; label: string; example: string }[]
+  warnings: string[]
 }
 
 export type BrowserProfileKind = 'launch' | 'attach'
@@ -2590,7 +2614,7 @@ export interface SkillVetting {
   programs: string[]
   hash: string
   scanner: string
-  source: 'link' | 'hermes' | 'learn' | string | null
+  source: 'link' | 'hermes' | 'learn' | 'shown' | string | null
   /** The web address or Hermes folder it came from (for `learn`: the page, file or folder it was learned from). */
   origin: string | null
   imported_at?: ISODate
