@@ -23,7 +23,7 @@ from sentient.llm.provider import LLMProvider
 from sentient.memory import prompts
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.vectors import VecTable, pack
-from sentient.store.db import NOT_INCOGNITO, Store, new_id, now_iso
+from sentient.store.db import NOT_SET_ASIDE, ONE_OF_ITS_COPIES, Store, new_id, now_iso
 from sentient.tools.rules import API_SOURCE
 
 log = logging.getLogger(__name__)
@@ -84,7 +84,7 @@ class EpisodicMemory:
         rows = await self.store.fetchall(
             "SELECT id, session_id, role, name, content, attachments, created_at FROM messages"
             " WHERE summarized = 0 AND role IN ('user', 'assistant') AND content IS NOT NULL AND content != ''"
-            f" AND created_at < ? AND {NOT_INCOGNITO.format(col='messages.session_id')}"  # never summarized (#154)
+            f" AND created_at < ? AND {NOT_SET_ASIDE.format(col='messages.session_id')}"  # never summarized (#154)
             " ORDER BY session_id, created_at, rowid",
             (cutoff,),
         )
@@ -225,8 +225,8 @@ class EpisodicMemory:
             "SELECT m.session_id, m.role, m.name, m.content, m.created_at, s.title FROM messages m"
             " LEFT JOIN sessions s ON s.id = m.session_id"
             " WHERE m.created_at >= ? AND m.created_at <= ? AND m.role IN ('user', 'assistant')"
-            " AND m.content IS NOT NULL AND m.content != ''"
-            f" AND {NOT_INCOGNITO.format(col='m.session_id')} ORDER BY m.created_at, m.rowid LIMIT ?",
+            f" AND m.content IS NOT NULL AND m.content != '' AND {ONE_OF_ITS_COPIES}"
+            f" AND {NOT_SET_ASIDE.format(col='m.session_id')} ORDER BY m.created_at, m.rowid LIMIT ?",
             (s, e, limit),
         )
         return [dict(r) for r in rows]

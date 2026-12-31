@@ -61,6 +61,21 @@ _SELFCHECK_MODULES = (
 )
 
 
+def _make_documents() -> None:
+    """Make a file of each kind and read it back: their templates are data files a frozen engine can miss."""
+    import tempfile
+
+    from sentient.files import documents, extract, preview
+
+    text = "# Self check\n\n1. one\n\n| Item | Price |\n|---|---|\n| Tea | 3 |\n| Total | =SUM(B2:B2) |\n"
+    with tempfile.TemporaryDirectory(prefix="sentient-check-") as folder:
+        for name, make in (("a.docx", documents.word), ("a.xlsx", documents.spreadsheet), ("a.pptx", documents.slides)):
+            path = Path(folder) / name
+            make(text, path)
+            if "Tea" not in extract.extract_text(path) or "Tea" not in (preview.preview(path).get("html") or ""):
+                raise RuntimeError(f"{name} can't be read back")
+
+
 @app.command("selfcheck", hidden=True)
 def selfcheck():
     """Import everything the engine needs at runtime and fail loudly if anything is missing."""
@@ -80,6 +95,10 @@ def selfcheck():
             whatsapp_web.check()
         except Exception as exc:
             missing.append(f"WhatsApp: {type(exc).__name__}: {exc}")
+    try:
+        _make_documents()
+    except Exception as exc:
+        missing.append(f"documents: {type(exc).__name__}: {exc}")
     if missing:
         console.print("selfcheck failed:\n" + "\n".join(missing))
         raise typer.Exit(1)

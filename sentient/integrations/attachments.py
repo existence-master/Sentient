@@ -23,7 +23,7 @@ MAX_BYTES = 25 * 1024 * 1024  # the most Gmail lets anyone send
 MAX_CHARS = 200_000
 CHECKED_CHARS = 5_000_000  # the privacy filters look at all of a file, up to this much
 HTML = {".html", ".htm"}
-READABLE = {*TEXT_SUFFIXES, ".pdf", ".docx"}
+READABLE = {*TEXT_SUFFIXES, ".pdf", ".docx", ".xlsx", ".pptx"}
 
 
 def listed(files: list[dict]) -> str:
@@ -72,7 +72,7 @@ async def read(file: dict, data: bytes, *, email: dict[str, Any], filters: dict,
         raise IntegrationError(f"'{name}' is empty.")
     if suffix not in READABLE:
         what = "is a picture" if is_image(Path(f"x{suffix}")) else f"is a kind of file Sentient can't read ({suffix or file.get('mime') or 'unknown'})"
-        raise IntegrationError(f"'{name}' {what}. It reads PDF, Word, CSV and text files.")
+        raise IntegrationError(f"'{name}' {what}. It reads PDF, Word, Excel, PowerPoint, CSV and text files.")
     keywords = bool(filters.get("keywords"))
     most = MAX_BYTES if suffix in HTML else CHECKED_CHARS if keywords else MAX_CHARS  # a web page is mostly not text
     limit = max(1000, min(int(max_chars or 20_000), MAX_CHARS))

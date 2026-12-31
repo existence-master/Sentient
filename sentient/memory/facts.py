@@ -2315,6 +2315,7 @@ class FactMemory:
         review: dict | None = None,
         session_id: str | None = None,
         scope: str | None = None,
+        still: Callable[[], Awaitable[bool]] | None = None,
     ) -> list[dict]:
         """Save lasting facts from chat turns that are about to be compressed (docs/API.md section 10).
 
@@ -2346,6 +2347,8 @@ class FactMemory:
         self._model_worked("extract")
         results: list[dict] = []
         for fact in self._facts_from(raw, user_name)[: cfg.flush_max_facts]:
+            if still is not None and not await still():  # as in extract_and_store
+                break
             try:
                 results.append(await self.remember(
                     fact, source="conversation", notify=True, review=reviews.with_snippet(review, text, fact),
@@ -2358,11 +2361,12 @@ class FactMemory:
     async def extract_and_store(
         self, text: str, username: str, source: str = "conversation", *, notify: bool = False,
         review: dict | None = None, own: bool = False, session_id: str | None = None, scope: str | None = None,
-        ref: dict | None = None,
+        ref: dict | None = None, still: Callable[[], Awaitable[bool]] | None = None,
     ) -> list[dict]:
         """Pull atomic facts out of text and remember each (v2 cud_memory). With ``review`` they are held for review,
         each with the sentence of ``text`` it most likely came from. ``own``: ``text`` is the user's own words (a chat
-        turn), so a fact they fully back is saved even with ``review`` (#234, ``review.grounded``)."""
+        turn), so a fact they fully back is saved even with ``review`` (#234, ``review.grounded``). ``still``: asked
+        before each fact; False once the user took those words back (#188), and then nothing more is saved."""
         try:
             facts = await self.extract_facts(text, username)
             self._model_worked("extract")
@@ -2374,6 +2378,8 @@ class FactMemory:
             return []
         results = []
         for f in facts[:20]:
+            if still is not None and not await still():
+                break
             try:
                 results.append(await self.remember(
                     f, source=source, notify=notify, review=reviews.with_snippet(review, text, f),

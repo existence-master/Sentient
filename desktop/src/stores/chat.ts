@@ -16,6 +16,10 @@ import type { AgentEvent, ApprovalDecision, ChatEvent, ContextMeter, Session, Tr
 import { uid } from '@/lib/utils'
 import { live } from '@/lib/ws'
 import { qk } from '@/hooks/queryKeys'
+import { dropAttached } from '@/features/chat/attachmentStore'
+import { draftOf, putDraft } from '@/features/chat/drafts'
+import { caughtUp } from '@/features/chat/reread'
+import { useRewound } from '@/features/chat/rewound'
 
 export interface ChatRequestDraft {
   text: string
@@ -65,12 +69,14 @@ interface ChatState {
   /** Close an incognito chat: stop its reply and delete it (#154). */
   closeIncognito: (sessionId: string) => void
   /** A chat this window created before its first message (one started with its own model, #312). */
-  adopt: (sessionId: string, opts: { incognito?: boolean }) => void
+  adopt: (sessionId: string, opts: { incognito?: boolean; opening?: boolean }) => void
 }
 
 const pendingKey = (clientId: string) => `pending:${clientId}`
 /** Incognito chats being deleted right now (#154). */
 const closing = new Set<string>()
+/** Incognito chats the window is about to show, from another chat (#188): not left yet, so not closed either. */
+export const openingIncognito = new Set<string>()
 
 function patchLive(state: ChatState, key: string, fn: (l: LiveSession) => LiveSession): Partial<ChatState> {
   const cur = state.live[key]
@@ -115,6 +121,12 @@ export const useChat = create<ChatState>((set, get) => ({
   send: async (sessionId, draft) => {
     const clientId = uid()
     const key = sessionId ?? pendingKey(clientId)
+    if (sessionId && !(await caughtUp(sessionId))) {
+      // the message box is closed meanwhile; this is push to talk, or Retry: keep the words (#188)
+      if (draft.text.trim()) putDraft(sessionId, [draftOf(sessionId).trim(), draft.text].filter(Boolean).join('\n\n'))
+      toast.error("Couldn't send that yet", { description: "This chat couldn't be read again. Your message is in the box." })
+      return key
+    }
     const existing = sessionId ? get().live[sessionId] : undefined
     if (existing?.streaming && sessionId) {
       // Steering: the text reaches the model at its next round (§10). Attachments wait for the next turn.
@@ -257,6 +269,7 @@ export const useChat = create<ChatState>((set, get) => ({
               : [{ id: ev.session_id, title: null, channel: 'desktop', created_at: now, updated_at: now, incognito }, ...(old ?? [])]
           )
         } else if (state.live[ev.session_id]) {
+          useRewound.getState().forget(ev.session_id) // the engine took it, so the chat goes on: nothing to put back (#188)
           set(patchLive(state, ev.session_id, (l) => ({ ...l, user: { ...l.user, pending: false } })))
         }
         return
@@ -368,6 +381,7 @@ export const useChat = create<ChatState>((set, get) => ({
   },
 
   adopt: (sessionId, opts) => {
+    if (opts.incognito && opts.opening) openingIncognito.add(sessionId)
     if (opts.incognito) set({ incognito: { ...get().incognito, [sessionId]: true } })
   },
 
@@ -383,6 +397,7 @@ export const useChat = create<ChatState>((set, get) => ({
     closing.add(sessionId)
     get().cancel(sessionId)
     get().dropLive(sessionId)
+    dropAttached(sessionId)
     queryClient.setQueryData<Session[]>(qk.sessions, (old) => old?.filter((s) => s.id !== sessionId))
     queryClient.removeQueries({ queryKey: qk.messages(sessionId) })
     const forget = () => {

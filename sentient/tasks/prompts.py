@@ -294,7 +294,7 @@ Your entire response MUST be a single, valid JSON object adhering to the followi
 1.  **`summary`**: Read through the entire `execution_log` and `aggregated_results`. Synthesize the events into a coherent narrative. Explain what the agent did, what it found, and what the final outcome was. If the task failed, explain why. Markdown is allowed inside the summary string.
 2.  **`links_created`**: Scour the logs for any actions that resulted in the creation of a new online resource (e.g., a Google Doc, a Trello card, a GitHub issue). Extract the URL and create a brief, descriptive label for it.
 3.  **`links_found`**: Look for any URLs that were discovered during the execution (e.g., from a search tool). Extract the URL and provide a description based on the context in which it was found.
-4.  **`files_created`**: Identify any steps where a file was written to the agent's local storage (e.g., using `file_write`). Extract the filename and a description.
+4.  **`files_created`**: Identify any steps where a file was written to the agent's local storage (e.g., using `file_write` or `document_create`). Extract the filename and a description.
 5.  **`tools_used`**: Compile a unique list of the high-level tools (service ids such as 'gmail' or 'files', not function names like 'file_write') that were successfully used during the execution.
 
 **CRITICAL:**
@@ -487,7 +487,7 @@ def build_executor_prompt(
         "5.  **Remember New Information:** If you discover a new, permanent fact about the user during execution (e.g. their manager's email is 'boss@example.com'), save it with `memory_remember`.\n"
         "6.  **Handle Failures:** If a tool fails, analyze the error, think about an alternative approach, and try again. Do not give up easily.\n"
         "7.  **Nobody is watching live:** This runs in the background. Prefer a sensible assumption: continue and mention it in your final answer. Only when you truly cannot continue without the user's choice, call `ask_user` with one short question (and `options` when there are clear choices); the task pauses until they answer. If only the user can get past a step (a login, a CAPTCHA, a verification code), call `browser_ask_user` when it is on the page open in the browser, else `ask_user`, and say what you need. Never ask to confirm risky actions; the app handles that.\n"
-        "8.  **Files:** `file_write` saves into the user's Sentient files folder. Use the exact file names the task asks for.\n"
+        "8.  **Files:** `file_write` saves text into the user's Sentient files folder; `document_create` makes a Word document, spreadsheet, slide deck or PDF there. Use the exact file names the task asks for.\n"
         "9.  **Scope:** Only do this occurrence of the task. Never create new tasks, reminders or schedules; the scheduler handles recurrence.\n"
         "10. **Provide a Final, Detailed Answer:** ONLY after all steps are completed, reply with a final message (not a tool call) that tells the user what you did and the outcome, including any file names or links you created.\n"
         f"{outside_rule}"

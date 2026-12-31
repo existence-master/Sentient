@@ -408,6 +408,16 @@ class ProactiveEngine(Service):
         """Mark items seen and run the pipeline, grouping burst calendar changes together (#601)."""
         now = now or datetime.now(UTC)
         fresh: list[tuple[dict, str]] = []
+        if source == "gcalendar":
+            for item in items:
+                if isinstance(item, dict) and item.get("id") and item.get("own_change"):
+                    # The user did this themselves: keep the stored copy right and withdraw older suggestions.
+                    try:
+                        await self._mark_seen(source, item, "cancelled_event")
+                        await self._withdraw_own_change(source, item, now)
+                    except Exception:  # the others still have to be handled: they won't come again
+                        log.exception("couldn't note the user's own change to %s item %s", source, item.get("id"))
+            items = [i for i in items if not (isinstance(i, dict) and i.get("own_change"))]
         for item in items[: self.cfg.max_items_per_poll]:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
@@ -508,6 +518,19 @@ class ProactiveEngine(Service):
             self._recent_cal_groups[group_key] = (now, updated, left, sid if still else None, used_model)
         for item in cancelled:
             await self._replace_older(None, source, str(item["id"]), now)
+
+    async def _withdraw_own_change(self, source: str, item: dict, now: datetime) -> None:
+        """Take a meeting the user cancelled out of older suggestions; a group keeps its other meetings (#642)."""
+        item_id = str(item["id"])
+        if self.cfg.enabled and not self.app.stopped:
+            for key, entry in list(self._recent_cal_groups.items()):
+                if all(str(it.get("id")) != item_id for it in entry[2]):
+                    continue
+                recent = await self._open_recent_cal_group(key, now, None, is_series=True)
+                if recent is not None:
+                    await self._leave_calendar_group(source, [item], recent, key, now)
+                    return
+        await self._replace_older(None, source, item_id, now)
 
     def _prune_recent_cal_groups(self, now: datetime) -> None:
         cutoff = now - CALENDAR_GROUP_WINDOW
@@ -619,7 +642,11 @@ class ProactiveEngine(Service):
         if not isinstance(old, dict):
             return False
         if timing.fingerprint(old, "gcalendar") == timing.fingerprint(item, "gcalendar"):
-            if old.get("start") != item.get("start") or old.get("end") != item.get("end"):
+            if (
+                old.get("start") != item.get("start")
+                or old.get("end") != item.get("end")
+                or bool(old.get("declined")) != bool(item.get("declined"))
+            ):
                 await store.execute(
                     "UPDATE proactive_seen SET item = ?, starts_at = ?, seen_at = ?"
                     " WHERE source = 'gcalendar' AND item_id = ?",
@@ -2063,7 +2090,7 @@ class ProactiveEngine(Service):
         for r in rows:
             with contextlib.suppress(Exception):
                 it = json.loads(r["item"])
-                if isinstance(it, dict) and str(it.get("status", "")).lower() != "cancelled":
+                if isinstance(it, dict) and str(it.get("status", "")).lower() != "cancelled" and not it.get("declined"):
                     candidates.append(it)
         series_ids = {str(it["id"]) for it in candidates if it.get("id") and not it.get("recurring_event_id")}
         overridden: set[tuple[str, str]] = set()

@@ -261,10 +261,11 @@ class SubagentManager(Service):
         return bool(t and not t.done())
 
     # ------------------------------------------------------------------ actions
-    async def cancel_for_session(self, session_id: str) -> int:
-        """Cancel the helpers a chat started (before the chat is deleted). Returns how many were running."""
+    async def cancel_for_session(self, session_id: str, *, since: str = "") -> int:
+        """Cancel the helpers a chat started (before the chat is deleted), or only those started from ``since`` on (it
+        is rewound to there). Returns how many were running."""
         rows = await self.app.store.fetchall(
-            "SELECT id FROM subagents WHERE session_id = ? AND status = 'running'", (session_id,)
+            "SELECT id FROM subagents WHERE session_id = ? AND status = 'running' AND started_at >= ?", (session_id, since)
         )
         tasks = [t for r in rows if (t := self._tasks.get(r["id"])) is not None and not t.done()]
         return await cancel_tasks(tasks, timeout=10) if tasks else 0

@@ -7,6 +7,7 @@ import { AppShell } from '@/components/shell/AppShell'
 import { ActivityPage } from '@/features/activity/ActivityPage'
 import { EngineError, Splash } from '@/components/shell/EngineScreens'
 import { TooltipProvider } from '@/components/ui'
+import { FilePreviewHost } from '@/features/files/FilePreview'
 import { ChannelsPage } from '@/features/channels/ChannelsPage'
 import { ChatPage } from '@/features/chat/ChatPage'
 import { holdScreenShare } from '@/features/chat/screenShare'
@@ -33,7 +34,7 @@ import { installDemoData } from '@/lib/demo'
 import { installDomainEvents } from '@/lib/events'
 import { queryClient } from '@/lib/queryClient'
 import { resolveTheme } from '@/lib/theme'
-import { installChatEvents, isIncognito, useChat } from '@/stores/chat'
+import { installChatEvents, isIncognito, openingIncognito, useChat } from '@/stores/chat'
 import { useConnection } from '@/stores/connection'
 import { useNotificationStore } from '@/stores/notifications'
 import { useUI } from '@/stores/ui'
@@ -59,6 +60,7 @@ export function App() {
           <HashRouter>
             <GlobalCommands />
             <IncognitoCleanup />
+            <FilePreviewHost />
             <Routes>
               <Route element={<EngineGate />}>
                 <Route element={<BootstrapGate />}>
@@ -198,11 +200,14 @@ function IncognitoCleanup() {
   useEffect(() => {
     const prev = previous.current
     previous.current = current
-    if (current) visited.current.add(current)
+    if (current) {
+      visited.current.add(current)
+      openingIncognito.delete(current)
+    }
     const leaving = new Set(Object.keys(known))
     if (prev && isIncognito(prev)) leaving.add(prev)
     for (const id of leaving) {
-      if (id === current) continue
+      if (id === current || openingIncognito.has(id)) continue
       // named while its view was still open: that view is about to show it. Named after the user left: close it.
       if (!visited.current.has(id) && onNewIncognito) continue
       visited.current.delete(id)
