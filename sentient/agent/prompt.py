@@ -113,8 +113,8 @@ CAPABILITY_RULES: tuple[tuple[str, str], ...] = (
     (
         "browser_",
         "- Use the browser_* tools only for websites that have no integration. Read the page with browser_snapshot "
-        "before clicking. Never type passwords, card numbers or one-time codes: when a site needs signing in, ask the "
-        "user to sign in themselves with the Open browser button, then continue.",
+        "before clicking. Never type passwords, card numbers or one-time codes: when a site needs signing in, call "
+        "browser_ask_user: the user signs in themselves and you go on.",
     ),
     (
         "delegate_task",

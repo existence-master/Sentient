@@ -27,12 +27,14 @@ const base = (): VoiceTurn[] => [
   turn({
     role: 'assistant',
     text: 'You have three things tomorrow: the design review at 11, lunch with Priya at 1, and the Lumen Health check-in at 4.',
+    metrics: { wait_ms: 700, stt_ms: 380, first_tts_ms: 210, first_audio_ms: 1460, total_ms: 6900 },
     tools: [{ callId: 'c1', name: 'gcalendar_list_events', status: 'done' }]
   }),
   turn({ role: 'user', text: 'Can you move the design review to Thursday afternoon?' }),
   turn({
     role: 'assistant',
     text: "Done. It's now Thursday at 3 PM, and everyone's calendars are free then.",
+    metrics: { wait_ms: 700, stt_ms: 410, first_tts_ms: 190, first_audio_ms: 2230, total_ms: 6100 },
     tools: [
       { callId: 'c2', name: 'gcalendar_find_free_time', status: 'done' },
       { callId: 'c3', name: 'gcalendar_update_event', status: 'done' }

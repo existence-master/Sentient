@@ -36,6 +36,7 @@ function readable(root) {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const tag = node.tagName.toUpperCase();
     if (SKIP.has(tag) || hiddenEl(node)) return;
+    if (node.hasAttribute('data-sentient-private')) { if (node.textContent.trim()) out.push(' (filled in) '); return; }
     const block = BLOCK.has(tag);
     if (block) out.push('\n');
     if (tag === 'H1' || tag === 'H2' || tag === 'H3') out.push('#'.repeat(Number(tag[1])) + ' ');
@@ -57,12 +58,9 @@ function mainRoot() {
 }
 """
 
-SNAPSHOT_JS = (
-    "(args) => {\n"
-    + _READABLE_JS
-    + r"""
-const REF = 'data-sentient-ref';
-document.querySelectorAll('[' + REF + ']').forEach(el => el.removeAttribute(REF));
+# How one element is described. Shared by the snapshot and by the recorder (record.py), so what was recorded can be found
+# again by the same role and name (replay.py).
+DESCRIBE_JS = r"""
 const SELECTOR = [
   'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary', '[contenteditable=""]',
   '[contenteditable=true]', '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]', '[role=tab]',
@@ -114,6 +112,10 @@ function nameOf(el, label) {
   if (tag === 'input' && ['button', 'submit', 'reset'].includes(type)) return clip(el.value || type, 80);
   if (tag === 'input' || tag === 'textarea' || tag === 'select') {
     return clip(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '', 80);
+  }
+  // an editable box isn't named after what somebody typed into it; that is its value
+  if (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)) {
+    return clip(el.getAttribute('data-placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('title') || '', 80);
   }
   let text = clip(el.innerText, 80);
   if (!text) { const img = el.querySelector('img[alt]'); if (img) text = clip(img.alt, 80); }
@@ -169,18 +171,11 @@ function nearText(el, d) {
   }
   return { near: clip(near, 700), cut };
 }
-const els = [];
-let n = 0;
-const max = args.maxElements || 300;
-for (const el of document.querySelectorAll(SELECTOR)) {
-  if (els.length >= max) break;
-  if (!visible(el)) continue;
+function describe(el, ref) {
   const tag = el.tagName.toLowerCase();
   const type = (el.getAttribute('type') || '').toLowerCase();
   const role = roleOf(el);
   const label = labelFor(el);
-  const ref = 'e' + (++n);
-  el.setAttribute(REF, ref);
   const isField = tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
   const d = {
     ref, role, tag, type, name: nameOf(el, label), label,
@@ -208,7 +203,26 @@ for (const el of document.querySelectorAll(SELECTOR)) {
   d.near = around.near;
   d.near_cut = around.cut;
   d.focused = document.activeElement === el;
-  els.push(d);
+  return d;
+}
+"""
+
+SNAPSHOT_JS = (
+    "(args) => {\n"
+    + _READABLE_JS
+    + DESCRIBE_JS
+    + r"""
+const REF = 'data-sentient-ref';
+document.querySelectorAll('[' + REF + ']').forEach(el => el.removeAttribute(REF));
+const els = [];
+let n = 0;
+const max = args.maxElements || 300;
+for (const el of document.querySelectorAll(SELECTOR)) {
+  if (els.length >= max) break;
+  if (!visible(el)) continue;
+  const ref = 'e' + (++n);
+  el.setAttribute(REF, ref);
+  els.push(describe(el, ref));
 }
 const root = mainRoot();
 return {
@@ -218,6 +232,21 @@ return {
 };
 }"""
 )
+
+# The editable boxes that are not inputs. Their text is page text, so those for a card or a code are marked before a read.
+EDITABLES_JS = (
+    "() => {\n"
+    + DESCRIBE_JS
+    + r"""
+document.querySelectorAll('[data-sentient-private]').forEach(el => el.removeAttribute('data-sentient-private'));
+window.__sentientEditables = Array.from(document.querySelectorAll('[contenteditable]'))
+  .filter(el => el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)).slice(0, 200);
+return window.__sentientEditables.map((el, i) => describe(el, i));
+}"""
+)
+MARK_PRIVATE_JS = """(which) => {
+  for (const i of which) window.__sentientEditables[i]?.setAttribute('data-sentient-private', '');
+}"""
 
 EXTRACT_JS = (
     "(args) => {\n"
@@ -362,3 +391,9 @@ def focus_on_question(text: str, question: str, max_chars: int) -> tuple[str, bo
         used += len(paras[i]) + 2
     picked = "\n\n".join(paras[i] for i in sorted(keep))
     return picked + "\n\n...(only the parts most related to the question are shown)", True
+
+
+def identity(url: object, el: dict | None) -> tuple:
+    """Which element of which page this is, to tell later that it was the same one. Not its ref: that changes with every
+    snapshot."""
+    return (str(url or ""), *(str((el or {}).get(k) or "") for k in ("role", "name", "id", "name_attr", "href")))

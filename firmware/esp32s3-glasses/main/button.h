@@ -1,10 +1,12 @@
-// The talk button: press to listen, release to send (docs/NODES.md section 11.6).
+// The button: hold to talk, release to send, tap to record a conversation (docs/NODES.md section 11.6).
 #pragma once
 #include <stdbool.h>
 
 typedef enum {
     BUTTON_PRESS,
-    BUTTON_RELEASE,
+    BUTTON_HOLD,    // still down after BUTTON_TAP_MS: talking starts
+    BUTTON_TAP,     // let go before that
+    BUTTON_RELEASE, // let go after a hold
     BUTTON_LONG_PRESS,
 } button_event_t;
 

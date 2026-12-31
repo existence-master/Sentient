@@ -4,6 +4,8 @@
     ~/.sentient/skills/pending/<name>/SKILL.md    waiting for review (new skill, or a proposed
                                                   update of the active skill with the same name)
     ~/.sentient/skills/archived/<name>/SKILL.md   retired by the curator or the user
+    ~/.sentient/skills/<name>/replay.json         the steps of a task the user showed in the browser, repeated by the
+                                                  ``browser_replay`` tool (#166)
     ~/.sentient/skills/<name>/references/*.md     optional reference files (a skill learned from long docs, #167):
                                                   ``skill_view`` reads one only when the skill is used
     ---
@@ -398,6 +400,7 @@ class SkillLibrary:
         created_by_review: bool = False,
         version: int | None = None,
         validate: list[dict] | None = None,
+        browser_profile: str | None = None,
     ) -> Path:
         """Create a skill. With ``pending`` and an active skill of the same name, this stores a
         proposed update next to it (see ``diff``). ``validate``: its checks (None keeps the active skill's)."""
@@ -414,7 +417,7 @@ class SkillLibrary:
             render_skill(
                 name, description, ensure_skill_sections(body), author=author, version=version, tags=tags,
                 requires_tools=requires_tools, created_by_review=created_by_review,
-                browser_profile=current.browser_profile if current else None,
+                browser_profile=browser_profile or (current.browser_profile if current else None),
                 validate=validate if validate is not None else (current.validate if current else None),
             ),
             encoding="utf-8",

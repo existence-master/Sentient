@@ -1377,3 +1377,66 @@ def test_action_call_history_keeps_other_tools_that_worked():
     assert [c["kind"] for c in history_of('{"ok": true, "stdout": "1"}')] == [outcomes.OTHER]
     assert history_of('{"error": "The user declined this action.", "declined": true}') == []
     assert history_of('{"ok": false, "error": "SyntaxError"}') == []
+
+
+async def test_arguments_the_model_left_out_are_put_in_before_the_user_is_asked(config, isolated_home):
+    """``Tool.fill_fn`` (#166): the approval and the saved chat show the call that runs, and calls of the same answer
+    can't change what an earlier one was asked about."""
+    from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
+
+    ran, ready = [], []
+
+    @tool(name="page_step", risk=Risk.write)
+    async def step(ctx: ToolContext) -> dict:
+        """Do the step."""
+        ready.append(True)
+        return {"ok": True}
+
+    @tool(name="page_goes_on", risk=Risk.write)
+    async def goes_on(ctx: ToolContext, number: int = 0) -> dict:
+        """Go on."""
+        ran.append(number)
+        return {"ok": True}
+
+    goes_on.fill_fn = lambda arguments, ctx: {"number": 3} if ready and not arguments.get("number") else None
+
+    class Page(ToolPlugin):
+        id = "page"
+        display_name = "Page"
+        tools = [step, goes_on]
+
+    config.tools.approvals.mode = "ask"
+    llm = FakeProvider(replies=[[tool_call("page_step"), tool_call("page_goes_on")], [tool_call("page_goes_on")], "Done."])
+    s = await SentientApp(config, llm=llm, db_path=isolated_home / "fill.db", enable_background=False).start()
+    try:
+        s.registry.register(Page())
+        sid, asked = await s.store.create_session(channel="cli"), []
+
+        async def allow(ev):
+            if isinstance(ev, ApprovalRequest):
+                asked.append((ev.name, ev.arguments))
+                s.approvals.resolve(ev.approval_id, "allow")
+
+        await _collect(s.agent, sid, "go on with the page", allow)
+        assert asked == [("page_step", {}), ("page_goes_on", {}), ("page_goes_on", {"number": 3})]
+        assert ran == [0, 3]  # in the first answer nothing was known yet, so it ran as the user saw it
+        saved = [c for m in await s.store.recent_messages(sid, 20) for c in m.get("tool_calls") or []]
+        assert '{"number": 3}' in str(saved[-1])
+    finally:
+        await s.stop()
+
+
+async def test_tools_already_offered_do_not_use_up_what_a_skill_can_add(config, isolated_home):
+    """#166: a skill that names many tools the chat already has still brings the one it is about."""
+    from types import SimpleNamespace
+
+    from sentient.agent.loop import MAX_SKILL_TOOLS
+
+    s = await SentientApp(config, llm=FakeProvider(), db_path=isolated_home / "cap.db", enable_background=False).start()
+    try:
+        names = [t.name for t in s.registry.tools()][: MAX_SKILL_TOOLS + 1]
+        ctx = SimpleNamespace(incognito=False, memory_allowed=True)
+        assert s.agent._tools_named_in(" ".join(names), ctx, names[:-1]) == names[-1:]
+        assert len(s.agent._tools_named_in(" ".join(t.name for t in s.registry.tools()), ctx, [])) == MAX_SKILL_TOOLS
+    finally:
+        await s.stop()

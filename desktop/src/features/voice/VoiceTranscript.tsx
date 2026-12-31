@@ -1,9 +1,10 @@
 import { IconAlertTriangle, IconCheck, IconMicrophone, IconShieldCheck, IconShieldQuestion, IconVolume, IconX } from '@tabler/icons-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef } from 'react'
-import { Badge, Button, Spinner } from '@/components/ui'
+import { Badge, Button, Spinner, Tooltip } from '@/components/ui'
 import { argsPreview, RISK_META, toolMeta } from '@/features/chat/toolMeta'
 import { cn } from '@/lib/utils'
+import { answerTime } from './latency'
 import { voice, type VoiceApproval, type VoiceToolChip, type VoiceTurn } from './session'
 
 const SUGGESTIONS = ["What's on my calendar tomorrow?", 'Catch me up on unread email', 'Remind me to call Mom at 6']
@@ -62,6 +63,7 @@ export function VoiceTranscript({ turns, live, speaking, className }: { turns: V
 
 function AssistantTurn({ turn, speaking }: { turn: VoiceTurn; speaking: boolean }) {
   const text = turn.text || turn.spoken.join(' ')
+  const time = answerTime(turn.metrics)
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wide text-fg-subtle">
@@ -70,6 +72,13 @@ function AssistantTurn({ turn, speaking }: { turn: VoiceTurn; speaking: boolean 
           <span className="flex items-center gap-1 normal-case tracking-normal text-accent-text">
             <IconVolume size={12} /> speaking
           </span>
+        )}
+        {time && (
+          <Tooltip content={time.detail}>
+            <span tabIndex={0} className="ml-auto normal-case tabular-nums tracking-normal text-fg-faint">
+              {time.label}
+            </span>
+          </Tooltip>
         )}
       </div>
       {turn.tools.length > 0 && (

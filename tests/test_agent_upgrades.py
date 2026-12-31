@@ -567,6 +567,72 @@ async def test_user_model_context_in_prompt_with_timeout(config, isolated_home, 
         await s.stop()
 
 
+async def test_a_skill_brings_the_tools_its_text_names(config, isolated_home, monkeypatch):
+    read = [{"id": "c1", "name": "skill_view", "arguments": {"name": "what-time"}}]
+    llm = FakeProvider(replies=[read, [{"id": "c2", "name": "current_datetime", "arguments": {}}], "It is noon."])
+    s = await start(config, isolated_home, llm, "brings")
+
+    async def select(text, **kwargs):
+        return ["skill_view"]
+
+    monkeypatch.setattr(s.agent.tool_selector, "select", select)
+    try:
+        s.skills.write("what-time", "Tells the time", "## Procedure\n1. Call `current_datetime`, never `fly_to_moon`.", author="user", pending=False)
+        s.skills.reload()
+        sid = await s.store.create_session(channel="cli")
+        async for _ in s.agent.run_turn(sid, "the time please", channel="cli"):
+            pass
+        offered = [{t["function"]["name"] for t in c["tools"] or []} for c in llm.calls if c["tools"]]
+        assert offered[:2] == [{"skill_view"}, {"skill_view", "current_datetime"}]
+        last = [m["content"] for m in llm.calls[-1]["messages"] if m["role"] == "tool"][-1]
+        assert "unknown tool" not in last
+        # a run with a fixed list of tools (a helper, a task) is never given more
+        llm.replies = [read, "I can't tell."]
+        ctx = ToolContext(store=s.store, config=config, llm=llm, session_id=sid, extra={"skills": s.skills})
+        async for _ in s.agent.run_loop([{"role": "user", "content": "time"}], ctx, result=LoopResult(), tool_names=["skill_view"]):
+            pass
+        assert [t["function"]["name"] for t in llm.calls[-1]["tools"]] == ["skill_view"]
+    finally:
+        await s.stop()
+
+
+async def test_the_next_message_knows_the_tools_of_the_last_reply(config, isolated_home, monkeypatch):
+    llm = FakeProvider(replies=[[{"id": "c1", "name": "current_datetime", "arguments": {}}], "It is noon. Again?", "Sure."])
+    s = await start(config, isolated_home, llm, "goes-on")
+    seen = []
+
+    async def select(text, **kwargs):
+        seen.append(kwargs["last_tools"])
+
+    monkeypatch.setattr(s.agent.tool_selector, "select", select)
+    try:
+        sid = await s.store.create_session(channel="cli")
+        for text in ("what time is it", "yes, go ahead"):
+            async for _ in s.agent.run_turn(sid, text, channel="cli"):
+                pass
+        assert seen == [[], ["current_datetime"]]
+    finally:
+        await s.stop()
+
+
+async def test_a_skill_called_like_a_tool_is_explained(config, isolated_home):
+    """Small models do this: qwen3:8b called the skill's name with its inputs, and gave up on "unknown tool" (#166)."""
+    llm = FakeProvider(replies=[[{"id": "c1", "name": "find_trains", "arguments": {"to": "Goa"}}], "Let me read it."])
+    s = await start(config, isolated_home, llm, "explained")
+    try:
+        s.skills.write("find-trains", "Finds trains", "## Procedure\n1. Do it.", author="user", pending=False)
+        s.skills.reload()
+        sid = await s.store.create_session(channel="cli")
+        async for _ in s.agent.run_turn(sid, "trains to Goa", channel="cli"):
+            pass
+        said = next(m["content"] for m in llm.calls[-1]["messages"] if m["role"] == "tool")
+        assert 'unknown tool find_trains. ' in said and "call skill_view with name" in said
+        # where the model can't read skills, it isn't sent to one
+        assert s.agent._unknown_tool("find-trains", {"browser_open"}) == "unknown tool find-trains"
+    finally:
+        await s.stop()
+
+
 async def test_turn_completed_carries_errors_and_skills(config, isolated_home):
     calls = [
         {"id": "c1", "name": "skill_view", "arguments": {"name": "demo-skill"}},
@@ -664,12 +730,12 @@ def test_capability_rules_follow_available_tools():
     base = dict(snapshot={}, facts=[], skills_index="", assistant_name="Sentient", user_name="Maya",
                 channel="desktop")
     plain = build_system_prompt(**base, tool_names=["memory_recall"])
-    assert "Open browser button" not in plain and "execute_code" not in plain
+    assert "browser_ask_user" not in plain and "execute_code" not in plain
     rich = build_system_prompt(
         **base, tool_names=["browser_open", "execute_code", "delegate_task", "device_take_photo"],
         user_context="- Likes short answers",
     )
-    assert "Open browser button" in rich and "Never type passwords" in rich
+    assert "browser_ask_user" in rich and "Never type passwords" in rich
     assert "Use execute_code" in rich and "delegate_task" in rich and "device_*" in rich
     assert "## How the user likes things\n- Likes short answers" in rich
 

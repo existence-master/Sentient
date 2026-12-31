@@ -13,7 +13,8 @@ import { previewBrowser, previewFrame, previewMode, previewOr } from '@/features
 
 export const browserKeys = {
   status: ['browser', 'status'] as const,
-  profiles: ['browser', 'profiles'] as const
+  profiles: ['browser', 'profiles'] as const,
+  signIns: ['browser', 'sign-ins'] as const
 }
 
 interface BrowserViewState {
@@ -62,6 +63,14 @@ export function useBrowserActions() {
     close: useMutation({
       mutationFn: () => previewOr(api.browser.close, () => ({ ...previewBrowser(), running: false, tabs: [] })),
       onSuccess
+    }),
+    takeOver: useMutation({ mutationFn: (run?: { task_id: string; run_id: string }) => api.browser.takeOver(run), onSuccess }),
+    handBack: useMutation({ mutationFn: (done: boolean) => api.browser.handBack(done), onSuccess }),
+    startRecording: useMutation({ mutationFn: ({ url, profile }: { url?: string; profile?: string }) => api.browser.startRecording(url, profile), onSuccess }),
+    discardRecording: useMutation({ mutationFn: () => api.browser.discardRecording(), onSuccess }),
+    saveRecording: useMutation({
+      mutationFn: (about: string) => api.browser.saveRecording(about),
+      onSettled: () => void qc.invalidateQueries({ queryKey: browserKeys.status })
     })
   }
 }
@@ -76,6 +85,19 @@ const previewProfiles = (): BrowserProfiles => ({
 
 export function useBrowserProfiles(enabled = true) {
   return useQuery({ queryKey: browserKeys.profiles, queryFn: () => previewOr(api.browser.profiles, previewProfiles), enabled })
+}
+
+/** The sites you signed in to in Sentient's browser. Older engines don't have this. */
+export function useSignIns() {
+  return useQuery({ queryKey: browserKeys.signIns, queryFn: api.browser.signIns, retry: false })
+}
+
+export function useSignOut() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ profile, site }: { profile: string; site: string }) => api.browser.signOut(profile, site),
+    onSuccess: (list) => qc.setQueryData(browserKeys.signIns, list)
+  })
 }
 
 export function useBrowserProfileActions() {

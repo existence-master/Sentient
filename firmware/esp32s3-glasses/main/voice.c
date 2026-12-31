@@ -75,6 +75,9 @@ static void handle_text(const char *text) {
         } else if (strcmp(t, "audio_end") == 0) {
             audio_play_end(3000);
             s_speaking = false;
+        } else if (strcmp(t, "audio_stop") == 0) {
+            audio_play_stop(); // the user talks over what is still queued
+            s_speaking = false;
         } else if (strcmp(t, "transcript") == 0) {
             const cJSON *value = cJSON_GetObjectItem(msg, "text");
             if (cJSON_IsString(value)) ESP_LOGI(TAG, "you said: %s", value->valuestring);
@@ -216,6 +219,12 @@ void voice_interrupt(void) {
     audio_play_stop();
     s_speaking = false;
     send_text("{\"type\":\"interrupt\"}");
+}
+
+void voice_close(void) {
+    if (s_streaming || s_client == NULL || !esp_websocket_client_is_connected(s_client)) return;
+    send_text("{\"type\":\"stop\"}");
+    esp_websocket_client_close(s_client, pdMS_TO_TICKS(1000));
 }
 
 bool voice_is_speaking(void) {

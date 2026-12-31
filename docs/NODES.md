@@ -16,7 +16,7 @@ is `sentient/nodes/web/app.js`.
 | LAN listener (when *Settings › Devices › Accept devices on your network* is on) | `wss://<lan-ip>:7778/ws/node` (port = `nodes.lan_port`) | glasses, phones on the same network |
 | Loopback gateway | `ws://127.0.0.1:<gateway port>/ws/node` | the desktop app, developer tools on the same PC |
 
-The LAN listener serves **only**: `WS /ws/node`, `WS /ws/voice`, `GET /node/` (web app) and
+The LAN listener serves **only**: `WS /ws/node`, `WS /ws/voice`, `WS /ws/capture`, `GET /node/` (web app) and
 `POST /api/nodes/upload`. Nothing else of the engine is reachable from the network.
 
 ### Discovery (mDNS / DNS-SD)
@@ -236,9 +236,26 @@ Open `wss://<host>:7778/ws/voice?node_token=<token>` (same TLS pinning) and foll
 - Replies: each `{"type": "audio", "format": "wav"|"pcm16", "sentence_index", "text"}` header is followed by exactly one
   binary frame with that sentence's audio. With `audio_format: "pcm16"` the frame is raw PCM16 mono (no header) at the
   `sample_rate` announced in `ready`. `audio_end` closes the turn.
-- Barge-in: `{"type": "interrupt"}` when the user presses the button while the assistant speaks.
+- Barge-in: `{"type": "interrupt"}` when the user presses the button while the assistant speaks. When the user talks over
+  a reply that was already sent in full, the server sends `audio_stop`: stop playing and drop what is queued.
 - Hands-free: `mode: "wake"` listens for the wake word first (section 16).
 - Keep the voice socket closed while idle to save power; open it on button press (it is ready within one round trip).
+
+### 6.1 Recording a conversation (#171)
+Open `WS /ws/capture?node_token=<token>` (same certificate and pin as the node socket) when the user starts it, and only
+then. The conversation becomes a meeting in Sentient with a transcript, notes and action items (`docs/API.md` section 25).
+
+- Sentient answers `{"type": "recording", "id", "sample_rate": 16000}`. Then send the microphone as binary frames of raw
+  PCM16 mono, 40 ms each is a good size. Nothing talks back.
+- To end it send `{"type": "stop"}`. The answer is `{"type": "stopped", "id"}` and the socket closes. The same message
+  comes when it is ended in Sentient (Stop, Turn off, Stop everything, too long): **turn the microphone off** then.
+- `{"type": "error", "code": "not_recording", "message"}` and a close: something else is being recorded, or Sentient is stopped.
+- A connection that drops doesn't end it. Connect again within 45 seconds with `&id=<id from recording>` and it goes on;
+  after that it ends by itself. If it was ended in Sentient meanwhile the answer is `not_recording`: **turn the microphone
+  off**. Without `id` a new conversation starts, so leave it out only when the user starts one.
+- The token is in the address, so check the certificate before you send that request, not after.
+- Show the user that it records. Sentient shows the microphone with the device's name; don't also report `mic` in `state`.
+- The reference node does this with a file: type `r conversation.wav`.
 
 ## 7. Errors and close codes
 
@@ -429,10 +446,13 @@ Redo step 1 only if the connection starts failing with a certificate error (Sent
 
 One GPIO with an internal pull-up, 30 ms debounce, polled in a small task:
 
-- **Press**: send `{"type":"event","event":"button","data":{"action":"press"}}` on the node socket, open `/ws/voice?node_token=…`
-  (already pinned, so it is one round trip), send `start`, and begin streaming microphone frames.
+- **Press**: send `{"type":"event","event":"button","data":{"action":"press"}}` on the node socket.
+- **Still held after 300 ms** (`BUTTON_TAP_MS`): open `/ws/voice?node_token=…` (already pinned, so it is one round trip),
+  send `start`, and begin streaming microphone frames.
 - **Release**: send `{"type":"end_utterance"}`, stop streaming, keep the socket open for the reply, then close it after
   `VOICE_IDLE_CLOSE_MS` (default 20 s) of silence.
+- **Tap** (let go within 300 ms): start recording the conversation over `/ws/capture` (section 6.1), or end it. Two rising
+  beeps say it records, two falling ones that it ended. While it records, holding the button does not talk.
 - **Press while the assistant is speaking**: send `{"type":"interrupt"}` and stop playback immediately (barge-in).
 - A long press (2 s) can send `{"event":"button","data":{"action":"long_press"}}`; the engine just forwards it as `node.event`.
 

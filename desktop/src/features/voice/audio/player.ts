@@ -1,3 +1,5 @@
+const DUCKED = 0.25
+
 /**
  * Plays the per-sentence WAV frames from `/ws/voice` in `sentence_index` order, gaplessly,
  * and exposes the output level for the visualizer. `stop()` silences everything at once.
@@ -12,13 +14,22 @@ export class SentencePlayer {
   private next = 0
   private playhead = 0
   private generation = 0
+  private ducked = false
   onIdle?: () => void
+
+  /** Quieter while somebody may be talking over it; the engine decides whether to stop. */
+  duck(on: boolean): void {
+    if (!this.ctx || !this.gain || on === this.ducked) return
+    this.ducked = on
+    this.gain.gain.setTargetAtTime(on ? DUCKED : 1, this.ctx.currentTime, on ? 0.03 : 0.15)
+  }
 
   /** Create/resume the context. Call from a user gesture when possible. */
   ensure(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
       this.ctx = new AudioContext({ latencyHint: 'interactive' })
       this.gain = this.ctx.createGain()
+      this.ducked = false
       this.analyser = this.ctx.createAnalyser()
       this.analyser.fftSize = 512
       this.scratch = new Float32Array(this.analyser.fftSize)
@@ -98,6 +109,7 @@ export class SentencePlayer {
     this.sources.clear()
     this.pending.clear()
     this.playhead = 0
+    this.duck(false)
   }
 
   /** RMS of the current output, 0..1. */

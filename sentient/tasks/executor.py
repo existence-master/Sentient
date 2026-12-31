@@ -56,7 +56,7 @@ from sentient.tasks.prompts import (
 )
 from sentient.tasks.schedule import get_tz
 from sentient.tools import sensitive
-from sentient.tools.base import Risk, Tool, effective_risk
+from sentient.tools.base import ASKED_ADDRESSES_KEY, Risk, Tool, effective_risk
 from sentient.tools.rules import hands_off, is_purchase, never_message, sends_out, untrusted_in
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -82,12 +82,20 @@ CONTINUE_NUDGE = (
 _ANNOUNCE_RE = re.compile(
     r"\b(?:I will|I'll|I am going to|I'm going to|let me|let's|now I will|next,? I will|I shall)\s+"
     r"(?:now\s+|then\s+|next\s+)?(?:proceed|create|write|save|start|begin|go ahead|draft|compose|generate|"
-    r"make|put|store|send|update|add|fetch|search|check|record|note)\b",
+    r"make|put|store|send|update|add|fetch|search|check|record|note|try|attempt)\b",
     re.IGNORECASE,
 )
 _DONE_RE = re.compile(
     r"\b(?:saved|created|written|wrote|done|completed|finished|sent|updated|added|here is|here's)\b", re.IGNORECASE
 )
+
+
+_ADDRESS_RE = re.compile(r"https?://[^\s<>\"'\u201c\u201d]+", re.IGNORECASE)
+
+
+def addresses_in(request: str) -> list[str]:
+    """The web addresses the user's request names, without the punctuation of the sentence around them."""
+    return list(dict.fromkeys(a.rstrip(".,;:!?)]}") for a in _ADDRESS_RE.findall(request or "")))
 
 
 def announces_unfinished_work(text: str) -> bool:
@@ -440,6 +448,8 @@ async def execute_single(
             ctx.memory_scope = memory_scopes.of_task(task)  # what it recalls and saves (#155)
             # CAN_PAUSE_KEY: an "ask" rule holds the call and the run pauses to ask, instead of failing (#139)
             ctx.extra.update({"task_id": task_id, "run_id": run_id, ask.STATE_KEY: asking, CAN_PAUSE_KEY: True})
+            if task.get("source") == "user":
+                ctx.extra[ASKED_ADDRESSES_KEY] = addresses_in(task.get("original_prompt") or "")
             if task.get("browser_profile"):  # the browser tools use the task's profile (docs/API.md section 12)
                 ctx.extra["browser_profile"] = task["browser_profile"]
             if continuity.applies(task):
@@ -461,6 +471,8 @@ async def execute_single(
             if isinstance(checkpoint, list) and checkpoint:
                 if svc.holding(run_id):  # paused before an approved call ran: it runs once the task is resumed
                     raise RunHeld()
+                if (profile := stuck.profile_in(checkpoint)) in app.config.browser.profiles:
+                    ctx.extra["browser_profile"] = profile  # the one it was using, not the task's own again (#111)
 
                 def helper_moved(_id: str, _text: str) -> None:
                     if watch.stall_s:
@@ -600,7 +612,7 @@ async def execute_single(
         # it read outside content, or a tool is set to Ask (#139): ask before that call
         raise RunPaused(ask.held_pending(result.needs_ok, app.config.tools.approvals))
     if watch.reason and not asking.get("question"):  # stuck: ask what to do (tasks/stuck.py)
-        raise RunPaused(stuck.pending(watch.kind or "stalled", watch.reason))
+        raise RunPaused(stuck.pending(watch.kind or "stalled", watch.reason, watch.page))
     if result.paused:
         raise RunPaused({
             "question": asking["question"],

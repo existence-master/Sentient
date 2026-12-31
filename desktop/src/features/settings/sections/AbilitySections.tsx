@@ -13,6 +13,7 @@ import { useTerminalStatus } from '@/hooks/terminal'
 import type { VoicePrepareTarget } from '@/lib/types'
 import { SchemaForm } from '../SchemaForm'
 import { BrowserProfilesSection } from './BrowserProfiles'
+import { SignInsSection } from './SignIns'
 import type { SectionProps } from '../SettingsPage'
 
 export const WAKE_KEYS = ['voice.wake_word', 'voice.wake_engine', 'voice.wake_sensitivity', 'voice.wake_model', 'voice.wake_whisper_model', 'voice.wake_earcon', 'voice.follow_up_seconds']
@@ -184,6 +185,7 @@ export function BrowserSection({ query }: SectionProps) {
       ) : (
         <>
           {(!query.trim() || /profile|sign|account|attach|brave|devtools/i.test(query)) && <BrowserProfilesSection />}
+          {(!query.trim() || /sign|account|website|log ?(in|out)|cookie/i.test(query)) && <SignInsSection />}
           <SchemaForm section="browser" title="Using the web" filter={query} />
         </>
       )}
@@ -266,7 +268,7 @@ export function WakeWordSection({ query }: SectionProps) {
           )}
         </FormSection>
       )}
-      <SchemaForm section="voice" title="Wake word" include={WAKE_KEYS} filter={query} />
+      <SchemaForm section="voice" title="Wake word" include={WAKE_KEYS} filter={query} quiet />
     </div>
   )
 }

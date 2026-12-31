@@ -99,8 +99,16 @@ def bind_call(sink: ProgressSink | None, call_id: str, name: str) -> contextvars
 # A run without memory (``ToolContext.memory_allowed`` False) is never offered them and they refuse to run (#154, #525).
 MEMORY_TOOLS = frozenset({
     "memory_recall", "memory_search_by_source", "memory_search_history", "history_semantic_search",
-    "history_time_search", "user_model_ask", "memory_forget",
+    "history_time_search", "user_model_ask", "memory_forget", "meeting_search", "meeting_read",
 })
+# In a ``web_fetch`` result (#111): the site's sign-in page came back, not the page. The run then also gets these browser
+# tools, which only read: the user signs in themselves.
+SIGN_IN_KEY = "sign_in"
+# In a task run's ``ctx.extra``: the web addresses the user's own request names. ``web_fetch`` opens one of these in the
+# browser itself when it is behind a sign-in; another page the run came across only gets the hint.
+ASKED_ADDRESSES_KEY = "asked_addresses"
+SIGN_IN_PAGE_CHARS = 1_500  # a page with a password field and little else to read is a sign-in page
+SIGN_IN_TOOLS = ("browser_open", "browser_snapshot", "browser_scroll", "browser_extract", "browser_ask_user")
 MEMORY_OFF_ERROR = "This chat doesn't use what Sentient knows about the user. Answer from this chat alone."
 
 
@@ -240,6 +248,9 @@ class Tool:
     # True for a call the tool will refuse whatever the user says, so a card or ID number in it needs no question first
     # (``sensitive.check``). A tool that says True must keep to it.
     refuses_fn: RefusesFn | None = None
+    # The arguments of a call that left them out, when code knows them (``fill_fn(arguments, ctx) -> dict | None``). The
+    # loop puts them in before the call is saved, checked and approved, so everyone sees what runs.
+    fill_fn: Callable[[dict, ToolContext], dict | None] | None = None
 
     def openai_schema(self) -> dict:
         schema = self.params_model.model_json_schema()

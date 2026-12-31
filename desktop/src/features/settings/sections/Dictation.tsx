@@ -131,7 +131,7 @@ export function DictationSection({ query }: SectionProps) {
           cursor is before you dictate.
         </Alert>
       )}
-      <SchemaForm section="voice" title="Dictation" include={DICTATION_KEYS} filter={query} />
+      <SchemaForm section="voice" title="Dictation" include={DICTATION_KEYS} filter={query} quiet />
     </div>
   )
 }

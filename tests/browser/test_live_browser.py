@@ -137,7 +137,7 @@ async def test_safety_in_real_pages(browser, site):
 
     pw = ref_of(text, r'textbox "Password"')
     refused = await bt.browser_type.call(ctx, {"ref": pw, "text": "hunter2"})
-    assert "password" in refused["error"] and "Open browser" in refused["error"]
+    assert "password" in refused["error"]
     card = ref_of(text, r'textbox "Card number"')
     assert "card" in (await bt.browser_type.call(ctx, {"ref": card, "text": "4111"}))["error"]
     coupon = ref_of(text, r'textbox "Coupon"')
@@ -149,7 +149,7 @@ async def test_safety_in_real_pages(browser, site):
 
     delete = ref_of(text, r'button "Delete account"')
     # no approval check happened for this call (risk_fn not consulted): refuse
-    assert "Open browser" in (await bt.browser_click.call(ctx, {"ref": delete}))["error"]
+    assert "browser_ask_user" in (await bt.browser_click.call(ctx, {"ref": delete}))["error"]
     # approvals saw it as send: the click goes through and the confirm() dialog is accepted
     assert bt.browser_click.risk_fn({"ref": delete}, ctx) == Risk.send
     res = await bt.browser_click.call(ctx, {"ref": delete})
@@ -170,7 +170,7 @@ async def test_tabs_select_scroll_press(browser, site):
     text = (await bt.browser_open.call(ctx, {"url": f"{site}/index.html"}))["text"]
 
     country = ref_of(text, r'combobox "Country"')
-    assert (await bt.browser_select.call(ctx, {"ref": country, "option": "Japan"}))["ok"]
+    assert (await bt.browser_select.call(ctx, {"ref": country, "option": "japan"}))["ok"]
     assert 'combobox "Country" value="Japan"' in (await bt.browser_snapshot.call(ctx, {}))["text"]
     assert "isn't a dropdown" in (await bt.browser_select.call(ctx, {"ref": ref_of(text, r'button "Search"'), "option": "x"}))["error"]
 

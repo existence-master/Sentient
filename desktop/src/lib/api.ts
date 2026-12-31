@@ -20,6 +20,9 @@ import type {
   BackupInspect,
   BackupOverview,
   FoldersOverview,
+  MeetingDetail,
+  MeetingsOverview,
+  MeetingTrack,
   WatchedFolder,
   TimelineFilters,
   TimelinePage,
@@ -28,7 +31,9 @@ import type {
   BrowserProfileCreate,
   BrowserProfilePatch,
   BrowserProfiles,
+  BrowserSignIn,
   BrowserStatus,
+  RecordedSkill,
   Channel,
   ChannelPairing,
   ClaudeCodeStatus,
@@ -280,7 +285,7 @@ export function buildUrl(path: string, query?: Query): string {
 
 async function send(method: string, path: string, opts: RequestOptions = {}): Promise<Response> {
   const conn = connection ?? (await whenConnected())
-  const isForm = typeof FormData !== 'undefined' && opts.body instanceof FormData
+  const isRaw = (typeof FormData !== 'undefined' && opts.body instanceof FormData) || opts.body instanceof ArrayBuffer
   let res: Response
   try {
     res = await fetch(buildUrl(path, opts.query), {
@@ -288,10 +293,10 @@ async function send(method: string, path: string, opts: RequestOptions = {}): Pr
       signal: opts.signal,
       headers: {
         Authorization: `Bearer ${conn.token}`,
-        ...(opts.body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {}),
+        ...(opts.body !== undefined && !isRaw ? { 'Content-Type': 'application/json' } : {}),
         ...opts.headers
       },
-      body: opts.body === undefined ? undefined : isForm ? (opts.body as FormData) : JSON.stringify(opts.body)
+      body: opts.body === undefined ? undefined : isRaw ? (opts.body as FormData | ArrayBuffer) : JSON.stringify(opts.body)
     })
   } catch (err) {
     if ((err as Error)?.name === 'AbortError') throw err
@@ -885,6 +890,17 @@ export const api = {
     updateProfile: (name: string, patch: BrowserProfilePatch) => http.patch<BrowserProfiles>(`/api/browser/profiles/${enc(name)}`, patch),
     deleteProfile: (name: string) => http.delete<BrowserProfiles>(`/api/browser/profiles/${enc(name)}`),
     close: () => http.post<BrowserStatus>('/api/browser/close'),
+    /** You get the browser in a window and Sentient's steps wait. `run`: the paused task run it is for. */
+    takeOver: (run?: { task_id: string; run_id: string }) => http.post<BrowserStatus>('/api/browser/take-over', run ?? {}),
+    /** `done` false: you couldn't do the step Sentient asked for. */
+    handBack: (done = true) => http.post<BrowserStatus>('/api/browser/hand-back', { done }),
+    signIns: () => http.get<{ sign_ins: BrowserSignIn[] }>('/api/browser/sign-ins').then((r) => r.sign_ins),
+    signOut: (profile: string, site: string) =>
+      http.delete<{ sign_ins: BrowserSignIn[] }>('/api/browser/sign-ins', { query: { profile, site } }).then((r) => r.sign_ins),
+    /** Opens a window where the user does a task once while Sentient writes down the steps (#166). */
+    startRecording: (url?: string, profile?: string) => http.post<BrowserStatus>('/api/browser/recording', { ...(url ? { url } : {}), ...(profile ? { profile } : {}) }),
+    saveRecording: (about: string) => http.post<RecordedSkill>('/api/browser/recording/save', { about }),
+    discardRecording: () => http.delete<BrowserStatus>('/api/browser/recording'),
     screenshotUrl: (bust?: number) => authedUrl('/api/browser/screenshot', { t: bust })
   },
 
@@ -969,6 +985,21 @@ export const api = {
     remove: (id: string, forget = false) =>
       http.delete<{ removed: boolean } & Forgotten>(`/api/folders/${id}`, forget ? { query: { forget: true } } : undefined),
     rescan: (id: string) => http.post<{ queued: boolean }>(`/api/folders/${id}/rescan`, {})
+  },
+
+  // §25 meeting notes (#160) --------------------------------------------------------------------
+  meetings: {
+    list: () => http.get<MeetingsOverview>('/api/meetings'),
+    get: (id: string) => http.get<MeetingDetail>(`/api/meetings/${id}`),
+    begin: (title: string, others: boolean) => http.post<MeetingDetail>('/api/meetings', { title, others }),
+    audio: (id: string, track: MeetingTrack, atMs: number, pcm: ArrayBuffer) =>
+      request<{ recording: boolean }>('POST', `/api/meetings/${id}/audio`, { query: { track, at_ms: atMs }, body: pcm }),
+    /** `missedMs`: sound that was recorded and never reached the engine. */
+    stop: (id: string, missedMs = 0) => http.post<MeetingDetail>(`/api/meetings/${id}/stop`, { missed_ms: missedMs }),
+    rename: (id: string, title: string) => http.patch<MeetingDetail>(`/api/meetings/${id}`, { title }),
+    writeNotes: (id: string) => http.post<MeetingDetail>(`/api/meetings/${id}/notes`, {}),
+    makeTask: (id: string, actionId: string) => http.post<Task>(`/api/meetings/${id}/actions/${actionId}/task`, {}),
+    remove: (id: string) => http.delete<{ removed: boolean }>(`/api/meetings/${id}`)
   },
 
   // §21 activity timeline ---------------------------------------------------------------------
