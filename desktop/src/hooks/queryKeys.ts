@@ -104,6 +104,8 @@ export const qk = {
   usage: (days: number) => ['usage', days] as const,
   usageCost: ['usage', 'cost'] as const,
   files: ['files'] as const,
+  filePreview: (name: string, version: string) => ['files', 'preview', name, version] as const,
+  fileVersions: (name: string) => ['files', 'versions', name] as const,
   fileExists: (name: string) => ['files', 'exists', name] as const,
   tools: ['tools'] as const,
 

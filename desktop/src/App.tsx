@@ -7,6 +7,7 @@ import { AppShell } from '@/components/shell/AppShell'
 import { ActivityPage } from '@/features/activity/ActivityPage'
 import { EngineError, Splash } from '@/components/shell/EngineScreens'
 import { TooltipProvider } from '@/components/ui'
+import { FilePreviewHost } from '@/features/files/FilePreview'
 import { ChannelsPage } from '@/features/channels/ChannelsPage'
 import { ChatPage } from '@/features/chat/ChatPage'
 import { holdScreenShare } from '@/features/chat/screenShare'
@@ -59,6 +60,7 @@ export function App() {
           <HashRouter>
             <GlobalCommands />
             <IncognitoCleanup />
+            <FilePreviewHost />
             <Routes>
               <Route element={<EngineGate />}>
                 <Route element={<BootstrapGate />}>
