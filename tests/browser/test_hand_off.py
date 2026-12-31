@@ -174,11 +174,14 @@ async def test_a_step_that_was_already_queued_waits_for_the_user_too(desk, club)
     ctx = chat(desk)
     await bt.browser_open.call(ctx, {"url": f"{club}/pay"})
     await desk.take_over()
-    await desk.hand_back()  # the window is visible now: taking over again needs no lock
+    await desk.hand_back()  # the window is visible now, so the page stays the same one
     async with desk._lock:  # another step is still going
         queued = asyncio.create_task(bt.browser_open.call(ctx, {"url": f"{club}/login"}))
         await asyncio.sleep(0.2)
-        await desk.take_over()
+        taking = asyncio.create_task(desk.take_over())
+        await asyncio.sleep(0.2)
+        assert not taking.done()  # the user has it once that step can't act any more
+    await asyncio.wait_for(taking, 10)
     await asyncio.sleep(0.5)
     assert not queued.done() and desk._active.url == f"{club}/pay"
     await desk.hand_back()
@@ -307,6 +310,26 @@ async def test_a_signed_out_site_stays_signed_out_after_a_restart(desk, club):
     await desk._context.close()  # closed from outside: nothing is read from it again
     await until(lambda: desk._context is None)
     assert (await bt.browser_open.call(ctx, {"url": f"{club}/members"}))["title"] == "Sign in"
+
+
+async def test_a_replay_that_waited_long_enough_doesnt_wait_again_for_the_page(desk, club, monkeypatch):
+    waits = []
+
+    async def taken(number):  # they take it right after the step began
+        await desk.take_over()
+        return False
+
+    async def too_long(ctx):
+        waits.append(1)
+        return desk._hold is None
+
+    await desk.open(chat(desk), f"{club}/pay")
+    steps = [{"do": "open", "url": f"{club}/login"}]
+    run = replay.Replay(desk, chat(desk), "x", {"version": 1, "steps": steps, "inputs": []}, {})
+    monkeypatch.setattr(run, "_users_turn", taken)
+    monkeypatch.setattr(desk, "wait_for_user", too_long)
+    out = await run.run()
+    assert "hasn't handed it back" in out["error"] and waits == [1] and desk._active.url == f"{club}/pay"
 
 
 async def test_a_replay_waits_while_the_user_has_the_browser(desk, club):

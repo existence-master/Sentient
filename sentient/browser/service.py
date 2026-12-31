@@ -110,6 +110,10 @@ class BrowserError(Exception):
     """A failure whose message is safe and useful to show the user and the model."""
 
 
+class UsersTurn(BrowserError):
+    """The user has the browser (#111), and Sentient waited long enough."""
+
+
 # ----------------------------------------------------------------------------- profiles
 def profile_name(raw: Any) -> str:
     """A profile name from what the user typed: lowercase letters, numbers and dashes ("X growth" -> "x-growth")."""
@@ -951,11 +955,14 @@ class BrowserService(Service):
         self._handed_back.clear()
         self._hold_run = run
         try:
-            tab = self._active
-            if self._context is not None and not other and not self._headless and tab is not None and not tab.is_closed():
-                await tab.bring_to_front()  # already in a window: no second tab
-                self._for_user = not self._attached
-            else:
+            async with self._lock:  # Sentient's step that runs right now ends first; the next one waits
+                tab = self._active
+                shown = (self._context is not None and not other and not self._headless
+                         and tab is not None and not tab.is_closed())  # fmt: skip
+                if shown:
+                    await tab.bring_to_front()  # already in a window: no second tab
+                    self._for_user = not self._attached
+            if not shown:
                 await self._restart(headless=False, url=url, profile=profile)
         except BaseException:
             if self._hold is hold:
@@ -1097,7 +1104,7 @@ class BrowserService(Service):
         was already waiting for the action before it when they took it."""
         while True:
             if not await self.wait_for_user(ctx):
-                raise BrowserError("The user has the browser and hasn't handed it back. Go on without it, or say so.")
+                raise UsersTurn("The user has the browser and hasn't handed it back. Go on without it, or say so.")
             async with self._lock:
                 if self._hold is None:
                     yield

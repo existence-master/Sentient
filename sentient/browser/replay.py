@@ -17,11 +17,11 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from sentient.browser import safety
 from sentient.browser.record import KEYS, MAX_STEPS, VERSION, fill, step_text
-from sentient.browser.service import BrowserError
+from sentient.browser.service import BrowserError, UsersTurn
 from sentient.browser.snapshot import DESCRIBE_JS, ELEMENT_INFO_JS, REF_ATTR, identity
 from sentient.tools.base import Risk
 
@@ -163,6 +163,8 @@ class Replay:
                 self.ctx.progress({"kind": "browser", "text": f"Step {number} of {total}: {step_text(step, self.values)}"})
                 try:
                     await self._do(step, number)
+                except UsersTurn:  # it waited for the user already: no page to ask for, that would wait again
+                    self._not_back(number)
                 except BrowserError as exc:  # an option that is gone, an address that can't be opened
                     await self._gone(number, str(exc).rstrip("."))
         except _Stop as stop:
@@ -205,9 +207,12 @@ class Replay:
         if not self.service.with_user:
             return False
         if not await self.service.wait_for_user(self.ctx):
-            raise _Stop({"error": f"The user has the browser and hasn't handed it back, so this stopped before step {number}.",
-                         "step": number, "then": self._go_on(number - 1)})
+            self._not_back(number)
         return True
+
+    def _not_back(self, number: int) -> NoReturn:
+        raise _Stop({"error": f"The user has the browser and hasn't handed it back, so this stopped before step {number}.",
+                     "step": number, "then": self._go_on(number - 1)})
 
     async def _click(self, step: dict, number: int, el: dict) -> None:
         if self._asks(safety.click_risk(el)):
