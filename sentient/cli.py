@@ -80,6 +80,10 @@ def selfcheck():
             whatsapp_web.check()
         except Exception as exc:
             missing.append(f"WhatsApp: {type(exc).__name__}: {exc}")
+    from sentient.tasks import share
+
+    if not share._bundled():
+        missing.append("The ready tasks (tasks/templates) are missing")
     if missing:
         console.print("selfcheck failed:\n" + "\n".join(missing))
         raise typer.Exit(1)

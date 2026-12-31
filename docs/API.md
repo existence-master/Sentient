@@ -1023,6 +1023,15 @@ A run that called no tool and answers nothing still fails. Chat replies (`done.c
 - `GET /api/tasks` → `[Task]`
 - `GET /api/tasks/{id}` → `Task`
 - `POST /api/tasks` `{prompt, is_swarm?: bool, assignee?: "ai", model?, browser_profile?, memory_scope?}` → `Task` (status `planning`; refinement + planning continue in the background and arrive as `task.updated`)
+- `GET /api/tasks/templates` → `[{id, category, icon, title, summary, prompt, blanks: [{id, label, value?, example?}],
+  needs: [{id, name, connected}]}]`: the ready tasks of the gallery ("Task files and ready tasks" below)
+- `GET /api/tasks/{id}/file` → `{filename, text}`: the task as a file to pass on. 409 for parallel
+  agents, whose work runs once
+- `POST /api/tasks/file/check` `{text, filename}` → `{task: {name, description, priority, schedule, plan, script}, vetting,
+  apps: [{id, name, connected}]}`: what a task file would add, with its safety check. Saves nothing. 400 with a plain
+  reason when it isn't a task file
+- `POST /api/tasks/file` `{text, filename, accept_risk?: bool}` → `Task`: add it. 409 when the check says `high` and
+  `accept_risk` isn't true
 - `POST /api/tasks/preview` `{prompt}` → `{name, description, priority, schedule}` (v2 generate-plan)
 - `PATCH /api/tasks/{id}` any of `{name, description, priority, schedule, plan, enabled, status, model, script, browser_profile, memory_scope, deliver_to, notepad, keep_running, setup}` → `Task`
   (`setup`: the routine's checklist answers, see "Setup checklist" below; 400 for a one-off task or a value it can't take)
@@ -1115,6 +1124,19 @@ Behaviour notes:
 - Disconnecting an integration sets `enabled: false` on tasks whose plan or trigger uses it (instead of v2's delete) and sends a notification.
 
 ### Try it first (#142, ADR 0026)
+**Task files and ready tasks** (#184, `sentient/tasks/share.py`). A task file (`<name>.task.json`) is JSON:
+`{"sentient_task": 1, name, instructions, priority?, schedule?, plan?: [{tool, description}], script?: {code, condition,
+then}}`. It holds what the task is, never what it did or whose it is: no runs, notes, chat, model, browser profile, memory
+scope, delivery or time zone (the schedule runs in the time zone of whoever opens it). The window shows the whole text
+before it is saved. Opening one works like adding a skill from outside: the same rules read every text in it (`vetting`,
+with `files` `Instructions` and `Check script`; a check script is always pointed out), and the task waits as
+`approval_pending` whatever the approval settings say, or is planned first when the file has no plan. It has
+`source: "file"`, and its runs ask like those of a task another app made.
+The ready tasks are the files in `sentient/tasks/templates/`: `id`, `order`, `category`, `icon`, `title`, `summary`,
+`prompt` with `{blank}` in it, `blanks` (`value` fills the field, `example` is only shown in it) and `needs` (ids of apps).
+They are part of Sentient: the window puts the values in and sends the words to `POST /api/tasks` like typed ones. To add
+one, add a file; `tests/tasks/test_share.py` checks it.
+
 A **try run** (`POST /api/tasks/{id}/dry-run`) runs the task's plan once with every call that would send, post, buy,
 delete, change or run something noted instead of made. Look-ups (effective risk `read`) run for real, so it works on
 real data. Decided in code from each call's effective risk (`sentient/agent/dry_run.py`), after Never rules and Read
@@ -2348,6 +2370,11 @@ didn't overwrite it" and `payload.user_edited: true`, and review, repair and cur
 - `GET /api/skills` → `{active: [Skill & {user_edited, can_reset, lint: [Lint finding]}], pending: [Skill & {reason, origin, proposed_at, user_edited, changed_since_proposal, lint, vetting: Vetting|null}], archived: [Skill & {lint}], broken: [{folder, state: "active|pending_review|archived", path, lint}]}`
   (`broken` lists SKILL.md files in the skills folder that can't load, with why; pending `user_edited` is about the active skill it would replace, `changed_since_proposal` means that skill changed after the proposal was drafted, so approving would undo those changes; `active` includes skills whose `state` is `stale`; a pending entry whose name also appears in `active` is a proposed update, see `/diff`; `origin` is `{session_id?, task_id?, run_id?, curator?, merged_from?, repair?: true}` or `null`)
 - `GET /api/skills/{name}` → `Skill & {body, lint, vetting: Vetting|null, user_edited?, can_reset?}` (active, else pending, else archived copy; 404 if none; `user_edited`/`can_reset` on active skills; `vetting` only for skills from outside)
+- `GET /api/skills/{name}/file` (#184) → `{filename, text}` (`<name>.SKILL.md`) or, for a skill with more files,
+  `{filename, zip}` (`<name>.skill.zip` in base64): the skill as a file to pass on. 404 unknown skill
+- `POST /api/skills/import` with `{text, filename}` or `{zip, filename}` instead of `url` (#184) adds a skill from such a
+  file, the same way: checked, made unique by name, pending until the user approves it, `source: "file"`. 400 when it isn't
+  a skill, is too large, or holds paths outside its own folder
 - `POST /api/skills/import` `{url}` → `Skill & {body, lint, vetting}` (pending, `author: "community"`). `url` is a
   SKILL.md address or a GitHub file, folder or repository link (`github.com/<o>/<r>/blob|tree/<ref>/<path>` and
   `github.com/<o>/<r>` read `raw.githubusercontent.com/<o>/<r>/<ref>/<path>/SKILL.md`). Only the SKILL.md is
