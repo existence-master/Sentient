@@ -315,11 +315,11 @@ async def test_a_long_meeting_is_read_in_parts_and_loses_no_action_item(config):
 
 
 async def test_with_one_microphone_nobodys_promise_is_put_on_the_user(app):
-    hears(app, "I will send the price list on Friday.", "Maya, can you book the room?")
+    hears(app, "I will send the price list on Friday.", "Maya, can you book the room?", "Talk to you next week, Priya.")
     app.fake.json_replies.append({"title": "Prices", "summary": "Prices.", "actions": [
         {"what": "Send the price list", "who": "You", "due": "Friday"}, {"what": "Book the room", "who": "Priya"}]})
     mid = (await app.meetings.begin(others=False))["id"]
-    for at in (0, 3000):
+    for at in (0, 3000, 6000):
         await app.meetings.add_audio(mid, "you", at, tone(1000) + quiet(1500))
     await app.meetings.end(mid)
     meeting = await settled(app, mid)

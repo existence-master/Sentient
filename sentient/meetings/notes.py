@@ -38,8 +38,8 @@ PROMPT = (
 )
 TWO_SOUNDS = "\"You\" is {user}, who recorded it. \"Others\" is everyone else on the call."
 ONE_MICROPHONE = (
-    "{user} recorded it. One microphone heard everybody, so who said a line is not marked: name somebody only when the "
-    "words say who it is."
+    "{user} recorded it. One microphone heard everybody, so nobody knows who said a line. Never guess who promised "
+    "something: say what was agreed, and leave \"who\" empty unless the same line says the name."
 )
 MERGE_PROMPT = (
     "These are the summaries of the parts of one meeting, in order. Write one summary of the whole meeting, in the "
@@ -134,13 +134,15 @@ def read_part(raw: Any, transcript: str, user: str = "", others: bool = True) ->
         if not what or not grounded(what, transcript):
             continue
         who, due = _clean(item.get("who"), 60), _clean(item.get("due"), 60)
-        if who.lower() in names or who.lower() in _YOU:
-            # with one microphone "I'll do it" could be anybody: the user only when a line about it says their name
-            who = "You" if others or any(
-                grounded(what, line) and any(_said(n, line) for n in names) for line in transcript.split("\n")
-            ) else ""
-        elif not _said(who, transcript):
-            who = ""
+        user_meant = who.lower() in names or who.lower() in _YOU
+        if others:
+            known = user_meant or _said(who, transcript)
+        else:  # "I'll do it" could be anybody: only when a line about it says the name
+            known = any(
+                grounded(what, line) and any(_said(n, line) for n in (names if user_meant else [who]))
+                for line in transcript.split("\n")
+            )
+        who = ("You" if user_meant else who) if known else ""
         actions.append({"what": what, "who": who, "due": due if _said(due, transcript) else "", "task_id": None})
     return {"title": _clean(raw.get("title"), 80), "summary": _clean(raw.get("summary"), 2000),
             "decisions": decisions, "actions": actions}
