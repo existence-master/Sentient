@@ -117,7 +117,9 @@ async def get_task(request: Request, task_id: str):
 
 @router.patch("/{task_id}")
 async def update_task(request: Request, task_id: str, fields: dict[str, Any]):
-    return await _guard(_tasks(request).update(task_id, fields))
+    return await _guard(_tasks(request).update(
+        task_id, fields, allow_wake=getattr(request.state, "caller", "gateway") == "gateway",
+    ))
 
 
 @router.delete("/{task_id}")

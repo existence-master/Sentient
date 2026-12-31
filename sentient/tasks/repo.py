@@ -162,6 +162,16 @@ class TaskRepo:
             (cutoff,),
         )
 
+    async def next_wake(self, cutoff: str) -> dict | None:
+        row = await self.store.fetchone(
+            "SELECT name, next_execution_at FROM tasks"
+            " WHERE enabled = 1 AND status IN ('pending', 'active') AND next_execution_at > ?"
+            " AND json_type(schedule, '$.wake_computer') = 'true'"
+            " ORDER BY next_execution_at LIMIT 1",
+            (cutoff,),
+        )
+        return dict(row) if row else None
+
     async def claim_due(self, now: str) -> list[str]:
         """Atomically move due active/pending tasks to processing and return their ids."""
         db = self.store.db

@@ -254,6 +254,7 @@ You will be provided with a JSON object containing the full context of a complet
 - `execution_log`: A detailed, timestamped log of the agent's tool calls, tool results and final answer.
 - `aggregated_results` (for swarm tasks): A list of final outputs from parallel worker agents.
 - `checked_outcome` (when present): what Sentient checked really happened. It is the truth: if it says something failed, the summary says so plainly, whatever the log or the final answer claims.
+- `recorded_gaps` (when present): gaps Sentient already recorded. Add any other material gaps the log shows.
 
 **Your Task:**
 Based on the provided context, you must generate a final report that summarizes what was accomplished.
@@ -264,6 +265,7 @@ Your entire response MUST be a single, valid JSON object adhering to the followi
 ```json
 {
   "summary": "A concise, well-written paragraph summarizing the overall outcome of the task. This should be a human-readable narrative of what was done and what the result was.",
+  "not_verified": ["The current South inventory could not be confirmed because its page returned HTTP 503."],
   "links_created": [
     {
       "url": "https://docs.google.com/document/d/...",
@@ -299,6 +301,9 @@ Your entire response MUST be a single, valid JSON object adhering to the followi
 
 **CRITICAL:**
 - If a section has no items (e.g., no links were created), the value for that key MUST be an empty list `[]`.
+- In `not_verified`, list up to six material gaps: sources that stayed inaccessible, steps that were skipped,
+  and assumptions or claims that were never confirmed. Name the item and why it could not be verified. Leave out
+  failures the run recovered from and facts it later verified. Use plain text, one gap per item.
 - Only report links and files that actually appear in the log. Never invent URLs.
 - The `summary` is the most important part. Make it clear and informative for the user.
 """
