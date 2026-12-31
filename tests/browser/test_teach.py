@@ -303,6 +303,9 @@ async def test_an_option_is_first_taken_as_it_was_said(browser, shop):
     for said, value in {"standard": "standard", "Standard": "express", "ECONOMY": "standard"}.items():
         await bt.browser_select.call(ctx, {"ref": ref, "option": said})
         assert await browser._active.eval_on_selector("#speed", "el => el.value") == value
+    assert (await bt.browser_select.call(ctx, {"ref": ref, "option": "Economy speed"})).get("ok")  # the list's own name
+    assert await browser._active.eval_on_selector("#speed", "el => el.value") == "standard"
+    assert "Options: Standard, Economy" in (await bt.browser_select.call(ctx, {"ref": ref, "option": "Economy plus"}))["error"]
 
 
 async def test_a_key_on_a_button_counts_as_a_click(browser, shop):

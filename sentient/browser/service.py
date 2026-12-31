@@ -1952,7 +1952,11 @@ class BrowserService(Service):
                 )
             chosen = None
             asked = " ".join(option.split()).casefold()
-            alike = [o for o in info.get("options") or [] if " ".join(str(o).split()).casefold() == asked]
+            field = set(str(info.get("name") or "").casefold().split())
+            # "sleeper class" for "Sleeper" in the list called "Class"
+            bare = " ".join(w for w in asked.split() if w not in field)
+            options = {o: " ".join(str(o).split()).casefold() for o in info.get("options") or []}
+            alike = [o for o, name in options.items() if name == asked] or [o for o, name in options.items() if name == bare]
             if option not in alike and len(alike) == 1 and not await loc.evaluate(
                 "(el, v) => Array.from(el.options).some(o => o.value === v || o.label === v)", option
             ):  # "sleeper" for "Sleeper"
