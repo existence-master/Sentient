@@ -91,7 +91,7 @@ def test_ending_it_in_sentient_tells_the_device(client, how, monkeypatch):
         if how == "turn off":
             client.post("/api/sensors/stop", headers=client.api_headers)
         elif how == "stop all":
-            client.post("/api/stop", headers=client.api_headers)
+            assert client.post("/api/stop-all", headers=client.api_headers).status_code == 200
         elif how == "delete":
             client.delete(f"/api/meetings/{mid}", headers=client.api_headers)
         elif how == "remove device":
