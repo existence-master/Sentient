@@ -540,8 +540,8 @@ async def _save_pending_cancels(mgr: IntegrationManager, pending: list[dict]) ->
     trimmed = [
         {
             "id": e["id"], "status": "cancelled",
-            **({"updated": e["updated"]} if e.get("updated") else {}),
-            **({"seen_key": e["seen_key"]} if e.get("seen_key") else {}),
+            # which date of which series it was: the lookup later can fail, and Google may send nothing else (#635)
+            **{k: e[k] for k in ("updated", "seen_key", "recurringEventId", "originalStartTime") if e.get(k)},
         }
         for e in pending if e.get("id")
     ]

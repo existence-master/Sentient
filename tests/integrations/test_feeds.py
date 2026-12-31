@@ -727,3 +727,15 @@ async def test_gmail_feed_lets_mail_to_the_sentient_address_through(app, keychai
     assert s1["headers"]["delivered-to"] == "me+sentient@example.com"
     assert s1["headers"]["authentication-results"] == "mx.google.com; dmarc=pass | other.example; spf=pass"
     assert items["l1"]["label_names"] == ["Sentient"]
+
+
+async def test_a_waiting_cancellation_keeps_which_date_of_which_series_it_was(app):
+    """Its lookup can still fail at the next check, and check-ins need these to leave that date out (#635)."""
+    from sentient.integrations.plugins import gcalendar as gcal_mod
+
+    slot = {"dateTime": "2027-01-04T10:00:00Z"}
+    bare = {"id": "standup_20270104T100000Z", "status": "cancelled", "recurringEventId": "standup", "originalStartTime": slot}
+    await gcal_mod._save_pending_cancels(app.integrations, [bare])
+    [waiting] = await gcal_mod._load_pending_cancels(app.integrations)
+    item = gcal_mod.normalize_event(waiting)
+    assert (item["recurring_event_id"], item["original_start"]) == ("standup", slot["dateTime"])
