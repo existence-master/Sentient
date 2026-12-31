@@ -32,7 +32,7 @@ async def show_card(ctx: ToolContext, title: str, html: str) -> dict:
         return {"error": _AS_MERMAID}
     if len(html) > MAX_CARD_CHARS:
         return {"error": f"The card is too long: at most {MAX_CARD_CHARS:,} characters."}
-    errors = await app.cards.wait(ctx.call_id)
+    errors = await app.cards.wait(ctx.session_id, ctx.call_id)
     if errors is None:
         return {"shown": True, "note": NOT_LOOKED_AT}
     if errors:

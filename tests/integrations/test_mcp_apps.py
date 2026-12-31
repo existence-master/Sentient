@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from sentient.app import SentientApp
-from tests.conftest import FakeProvider
+from tests.conftest import FakeProvider, tool_call
 
 SERVER = Path(__file__).with_name("mcp_app_server.py")
 
@@ -51,7 +51,49 @@ async def test_a_page_and_what_it_may_call(app):
             await mcp.app_call("mcp_trains_next_trains", name, {})
     with pytest.raises(LookupError):
         await mcp.app_page("mcp_trains_one_train")
-    # a rule that forbids the tool holds for the page too
+    # the page gets no further than the chat: a tool that is off, one that asks first and one that is never used
+    one_train = mcp.servers["Trains"].app_tools["one_train"]
+    app.registry._disabled.add(one_train.name)
+    with pytest.raises(PermissionError, match="turned off"):
+        await mcp.app_call("mcp_trains_next_trains", "one_train", {"number": 7})
+    app.registry._disabled.discard(one_train.name)
+    app.config.tools.approvals.mode = "always"
+    with pytest.raises(PermissionError, match="asks you"):
+        await mcp.app_call("mcp_trains_next_trains", "one_train", {"number": 7})
+    app.config.tools.approvals.mode = "ask"
+    assert "structuredContent" in await mcp.app_call("mcp_trains_next_trains", "one_train", {"number": 7})
     app.approvals.is_never = lambda tool: tool.name == "mcp_trains_next_trains"
     with pytest.raises(PermissionError, match="never"):
         await mcp.app_call("mcp_trains_next_trains", "next_trains", {"station": "Pune"})
+
+
+async def test_the_page_gets_the_whole_answer(app):
+    app.config.chat.tool_result_max_chars = 500
+    sid = await app.store.create_session(channel="desktop")
+    station = "Pune " * 400
+    app.llm.replies = [[tool_call("mcp_trains_next_trains", station=station)], "At 10:05."]
+    async for _ in app.agent.run_turn(sid, "Use mcp_trains_next_trains for Pune", channel="desktop"):
+        pass
+    row = await app.store.fetchone("SELECT * FROM messages WHERE role = 'tool' AND session_id = ?", (sid,))
+    assert "Result cut" in row["content"]
+    name, call = row["name"], row["tool_call_id"]
+    whole = await app.store.app_result(name, call, sid)
+    assert whole["content"][0]["text"] == f"{station}: 10:05"
+    assert await app.store.app_result(name, call, "another chat") is None and await app.store.app_result("other", call) is None
+    copy = await app.store.create_session(channel="desktop")  # a forked chat's copy finds the original's
+    mid = await app.store.add_message(copy, "tool", "x", tool_call_id=call, name=name)
+    await app.store.execute("UPDATE messages SET copied_from = ? WHERE id = ?", (row["id"], mid))
+    assert await app.store.app_result(name, call, copy) == whole
+    await app.store.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+    assert await app.store.fetchall("SELECT * FROM app_results") == []
+
+
+async def test_a_name_another_server_has_keeps_its_page_out(app):
+    mcp = app.integrations.mcp
+    conn = mcp.servers["Trains"]
+    tools = (await conn.client.list_tools()).tools
+    app.registry.unregister(conn.plugin.id)
+    has = app.registry.has_tool
+    app.registry.has_tool = lambda name: name == "mcp_trains_book" or has(name)
+    mcp._register(conn, tools, {t.name for t in tools})
+    assert "mcp_trains_next_trains" in conn.pages and "mcp_trains_book" not in conn.pages

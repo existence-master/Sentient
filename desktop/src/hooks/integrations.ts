@@ -109,7 +109,10 @@ export function useMcpServers() {
 
 export function useMcpActions() {
   const qc = useQueryClient()
-  const invalidate = () => void qc.invalidateQueries({ queryKey: qk.integrations.mcp })
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: qk.integrations.mcp })
+    qc.removeQueries({ queryKey: qk.integrations.mcpApps }) // another server may use the same tool names
+  }
   return {
     add: useMutation({ mutationFn: (body: McpServerCreate) => api.integrations.mcp.add(body), onSuccess: invalidate }),
     remove: useMutation({

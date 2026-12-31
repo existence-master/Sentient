@@ -1,5 +1,5 @@
 /** A page that isn't trusted, in a frame of its own (#190): no network, no window, no storage. */
-import { useEffect, useImperativeHandle, useRef, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { api } from '@/lib/api'
 
 export interface FrameHandle {
@@ -14,6 +14,7 @@ export function CardFrame({
   resources,
   eager,
   onMessage,
+  onLeft,
   ref
 }: {
   page: string
@@ -24,26 +25,41 @@ export function CardFrame({
   /** Loads even when scrolled out of view: the assistant waits for it. */
   eager?: boolean
   onMessage: (data: unknown) => void
+  /** It tried to go to another page, which it can't: it is closed. */
+  onLeft?: () => void
   ref?: Ref<FrameHandle>
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
-  const now = useRef({ page, onMessage })
-  now.current = { page, onMessage }
+  const [left, setLeft] = useState(false)
+  const now = useRef({ page, onMessage, onLeft })
+  now.current = { page, onMessage, onLeft }
   // Another origin on purpose, so "*": what is sent is the page itself, its own arguments and its own results.
   const post = (message: object) => frame.current?.contentWindow?.postMessage(message, '*')
   useImperativeHandle(ref, () => ({ post }), [])
   useEffect(() => {
     let given = false
+    let leaving: ReturnType<typeof setTimeout> | undefined
     const listen = (e: MessageEvent) => {
       if (!frame.current || e.source !== frame.current.contentWindow) return
       if (e.data?.sentientFrame === 'ready') {
         if (!given) post({ sentientPage: now.current.page })
         given = true
-      } else now.current.onMessage(e.data)
+      } else if (e.data?.sentientFrame === 'leaving') {
+        clearTimeout(leaving)
+        leaving = setTimeout(() => {
+          setLeft(true)
+          now.current.onLeft?.()
+        }, 2500)
+      } else if (e.data?.sentientFrame === 'stayed') clearTimeout(leaving)
+      else now.current.onMessage(e.data)
     }
     window.addEventListener('message', listen)
-    return () => window.removeEventListener('message', listen)
+    return () => {
+      clearTimeout(leaving)
+      window.removeEventListener('message', listen)
+    }
   }, [])
+  if (left) return <p className="px-3.5 py-3 text-sm text-fg-muted">This tried to open another page, so I closed it.</p>
   return (
     <iframe
       ref={frame}

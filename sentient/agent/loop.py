@@ -2034,7 +2034,9 @@ class Agent:
             content, model_content = f"{content}\n{note}", f"{model_content}\n{note}"
         messages.append({"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": model_content})
         if persist:  # stored as it is; marked again when the transcript is read back (mark_outside_messages)
-            extra = {"approval": p.approval} if p.approval else {}
+            extra: dict[str, Any] = {"approval": p.approval} if p.approval else {}
+            if whole := getattr(res, "for_page", None):  # an MCP server's own page gets the answer whole (#190)
+                extra["app_result"] = whole
             await persist("tool", content, tool_call_id=tc.id, name=tc.name, **extra)
         yield ToolResultEvent(
             call_id=tc.id, name=tc.name, result=res, is_error=is_error, duration_ms=ms, check=check, **ev

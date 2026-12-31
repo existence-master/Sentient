@@ -15,6 +15,7 @@ router = APIRouter(tags=["cards"])
 
 
 class ReportBody(BaseModel):
+    session_id: str | None = None
     errors: list[str] = Field(default_factory=list, max_length=50)
 
 
@@ -32,7 +33,7 @@ async def card_frame(connect: Annotated[list[str], Query()] = [], resources: Ann
 @router.post("/api/cards/{call_id}/report", dependencies=AUTH)
 async def card_report(request: Request, call_id: str, body: ReportBody):
     core = get_core(request)
-    await core.cards.report(core.store, call_id, body.errors)
+    await core.cards.report(core.store, body.session_id, call_id, body.errors)
     return {"ok": True}
 
 
@@ -43,6 +44,15 @@ async def mcp_app(request: Request, tool_name: str):
         return await get_core(request).integrations.mcp.app_page(tool_name)
     except LookupError as exc:
         raise HTTPException(404, str(exc.args[0])) from exc
+
+
+@router.get("/api/mcp-apps/{tool_name}/result", dependencies=AUTH)
+async def mcp_app_result(request: Request, tool_name: str, call_id: str, session_id: str | None = None):
+    """What the server answered to one call, whole, for its own page."""
+    result = await get_core(request).store.app_result(tool_name, call_id, session_id)
+    if result is None:
+        raise HTTPException(404, "The whole result wasn't kept.")
+    return result
 
 
 @router.post("/api/mcp-apps/{tool_name}/call", dependencies=AUTH)

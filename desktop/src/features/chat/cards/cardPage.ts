@@ -8,10 +8,11 @@ addEventListener('unhandledrejection', (e) => fail((e.reason && e.reason.message
 addEventListener('securitypolicyviolation', (e) => fail('Blocked: ' + (e.blockedURI || e.violatedDirective).slice(0, 120) + '. A card has no internet, so put everything inside it.'));
 addEventListener('message', (e) => { if (e.source === parent && e.data && typeof e.data.sentientLook === 'string') document.getElementById('sentient-look').textContent = e.data.sentientLook });
 for (const f of ['alert', 'confirm', 'prompt']) window[f] = () => { fail(f + '() does not work in a card. Show the text in the card.'); return null };
+addEventListener('submit', (e) => e.preventDefault(), true);
 addEventListener('click', (e) => { const a = e.target.closest && e.target.closest('a[href]'); if (!a || a.getAttribute('href').startsWith('#')) return; e.preventDefault(); if (/^https?:/i.test(a.href)) send({ open: a.href }) });
 addEventListener('load', () => { const tell = () => send({ height: Math.ceil(document.documentElement.getBoundingClientRect().height) });
 new ResizeObserver(tell).observe(document.documentElement); tell();
-setTimeout(() => { const b = document.body; if (!b.innerText.trim() && !b.querySelector('svg,canvas,img,input,button,video')) fail('The card is empty.'); told = true; send({ ready: true, errors: bad }); bad = [] }, 250) }) })()`.replace(/\n/g, ' ')
+setTimeout(() => { const b = document.body; if (!b.innerText.trim() && ![...b.querySelectorAll('*')].some((x) => { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0 })) fail('The card is empty.'); told = true; send({ ready: true, errors: bad }); bad = [] }, 250) }) })()`.replace(/\n/g, ' ')
 
 export interface CardLook {
   dark: boolean
@@ -31,7 +32,17 @@ export function cardLook(l: CardLook): string {
   )
 }
 
+/** The frame is as high as its page, so "as high as the frame" would grow for ever: as high as needed instead. */
+const fitCss = (css: string): string => css.replace(/:\s*100[sdl]?vh(?=\s*(?:[;}!]|$))/g, ':auto').replace(/\b100[sdl]?vh\b/g, '320px')
+
+/** Only in styles: the words and the script of a card stay as the assistant wrote them. */
+function fitHeights(html: string): string {
+  return html
+    .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_, open: string, css: string, close: string) => open + fitCss(css) + close)
+    .replace(/(<[a-z][^<>]*?\sstyle\s*=\s*)("[^"]*"|'[^']*')/gi, (_, tag: string, v: string) => tag + v[0] + fitCss(v.slice(1, -1)) + v[0])
+}
+
 export function cardPage(html: string, look: string): string {
-  html = html.replace(/\b100[sdl]?vh\b/g, 'auto') // the frame is as high as its page: as high as the frame would grow for ever
+  html = fitHeights(html)
   return `<!doctype html><meta charset="utf-8"><style id="sentient-look">${look}</style><script>${WATCH}</script>${html}`
 }

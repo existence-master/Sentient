@@ -155,7 +155,7 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
       <TerminalCard tool={tool} />
     ) : isSubagentTool(tool.name) ? (
       <SubagentCard tool={tool} />
-    ) : tool.name === 'show_card' && (tool.status === 'running' || tool.status === 'done') && typeof tool.arguments?.html === 'string' ? (
+    ) : tool.name === 'show_card' && cardShows(tool, approval) ? (
       <ShownCard tool={tool} />
     ) : null
   if (special) {
@@ -176,6 +176,13 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
       <MadeFile tool={tool} />
     </div>
   )
+}
+
+/** A card that runs, or that the assistant was told is shown. One it asked for first runs as soon as you say yes. */
+function cardShows(tool: ToolCallView, approval?: ApprovalView): boolean {
+  if (typeof tool.arguments?.html !== 'string') return false
+  if (tool.status === 'done') return asRecord<{ shown?: boolean }>(tool.result)?.shown === true
+  return tool.status === 'running' || (tool.status === 'awaiting_approval' && !!approval && !['pending', 'deny', 'expired'].includes(approval.status))
 }
 
 /** The file `document_create` or `file_write` made, to look at in one press (#183). */

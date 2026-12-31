@@ -25,8 +25,10 @@ def test_what_a_frame_may_do():
     policy = cards.frame_headers([], [])["Content-Security-Policy"]
     assert "sandbox allow-scripts allow-forms;" in policy and "form-action 'none'" in policy and "default-src 'none'" in policy and "connect-src 'none'" in policy
     assert "http" not in policy and "allow-same-origin" not in policy
-    policy = cards.frame_headers(["wss://live.example", "https://x.example/path", "http://y.example"], ["https://cdn.example:8443", "wss://z.example"])
-    policy = policy["Content-Security-Policy"]
+    assert cards.frame_headers([], [])["Connection-Allowlist"] == "()"  # the only thing that stops WebRTC
+    headers = cards.frame_headers(["wss://live.example", "https://x.example/path", "http://y.example"], ["https://cdn.example:8443", "wss://z.example"])
+    assert headers["Connection-Allowlist"] == '("wss://live.example/*" "https://cdn.example:8443/*")'
+    policy = headers["Content-Security-Policy"]
     assert "connect-src wss://live.example;" in policy and "script-src 'unsafe-inline' https://cdn.example:8443;" in policy
     assert "x.example" not in policy and "y.example" not in policy and "z.example" not in policy
     bad = ["*", "https://*", "https://localhost", "https://127.0.0.1", "https://[::1]", "https://a.example 'unsafe-eval'", "https://pc.lan:80", 3, None]
@@ -53,14 +55,15 @@ async def test_errors_go_back_to_the_model(app, monkeypatch):
     async def window(errors):
         async def report(call):
             await asyncio.sleep(0.05)
-            await app.cards.report(app.store, call, errors)
+            await app.cards.report(app.store, None, call, errors)
         return report
 
+    monkeypatch.setattr(cards, "LATE_S", 0)
     call, result = await show(app, await window([]))
     assert result == {"shown": True}
     # a button that fails later is read with the next message
-    await app.cards.report(app.store, call, ["x is not defined\n (line 3)"] * 9)
-    await app.cards.report(app.store, "another-call", ["not this one"])
+    await app.cards.report(app.store, None, call, ["x is not defined\n (line 3)"] * 9)
+    await app.cards.report(app.store, None, "another-call", ["not this one"])
     assert (await stored(app))["errors_when_used"] == ["x is not defined (line 3)"] * 3
 
     _, result = await show(app, await window(["Chart is not defined"]))
@@ -72,6 +75,34 @@ async def test_errors_go_back_to_the_model(app, monkeypatch):
     monkeypatch.setattr("sentient.cards.CardReports.wait.__defaults__", (0.05,))
     _, result = await show(app, nobody)
     assert result == {"shown": True, "note": cards.NOT_LOOKED_AT}
+
+
+async def test_two_chats_can_use_the_same_call_id(app):
+    a, b = (asyncio.create_task(app.cards.wait(s, "call_0")) for s in ("a", "b"))
+    await asyncio.sleep(0)
+    await app.cards.report(app.store, "b", "call_0", ["broken"])
+    await app.cards.report(app.store, "a", "call_0", [])
+    assert await a == [] and await b == ["broken"]
+    ids = [await app.store.create_session(channel="desktop") for _ in range(2)]
+    for sid in ids:
+        await app.store.add_message(sid, "tool", '{"shown": true}', tool_call_id="call_0", name="show_card")
+    await app.cards.report(app.store, ids[0], "call_0", ["late"])
+    first, second = [(await app.store.recent_messages(sid, 1))[0]["content"] for sid in ids]
+    assert "late" in first and second == '{"shown": true}'
+    # the keyword index follows, so the chat is found by the new words and can still be deleted
+    found = await app.store.fetchall("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'late'")
+    assert len(found) == 1
+    await app.store.execute("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')")
+
+
+async def test_an_error_before_the_result_is_stored_is_kept(app):
+    sid = await app.store.create_session(channel="desktop")
+    late = asyncio.create_task(app.cards.report(app.store, sid, "c9", ["too early"]))
+    await asyncio.sleep(0.05)  # another call of the same step is still running
+    assert not late.done()
+    await app.store.add_message(sid, "tool", '{"shown": true}', tool_call_id="c9", name="show_card")
+    await asyncio.wait_for(late, 5)
+    assert (await stored(app))["errors_when_used"] == ["too early"]
 
 
 async def test_only_in_the_window(app):
@@ -100,6 +131,8 @@ async def test_the_routes(app, monkeypatch):
         assert frame.status_code == 200 and "https://api.example" in frame.headers["content-security-policy"]
         assert (await client.post("/api/cards/c1/report", json={"errors": []})).status_code == 401
         client.headers["Authorization"] = "Bearer t"
+        monkeypatch.setattr(cards, "LATE_S", 0)
         assert (await client.post("/api/cards/c1/report", json={"errors": ["x"]})).json() == {"ok": True}
+        assert (await client.get("/api/mcp-apps/mcp_x_y/result", params={"call_id": "c1"})).status_code == 404
         assert (await client.get("/api/mcp-apps/mcp_x_y")).status_code == 404
         assert (await client.post("/api/mcp-apps/mcp_x_y/call", json={"name": "y"})).status_code == 404

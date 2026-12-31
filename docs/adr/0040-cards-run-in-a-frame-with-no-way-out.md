@@ -21,10 +21,13 @@ inherits those rules, so such a page can't run at all without loosening them for
   private and need no token.
 - **No way out.** No requests, images, forms, pop-ups, WebRTC or storage. The main process stops a frame from going to
   any other address, because an address can carry what the card knows. A link opens only after the user has seen it.
+  Chromium ignores the CSP rule for WebRTC, so a card could still have sent data to a STUN server; the
+  `Connection-Allowlist` header stops that, measured in the Electron we ship. Check it again with a new Electron version.
 - An MCP App may name web addresses it needs. Those are opened for its frame only, and never this computer or the home
   network.
 - An MCP App's page may call only **look-ups of its own server**. Everything else goes through the assistant, where the
-  usual questions are asked. It can't write in the chat or the message box.
+  usual questions are asked, and so does a look-up the user wants to be asked about. It can't write in the chat or the
+  message box.
 - `show_card` **waits for the window to run the card** and gives script errors back to the model, so it can fix them before
   the user sees a broken card.
 - Diagrams (Mermaid) are drawn by the window and shown as an image, which can't run or load anything.

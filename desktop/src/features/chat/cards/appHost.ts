@@ -10,8 +10,8 @@ export interface AppHost {
   dark: boolean
   toolName: string
   arguments: Record<string, unknown>
-  /** The tool's stored result, or undefined while it runs. */
-  result: () => unknown
+  /** The tool's result in MCP's own form, or undefined while it runs. */
+  result: () => object | undefined
   send: (message: object) => void
   resize: (height: number) => void
   callTool: (name: string, args: Record<string, unknown>) => Promise<object>
@@ -21,7 +21,7 @@ export interface AppHost {
 
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
 
-/** A stored result (`{content: text, structured?}` or `{error}`) as the page expects it. */
+/** A stored result (`{content: text, structured?}` or `{error}`) as the page expects it, when the server's own answer wasn't kept. */
 export function toolResult(stored: unknown): object {
   const r = record(stored)
   const text = typeof stored === 'string' ? stored : typeof r.error === 'string' ? r.error : typeof r.content === 'string' ? r.content : JSON.stringify(stored ?? null)
@@ -53,7 +53,7 @@ export function hostContext(dark: boolean): object {
 
 export function sendResult(host: AppHost): void {
   const result = host.result()
-  if (result !== undefined) host.send({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: toolResult(result) })
+  if (result !== undefined) host.send({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: result })
 }
 
 /** One message from the page. Returns true once it is ready for updates. */

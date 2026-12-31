@@ -17,18 +17,24 @@ MAX_CARD_CHARS = 200_000
 REPORT_WAIT_S = 8.0
 MAX_ERRORS = 3
 MAX_ERROR_CHARS = 300
-NOT_LOOKED_AT = "The chat isn't open in a window, so nobody checked the card for errors."
+LATE_S = 30.0  # a card's error can come before its result is stored: other calls of the same step still run
+NOT_LOOKED_AT = "No window ran the card in time, so nobody checked it for errors."
 
 # a web host by name: an address on this computer or the home network is never one an app may reach
 _DOMAIN = re.compile(r"(https|wss)://(\*\.)?([a-z0-9-]+\.)+[a-z][a-z0-9-]*(:\d{1,5})?", re.I)
 _LOCAL = re.compile(r"\.(local|localhost|internal|lan|home|arpa)(:\d+)?$", re.I)
 
-# Waits for the window to hand over the page, once. ``document.open`` keeps the page's headers.
+# Waits for the window to hand over the page, once. ``document.open`` keeps the page's headers. A page that goes to another
+# address is stopped, and the window closes it unless it says it stayed (a form that may not send).
 FRAME = """<!doctype html><meta charset="utf-8"><script>
 addEventListener('message', function take(e) {
   if (e.source !== parent || !e.data || typeof e.data.sentientPage !== 'string') return;
   removeEventListener('message', take);
   document.open(); document.write(e.data.sentientPage); document.close();
+  addEventListener('beforeunload', () => {
+    parent.postMessage({sentientFrame: 'leaving'}, '*');
+    setTimeout(() => parent.postMessage({sentientFrame: 'stayed'}, '*'), 1000);
+  });
 });
 parent.postMessage({sentientFrame: 'ready'}, '*');
 </script>"""
@@ -46,9 +52,12 @@ def frame_headers(connect: list[str], resources: list[str]) -> dict[str, str]:
     policy = [
         "sandbox allow-scripts allow-forms", "default-src 'none'", f"script-src 'unsafe-inline'{more}", f"style-src 'unsafe-inline'{more}",
         f"img-src data: blob:{more}", f"font-src data:{more}", f"media-src data: blob:{more}",
-        f"connect-src {' '.join(connect) or chr(39) + 'none' + chr(39)}", "form-action 'none'", "base-uri 'none'", "webrtc 'block'",
+        f"connect-src {' '.join(connect) or chr(39) + 'none' + chr(39)}", "form-action 'none'", "base-uri 'none'",
     ]
-    return {"Content-Security-Policy": "; ".join(policy), "X-DNS-Prefetch-Control": "off", "Referrer-Policy": "no-referrer",
+    # Chromium has no CSP for WebRTC, which can send data anywhere. This header stops it, and every other connection but
+    # these, a second time.
+    allowed = " ".join(f'"{d}/*"' for d in dict.fromkeys([*connect, *resources]))
+    return {"Content-Security-Policy": "; ".join(policy), "Connection-Allowlist": f"({allowed})", "X-DNS-Prefetch-Control": "off", "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
 
 
@@ -56,37 +65,48 @@ class CardReports:
     """What the window saw when it ran a card, for the call that waits for it."""
 
     def __init__(self) -> None:
-        self._waiting: dict[str, asyncio.Future] = {}
+        self._waiting: dict[tuple[str, str], asyncio.Future] = {}  # (chat, call): a model may use a call id twice
 
-    async def wait(self, call_id: str, timeout: float = REPORT_WAIT_S) -> list[str] | None:
+    async def wait(self, session_id: str, call_id: str, timeout: float = REPORT_WAIT_S) -> list[str] | None:
         """The errors of the card, or None when no window ran it in time."""
-        future = self._waiting[call_id] = asyncio.get_running_loop().create_future()
+        key = (session_id, call_id)
+        future = self._waiting[key] = asyncio.get_running_loop().create_future()
         try:
             return await asyncio.wait_for(future, timeout)
         except TimeoutError:
             return None
         finally:
-            if self._waiting.get(call_id) is future:
-                del self._waiting[call_id]
+            if self._waiting.get(key) is future:
+                del self._waiting[key]
 
-    async def report(self, store: Any, call_id: str, errors: list[str]) -> None:
-        """From the window. Errors after the call ended (a button that fails) go into its stored result, where the model
+    async def report(self, store: Any, session_id: str | None, call_id: str, errors: list[str]) -> None:
+        """From the window (a new chat's window may not know its id yet: then the call's id decides). Errors after the call ended (a button that fails) go into its stored result, where the model
         reads them with the next message."""
         errors = [" ".join(str(e).split())[:MAX_ERROR_CHARS] for e in errors[:MAX_ERRORS]]
-        future = self._waiting.get(call_id)
-        if future is not None and not future.done():
+        future = next((f for (sid, cid), f in self._waiting.items()
+                       if cid == call_id and session_id in (None, sid) and not f.done()), None)
+        if future is not None:
             future.set_result(errors)
             return
         if not errors:
             return
-        row = await store.fetchone(
-            "SELECT id, content FROM messages WHERE tool_call_id = ? AND role = 'tool' AND name = 'show_card'"
-            " ORDER BY created_at DESC, rowid DESC LIMIT 1", (call_id,),
-        )
+        until = asyncio.get_running_loop().time() + LATE_S
+        while (row := await self._stored(store, session_id, call_id)) is None:
+            if asyncio.get_running_loop().time() > until:
+                return
+            await asyncio.sleep(0.25)
         try:
-            result = json.loads(row["content"] or "") if row is not None else None
+            result = json.loads(row["content"] or "")
         except ValueError:
             return
         if isinstance(result, dict) and result.get("shown"):
             result["errors_when_used"] = errors
-            await store.execute("UPDATE messages SET content = ? WHERE id = ?", (json.dumps(result, ensure_ascii=False), row["id"]))
+            await store.set_message_content(int(row["rowid"]), json.dumps(result, ensure_ascii=False))
+
+    @staticmethod
+    async def _stored(store: Any, session_id: str | None, call_id: str) -> Any:
+        return await store.fetchone(
+            "SELECT rowid, content FROM messages WHERE tool_call_id = ? AND role = 'tool' AND name = 'show_card'"
+            " AND (? IS NULL OR session_id = ?) ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (call_id, session_id, session_id),
+        )

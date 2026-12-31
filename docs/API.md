@@ -4540,14 +4540,17 @@ Small pages in the chat: ones the assistant writes (`show_card`) and the pages M
 
 - **The frame.** `GET /cards/frame?connect=<address>&resources=<address>` (both repeatable) → an empty page. It needs no
   token, because it holds nothing. Its headers give it an origin of its own (`sandbox allow-scripts allow-forms`), no
-  network, no forms that send, no WebRTC. `connect` and `resources` open single web addresses (`https:`, for `connect`
+  network, no forms that send, no WebRTC (`Connection-Allowlist`; Chromium has no other rule for it). `connect` and `resources` open single web addresses (`https:`, for `connect`
   also `wss:`) for an MCP App that asks for them; an address on this computer or the home network, or one that is not a
   plain host, is left out. The page posts `{sentientFrame: "ready"}` to the window, takes `{sentientPage: html}` once and
-  becomes that page. The window lets no frame go to another address.
+  becomes that page. No frame can go to another address: one that tries posts `{sentientFrame:
+  "leaving"}` and is closed, unless `"stayed"` follows (a form that may not send).
 - **`show_card(title, html)`** (plugin `cards`, risk `read`, internal): only in a chat in the window, at most 200,000
   characters. The call waits up to 8 seconds for the window to run the card: `{shown: true}`, `{error}` with the script
-  errors (the user doesn't see that card), or `{shown: true, note}` when no window ran it.
-- `POST /api/cards/{call_id}/report` `{errors: [str]}` → `{ok: true}`. The window sends it once when the card has run.
+  errors (the user doesn't see that card), or `{shown: true, note}` when no window ran it. A static diagram is turned down
+  with an example of a `mermaid` block.
+- `POST /api/cards/{call_id}/report` `{session_id?, errors: [str]}` → `{ok: true}`. `session_id` is the chat, left out only
+  while a new chat has none: two chats can have a call with the same id. The window sends it once when the card has run.
   Errors that come later, from a button for example, go into the stored result as `errors_when_used`, so the model sees
   them with the next message. At most 3 errors of 300 characters are kept.
 - In the card: `--fg`, `--muted`, `--accent`, `--surface` and `--border` follow the window's look. A link asks the user
@@ -4557,8 +4560,12 @@ Small pages in the chat: ones the assistant writes (`show_card`) and the pages M
   not offered to the model and not listed.
 - `GET /api/mcp-apps/{tool_name}` → `{html, server, connect, resources, border}`; 404 when it has none or the server isn't
   connected.
+- `GET /api/mcp-apps/{tool_name}/result?call_id=&session_id=` → what the server answered to that call, whole: with pictures,
+  `structuredContent` and `_meta`, which the model and the stored message don't get. Kept with its message (up to 5
+  million characters) and forgotten with it. 404 when it wasn't kept; the page then gets the stored result.
 - `POST /api/mcp-apps/{tool_name}/call` `{name, arguments}` → the MCP result. `name` is the server's own name of a tool.
-  Only tools of the same server with the risk `read`; 403 for the rest and for tools the user set to never.
+  Only tools of the same server with the risk `read`; 403 for the rest, for tools that are off or set to never, and for
+  tools Sentient asks about first (an "ask" rule, or approvals mode "always").
 - The window answers `ui/initialize`, `ping`, `tools/call`, `ui/open-link` (the user sees the whole address and agrees
   first) and `ui/request-display-mode` (always `inline`), and sends the tool's input, result and changes of the look. It
   refuses everything else, `ui/message` too: a page can't write in the chat.

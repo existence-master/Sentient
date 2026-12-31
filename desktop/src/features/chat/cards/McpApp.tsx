@@ -2,18 +2,20 @@
 import { IconPlugConnected } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { useParams } from 'react-router'
 import { qk } from '@/hooks/queryKeys'
 import { useMcpServers } from '@/hooks/integrations'
 import { useIsDark } from '@/hooks/useIsDark'
 import { api } from '@/lib/api'
 import type { ToolCallView } from '@/lib/chatFold'
-import { answerApp, hostContext, sendResult, type AppHost } from './appHost'
+import { answerApp, hostContext, sendResult, toolResult, type AppHost } from './appHost'
 import { CardFrame, type FrameHandle } from './CardFrame'
 import { useLinkAsk } from './LinkAsk'
 
 const MAX_HEIGHT = 640
 
 export function McpApp({ tool }: { tool: ToolCallView }) {
+  const { sessionId } = useParams()
   const servers = useMcpServers()
   const has = !!servers.data?.some((s) => s.status === 'connected' && s.tools.some((t) => t.name === tool.name && t.app))
   const page = useQuery({ queryKey: qk.integrations.mcpApp(tool.name), queryFn: () => api.cards.app(tool.name), enabled: has, staleTime: 60_000, retry: false })
@@ -22,7 +24,16 @@ export function McpApp({ tool }: { tool: ToolCallView }) {
   const ready = useRef(false)
   const [height, setHeight] = useState(240)
   const link = useLinkAsk(page.data?.server ?? 'The app')
-  const result = tool.status === 'done' || tool.status === 'error' ? (tool.result ?? null) : undefined
+  const ended = tool.status === 'done' || tool.status === 'error'
+  // the chat keeps what the model read: shortened, without pictures. The page gets the server's own answer.
+  const whole = useQuery({
+    queryKey: qk.integrations.mcpAppResult(sessionId, tool.callId),
+    queryFn: () => api.cards.appResult(tool.name, tool.callId, sessionId),
+    enabled: !!page.data && ended,
+    staleTime: Infinity,
+    retry: false
+  })
+  const result = !ended || whole.isPending ? undefined : (whole.data ?? toolResult(tool.result ?? null))
   const latest = useRef(result)
   latest.current = result
 
@@ -47,7 +58,7 @@ export function McpApp({ tool }: { tool: ToolCallView }) {
     if (ready.current) frame.current?.post({ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: hostContext(dark) })
   }, [dark])
 
-  if (!page.data || tool.status === 'denied' || tool.status === 'awaiting_approval') return null
+  if (!page.data || tool.status === 'denied' || tool.status === 'cancelled' || tool.status === 'awaiting_approval') return null
   return (
     <figure className={page.data.border ? 'overflow-hidden rounded-xl border border-border bg-surface' : 'overflow-hidden'}>
       <figcaption className="flex items-center gap-2 border-b border-border px-3.5 py-1.5 text-xs text-fg-subtle">

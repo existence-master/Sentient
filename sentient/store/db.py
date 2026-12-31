@@ -298,7 +298,9 @@ class Store:
         sources: list[dict] | None = None,
         approval: dict | None = None,
         checks: list[dict] | None = None,
+        app_result: str | None = None,
     ) -> str:
+        """``app_result``: JSON of what an MCP server answered, kept for its own page (#190)."""
         mid = new_id()
         await self.execute(
             "INSERT INTO messages(id, session_id, role, content, tool_calls, tool_call_id, name, thinking, attachments,"
@@ -321,8 +323,31 @@ class Store:
                 now_iso(),
             ),
         )
+        if app_result is not None:
+            await self.execute("INSERT INTO app_results(message_id, result) VALUES(?, ?)", (mid, app_result))
         await self.touch_session(session_id)
         return mid
+
+    async def set_message_content(self, rowid: int, content: str) -> None:
+        """Replace a message's text, keeping the keyword index in step (it has no update trigger)."""
+        row = await self.fetchone("SELECT content FROM messages WHERE rowid = ?", (rowid,))
+        if row is None:
+            return
+        await self.execute(
+            "INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', ?, ?)", (rowid, row["content"])
+        )
+        await self.execute("UPDATE messages SET content = ? WHERE rowid = ?", (content, rowid))
+        await self.execute("INSERT INTO messages_fts(rowid, content) VALUES(?, ?)", (rowid, content))
+
+    async def app_result(self, tool: str, call_id: str, session_id: str | None = None) -> dict | None:
+        """What the server answered to one call of ``tool`` (a forked chat's copy finds the original's)."""
+        row = await self.fetchone(
+            "SELECT a.result FROM messages m JOIN app_results a ON a.message_id IN (m.id, m.copied_from)"
+            " WHERE m.tool_call_id = ? AND m.role = 'tool' AND m.name = ? AND (? IS NULL OR m.session_id = ?)"
+            " ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1",
+            (call_id, tool, session_id, session_id),
+        )
+        return json.loads(row["result"]) if row is not None else None
 
     async def recent_messages(self, session_id: str, limit: int) -> list[dict]:
         rows = await self.fetchall(

@@ -15,7 +15,7 @@ function host(over: Partial<AppHost> = {}): { host: AppHost; sent: Message[]; as
     asked,
     host: {
       version: '3', dark: true, toolName: 'mcp_trains_next', arguments: { station: 'Pune' },
-      result: () => ({ content: '{"platform": 4}' }),
+      result: () => toolResult({ content: '{"platform": 4}' }),
       send: (m) => void sent.push(m as Message),
       resize: (h) => void asked.push(['height', h]),
       callTool: async (name, args) => (asked.push([name, args]), { content: [] }),
@@ -80,7 +80,16 @@ test('a card keeps its own line numbers and starts with the watcher', () => {
   const look = cardLook({ dark: true, fg: '#fff', muted: '#aaa', accent: '#f90', border: '#333', surface: '#111' })
   const page = cardPage('<p>one</p>\n<script>x</script>', look)
   assert.equal(page.split('\n').length, 2) // everything before the html is on its first line
-  assert.ok(page.indexOf('sentientCard') < page.indexOf('<p>one</p>'))
+  assert.ok(page.includes('sentientCard') && page.indexOf('sentientCard') < page.indexOf('<p>one</p>'))
   assert.match(look, /color-scheme:dark/)
-  assert.ok(!cardPage('<div style="min-height: 100vh">', look).includes('100vh'))
+})
+
+test('full height becomes as high as needed, in styles only', () => {
+  const body = (html: string) => cardPage(html, '').split('</script>').slice(1).join('</script>')
+  assert.equal(body('<div class="a" style="min-height: 100vh; color: red">'), '<div class="a" style="min-height:auto; color: red">')
+  assert.equal(body("<b style='height:100dvh'>"), "<b style='height:auto'>")
+  assert.equal(body('<style>.a{height:100vh}.b{height:calc(100vh - 20px)}</style>'), '<style>.a{height:auto}.b{height:calc(320px - 20px)}</style>')
+  const quiz = '<p>What is 100vh?</p><button data-answer="100vh">height: 100vh;</button><code>&lt;p style="height:100vh"&gt;</code>'
+  assert.equal(body(quiz), quiz)
+  assert.equal(body('<script>const a = "100vh"</script>'), '<script>const a = "100vh"</script>')
 })

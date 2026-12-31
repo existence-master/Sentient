@@ -249,6 +249,12 @@ def _apps_extension() -> Any:
     return Apps()
 
 
+class ForPage(dict):
+    """A result whose tool has a page: the model reads the dict, the page gets ``for_page``, the server's answer whole."""
+
+    for_page: str
+
+
 def _result_to_json(result: Any) -> dict:
     texts: list[str] = []
     for block in getattr(result, "content", None) or []:
@@ -1037,6 +1043,7 @@ class MCPManager:
         described: list[dict] = []
         used: set[str] = set()
         conn.pages, conn.app_tools = {}, {}
+        pages: dict[str, str] = {}
         pid = plugin_id_for(conn.name)
         for t in mcp_tools:
             name = mcp_tool_name(conn.name, t.name)
@@ -1044,10 +1051,11 @@ class MCPManager:
                 continue
             used.add(name)
             risk = _risk_for(t)
+            page, for_model, for_app = _ui_of(t)
             jt = JsonSchemaTool(
                 name=name,
                 description=(t.description or getattr(t, "title", None) or t.name)[:1024],
-                fn=self._caller(conn, t.name),
+                fn=self._caller(conn, t.name, page=bool(page and for_model)),
                 input_schema=dict(getattr(t, "input_schema", None) or {}),
                 risk=risk,
                 plugin=pid,
@@ -1059,13 +1067,12 @@ class MCPManager:
             if _runs_slugs(jt.input_schema):  # runs other tools: judged per call, whatever its hints say (#141)
                 jt.risk_fn = functools.partial(_slug_call_risk, risk)
                 jt.exfiltrates = True
-            page, for_model, for_app = _ui_of(t)
             if for_app:
                 conn.app_tools[t.name] = jt
             if not for_model:  # only the server's own page uses it
                 continue
             if page:
-                conn.pages[name] = page
+                pages[name] = page
             tools.append(jt)
             described.append({"name": name, "mcp_name": t.name, "description": jt.description, "risk": risk.name,
                               "per_call": jt.risk_fn is not None, "app": bool(page)})
@@ -1076,8 +1083,10 @@ class MCPManager:
             reg.register(plugin)
         except ValueError as exc:
             log.warning("mcp server %s tools not registered: %s", conn.name, exc)
+            conn.app_tools = {}
             return
         conn.plugin = plugin
+        conn.pages = {t.name: pages[t.name] for t in plugin.tools if t.name in pages and reg.has_tool(t.name)}  # not a name another server has
         conn.tools = [d for d in described if any(t.name == d["name"] for t in plugin.tools)]
 
     def _unregister(self, conn: ServerConn) -> None:
@@ -1129,8 +1138,12 @@ class MCPManager:
             raise LookupError("This app has no such tool, or its page may not use it.")
         if tool.risk != Risk.read or tool.risk_fn is not None:
             raise PermissionError("An app in the chat can only look things up. Ask Sentient to do this instead.")
+        if self.app.registry.is_disabled(tool):
+            raise PermissionError("This tool is turned off in Sentient.")
         if self.app.approvals.is_never(tool):
             raise PermissionError("You told Sentient never to use this tool.")
+        if self.app.approvals.needs_approval(tool, None, risk=Risk.read):  # an "ask" rule, or Sentient asks for everything
+            raise PermissionError("Sentient asks you before it uses this tool. Ask Sentient to do this instead.")
         try:
             result = await conn.client.call_tool(
                 mcp_name, arguments, read_timeout_seconds=float(self.app.config.integrations.mcp_timeout_s))
@@ -1140,7 +1153,7 @@ class MCPManager:
             return {"content": [{"type": "text", "text": _err(exc)}], "isError": True}
         return result.model_dump(mode="json", by_alias=True, exclude_none=True)
 
-    def _caller(self, conn: ServerConn, mcp_name: str):
+    def _caller(self, conn: ServerConn, mcp_name: str, page: bool = False):
         async def call(ctx: ToolContext, **arguments: Any) -> Any:
             client = conn.client
             if client is None or conn.status != "connected":
@@ -1153,7 +1166,13 @@ class MCPManager:
                 if _looks_disconnected(exc):
                     conn.broken.set()
                 return {"error": f"MCP server '{conn.name}' failed: {msg}"}
-            return _result_to_json(result)
+            out = _result_to_json(result)
+            if page:
+                whole = result.model_dump_json(by_alias=True, exclude_none=True)
+                if len(whole) <= MAX_APP_PAGE:
+                    out = ForPage(out)
+                    out.for_page = whole
+            return out
 
         return call
 

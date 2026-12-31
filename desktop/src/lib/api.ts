@@ -575,8 +575,12 @@ export const api = {
       for (const d of resources) url.searchParams.append('resources', d)
       return url.toString()
     },
-    report: (callId: string, errors: string[]) => http.post<OkResponse>(`/api/cards/${enc(callId)}/report`, { errors }),
+    report: (callId: string, sessionId: string | undefined, errors: string[]) =>
+      http.post<OkResponse>(`/api/cards/${enc(callId)}/report`, { session_id: sessionId ?? null, errors }),
     app: (tool: string) => http.get<McpAppPage>(`/api/mcp-apps/${enc(tool)}`),
+    /** What the server answered to one call, whole. */
+    appResult: (tool: string, callId: string, sessionId?: string) =>
+      http.get<Record<string, unknown>>(`/api/mcp-apps/${enc(tool)}/result`, { query: { call_id: callId, session_id: sessionId } }),
     appCall: (tool: string, name: string, args: Record<string, unknown>) =>
       http.post<Record<string, unknown>>(`/api/mcp-apps/${enc(tool)}/call`, { name, arguments: args })
   },
