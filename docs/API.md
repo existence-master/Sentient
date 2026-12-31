@@ -489,7 +489,8 @@ accept or loosen a rule.
 - `GET /api/files/versions/{name}` → `{versions: [{id, saved_at, replaced_at, bytes}], keep_days}`, the newest first:
   copies kept when `document_create` or `file_write` wrote over the file ("File snapshots" in section 10).
 - `POST /api/files/use-version` `{name, version}` → `{ok}`: puts that version back. What it replaces is kept as a
-  version too. 404 when the version is gone, 409 when the file can't be replaced (open in another app).
+  version too. 404 when the version is gone, 409 when the file can't be replaced (open in another app) or no copy of it
+  as it is now can be kept (over the size limit, or snapshots are off); `detail` says which.
 
 **Finished files** (#183). The tool `document_create(name, content)` (risk write, internal, no approval) makes a file from
 Markdown, and the ending of `name` picks the kind: `.docx`, `.xlsx` (each table is a sheet; formulas are saved with their

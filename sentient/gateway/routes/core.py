@@ -33,6 +33,7 @@ from sentient.llm.provider import PlainProviderError, ProviderError, Stopped
 from sentient.llm.spending import BudgetError
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.personas import render_persona
+from sentient.snapshots.service import NotKept
 from sentient.tools.rules import SCREEN_FOLDER, SELECTION_FOLDER
 
 open_router = APIRouter(tags=["core"])
@@ -690,6 +691,8 @@ class UseVersion(BaseModel):
 async def use_file_version(request: Request, body: UseVersion):
     try:
         done = await get_core(request).snapshots.use_version(body.version, resolve_file(body.name))
+    except NotKept as exc:
+        raise HTTPException(409, str(exc)) from exc
     except OSError as exc:
         raise HTTPException(409, "The file couldn't be replaced. It may be open in another app.") from exc
     if not done:

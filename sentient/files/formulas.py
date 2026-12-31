@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable
+from datetime import date
 
 # Formulas Sentient writes: arithmetic and functions over cells. Nothing that reaches outside the file (links to other
 # workbooks, web addresses, programs through DDE).
@@ -25,6 +26,35 @@ Cell = tuple[int, int]  # row and column, from 0
 
 def allowed(text: str) -> bool:
     return bool(_ALLOWED.fullmatch(text)) and not _OUTSIDE.search(text) and len(text) <= 1000
+
+
+_QUOTED = re.compile(r"""("[^"]*"|'[^']*')""")
+
+
+def tidy(text: str) -> str:
+    """A formula the way a file has to hold it: commas between arguments, points in numbers and function names in capitals.
+    Many people write ``=round(A1*1,5; 2)``, and Excel calls a file with that in it damaged."""
+    parts = _QUOTED.split(text)
+    semicolons = any(";" in p for p in parts[::2])
+    for i in range(0, len(parts), 2):  # what is in quotes stays as it is
+        if semicolons:
+            parts[i] = re.sub(r"(?<![A-Za-z$\d.])(\d+),(\d+)", r"\1.\2", parts[i]).replace(";", ",")
+        parts[i] = re.sub(r"[A-Za-z][A-Za-z0-9.]*(?=\()", lambda m: m[0].upper(), parts[i])
+    return "".join(parts)
+
+
+def plain(formula: object) -> str:
+    """The formula of a cell openpyxl read, as people type it: newer functions are saved with a prefix. "" when it has none."""
+    text = getattr(formula, "text", formula)  # one that fills several cells comes as an object
+    if not isinstance(text, str) or not text.startswith("="):
+        return ""
+    return re.sub(r"\b_xl(?:fn|ws|pm|udf)\.", "", text)
+
+
+def serial(day: date) -> int:
+    """A date as the number Excel keeps for it. It counts a 29 February 1900 that never was."""
+    days = (date(day.year, day.month, day.day) - date(1899, 12, 31)).days
+    return days + 1 if days > 59 else days
 
 
 def cell(ref: str) -> Cell:
@@ -69,6 +99,8 @@ class Sheet:
             value = self.result(*key)
             if value is None:
                 raise _Unknown
+        if isinstance(value, date):
+            return float(serial(value))
         if isinstance(value, bool) or not isinstance(value, int | float):
             if in_range:
                 return None

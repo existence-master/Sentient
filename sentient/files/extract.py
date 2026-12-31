@@ -12,6 +12,8 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from sentient.files import formulas
+
 log = logging.getLogger(__name__)
 
 TEXT_SUFFIXES = {
@@ -59,7 +61,7 @@ def _sheets_text(path: Path, max_chars: int) -> str:
         for ws in values.worksheets:
             lines.append(f"[sheet {ws.title}]")
             for row, said in zip(ws.iter_rows(values_only=True), typed[ws.title].iter_rows(values_only=True), strict=False):
-                cells = [_plain(b if a in (None, "") and isinstance(b, str) else a) for a, b in zip(row, said, strict=False)]
+                cells = [_plain((formulas.plain(b) or a) if a in (None, "") else a) for a, b in zip(row, said, strict=False)]
                 line = " | ".join(cells).rstrip(" |")
                 if line:
                     lines.append(line)

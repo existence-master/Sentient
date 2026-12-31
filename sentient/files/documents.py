@@ -291,6 +291,7 @@ def _word_rule(p: Any) -> None:
 
 # ----------------------------------------------------------------------------- spreadsheet
 MAX_ROWS, MAX_COLS, MAX_CELL = 1_048_576, 16_384, 32_767
+DAY = "yyyy-mm-dd"
 _CURRENCY = {"$": "$", "€": "€", "£": "£", "₹": "₹", "¥": "¥"}
 _NUMBER = re.compile(r"([-+(]?)\s*([$€£₹¥]?)\s*([-+]?)((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?|\.\d+)\s*(%?)(\)?)")
 
@@ -300,7 +301,7 @@ def value_of(text: str) -> tuple[Any, str]:
     (phone and card numbers, ids) stay text, so no digit is lost."""
     raw = text.strip()
     if raw.startswith("=") and len(raw) > 1:
-        return (raw, "") if formulas.allowed(raw) else (raw[:MAX_CELL], "")
+        return (formulas.tidy(raw), "") if formulas.allowed(raw) else (raw[:MAX_CELL], "")
     if m := _NUMBER.fullmatch(raw):
         before, money, sign, digits, percent, after = m.groups()
         whole = digits.replace(",", "").split(".")[0]
@@ -319,7 +320,7 @@ def value_of(text: str) -> tuple[Any, str]:
             day = date.fromisoformat(raw)
         except ValueError:
             return raw, ""
-        return (day, "yyyy-mm-dd") if day.year >= 1900 else (raw, "")
+        return (day, DAY) if day.year >= 1900 else (raw, "")
     return raw[:MAX_CELL], ""
 
 
@@ -365,7 +366,9 @@ def spreadsheet(text: str, path: Path) -> list[str]:
     if any(len(rows) > MAX_ROWS or max(len(r) for r in rows) > MAX_COLS for _name, rows, _aligns in found):
         raise ValueError("this is more than one sheet can hold")
     left: list[str] = []
-    book = xlsxwriter.Workbook(str(path), {"strings_to_formulas": False, "strings_to_urls": False, "strings_to_numbers": False})
+    book = xlsxwriter.Workbook(str(path), {
+        "strings_to_formulas": False, "strings_to_urls": False, "strings_to_numbers": False,
+        "use_future_functions": True})  # STDEV.S and the like need a prefix in the file
     try:
         book.set_calc_mode("auto")
         looks: dict[tuple, Any] = {}
@@ -391,6 +394,7 @@ def spreadsheet(text: str, path: Path) -> list[str]:
             values = [[(c, "") for c in head], *([value_of(c) for c in row] for row in rows[1:])]
             calc = formulas.Sheet(lambda r, c, v=values: v[r][c][0] if r < len(v) and c < len(v[r]) else None)
             known: dict[tuple[int, int], str] = {}
+            widest: dict[int, int] = {}  # results of formulas: a number that doesn't fit is shown as ####
             for y, row in enumerate(values):
                 total = y > 0 and bool(row) and re.search(r"\btotals?\b|^sum$", str(row[0][0]).strip(), re.I) is not None
                 for x, (value, shown) in enumerate(row):
@@ -398,6 +402,7 @@ def spreadsheet(text: str, path: Path) -> list[str]:
                     if y and isinstance(value, str) and value.startswith("=") and formulas.allowed(value):
                         result = calc.result(y, x)
                         shown = _result_look(values, y, x, result, known)
+                        widest[x] = max(widest.get(x, 0), 10 if shown == DAY else 0 if result is None else len(f"{result:,.2f}") + 1)
                         ws.write_formula(y, x, value, look(shown, align, total, False), "" if result is None else round(result, 10))
                         continue
                     if y and isinstance(value, str) and value.startswith("=") and len(value) > 1:
@@ -411,7 +416,7 @@ def spreadsheet(text: str, path: Path) -> list[str]:
                         ws.write_number(y, x, value, style)
             for x in range(max(len(r) for r in rows)):
                 longest = max((len(row[x]) for row in rows[:500] if x < len(row) and not row[x].startswith("=")), default=8)
-                ws.set_column(x, x, min(60, max(9, longest + 3)))
+                ws.set_column(x, x, min(60, max(9, longest + 3, widest.get(x, 0) + 3)))
             if len(rows) > 1:
                 ws.freeze_panes(1, 0)
                 ws.autofilter(0, 0, len(rows) - 1, len(head) - 1)
@@ -455,7 +460,11 @@ def _formula_look(values: list[list[tuple[Any, str]]], y: int, x: int, known: di
 
 def _result_look(values: list[list[tuple[Any, str]]], y: int, x: int, result: float | None, known: dict[tuple[int, int], str]) -> str:
     look = _formula_look(values, y, x, known)
-    if result is not None and result != int(result) and "." not in look and "%" not in look:
+    if look == DAY:  # a count of days, or the days between two of them, isn't a day itself
+        formula = str(values[y][x][0])
+        is_day = result >= 10_000 if result is not None else re.match(r"=(?:EDATE|EOMONTH|WORKDAY|DATE|MIN|MAX)\(", formula)
+        look = DAY if is_day else ""
+    if look != DAY and result is not None and result != int(result) and "." not in look and "%" not in look:
         look = (look or "0") + ".00"  # an average of whole numbers isn't one
     return look
 

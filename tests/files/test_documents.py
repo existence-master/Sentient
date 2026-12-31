@@ -16,6 +16,7 @@ from sentient.files import documents, formulas, preview
 from sentient.files.extract import extract_text
 from sentient.files.markdown import blocks
 from sentient.gateway.app import create_app
+from sentient.snapshots.service import NotKept
 from sentient.tools.base import ToolContext
 from sentient.tools.builtin import files_tool
 from tests.conftest import FakeProvider
@@ -125,6 +126,45 @@ async def test_a_spreadsheet_saves_numbers_dates_and_formulas_with_their_results
     page = preview.preview(paths.files_dir() / "costs.xlsx")["html"]
     assert "$5,418.00" in page and "1,206" in page
     assert "Total | 1206 |  | 5418" in extract_text(paths.files_dir() / "costs.xlsx")
+
+
+MIXED = """
+| Day | Score | Out |
+|---|---|---|
+| 2027-04-01 | 2 | =stdev.s(B2:B3) |
+| 2027-04-11 | 4 | =ROUND(B2*1,5; 0) & "a;b" |
+| =MAX(A2:A3) | =SUM(B2;B3) | =COUNT(A2:A3) |
+| =A2+30 | =A3-A2 | =EDATE(A2;1) |
+"""
+
+
+async def test_formulas_are_saved_the_way_excel_reads_them(app):
+    import openpyxl
+
+    path = (await make(app, "m.xlsx", MIXED))["path"]
+    ws, values = openpyxl.load_workbook(path)["Sheet1"], openpyxl.load_workbook(path, data_only=True)["Sheet1"]
+    assert ws["C2"].value == "=_xlfn.STDEV.S(B2:B3)"  # without the prefix Excel shows #NAME?
+    assert ws["C3"].value == '=ROUND(B2*1.5, 0) & "a;b"'  # semicolons make Excel call the file damaged
+    assert ws["B4"].value == "=SUM(B2,B3)" and values["B4"].value == 6
+    # dates count as the numbers they are, and only a day looks like one
+    assert values["A4"].value.isoformat()[:10] == "2027-04-11" and values["A5"].value.isoformat()[:10] == "2027-05-01"
+    assert values["C4"].value == 2 and values["B5"].value == 10
+    assert ws["C5"].number_format == "yyyy-mm-dd" and ws["B5"].number_format == "General"
+    assert ws.column_dimensions["C"].width >= 12  # a day fits, or Excel shows ####
+    for shown in (preview.preview(paths.files_dir() / "m.xlsx")["html"], extract_text(paths.files_dir() / "m.xlsx")):
+        assert "=STDEV.S(B2:B3)" in shown and "_xlfn" not in shown
+
+
+def test_a_date_is_the_number_excel_keeps():
+    from datetime import date
+
+    assert [formulas.serial(d) for d in (date(1900, 1, 1), date(1900, 2, 28), date(1900, 3, 1), date(2027, 4, 1))] == [1, 59, 61, 46478]
+
+
+def test_only_what_is_outside_quotes_is_tidied():
+    assert formulas.tidy("=sum(A2,3;4)") == "=SUM(A2,3,4)"
+    assert formulas.tidy("=if(A1>1,5;\"a;b, c(\";'My; sheet'!A1)") == "=IF(A1>1.5,\"a;b, c(\",'My; sheet'!A1)"
+    assert formulas.tidy("=SUM(1,5)") == "=SUM(1,5)"
 
 
 async def test_csv_makes_a_spreadsheet_and_plain_text_does_not(app):
@@ -248,6 +288,34 @@ async def test_making_a_file_again_keeps_the_version_before(app):
         assert await app.snapshots.use_version(found[0]["id"], path)
         assert want in extract_text(path)
     assert await app.snapshots.version_file(kept["id"], paths.files_dir() / "b.docx") is None
+
+
+async def test_every_kind_of_earlier_version_can_be_looked_at(app):
+    for name in ("v.xlsx", "v.docx", "v.pptx"):
+        await make(app, name, "# One\n\n| a |\n|---|\n| first |")
+        await make(app, name, "# Two\n\n| a |\n|---|\n| second |")
+        path = paths.files_dir() / name
+        [kept] = await app.snapshots.versions(path)
+        shown = preview.preview(await app.snapshots.version_file(kept["id"], path), path.suffix)
+        assert shown["kind"] == "page" and "first" in shown["html"], (name, shown)
+
+
+async def test_a_file_that_cannot_be_kept_is_not_replaced(app):
+    await make(app, "a.html", "# First")
+    await make(app, "a.html", "# Second")
+    path = paths.files_dir() / "a.html"
+    [kept] = await app.snapshots.versions(path)
+    path.write_text("x" * int(app.config.tools.snapshots.max_file_mb * 1024 * 1024 + 1), encoding="utf-8")
+    with pytest.raises(NotKept, match="too large"):
+        await app.snapshots.use_version(kept["id"], path)
+    assert path.read_text(encoding="utf-8").startswith("xx")
+    path.write_text("Third", encoding="utf-8")
+    app.config.tools.snapshots.enabled = False
+    with pytest.raises(NotKept, match="No copy"):
+        await app.snapshots.use_version(kept["id"], path)
+    assert path.read_text(encoding="utf-8") == "Third"
+    path.unlink()  # nothing to lose
+    assert await app.snapshots.use_version(kept["id"], path) and "First" in path.read_text(encoding="utf-8")
 
 
 def extract_of(copy, suffix) -> str:

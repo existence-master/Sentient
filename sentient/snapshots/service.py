@@ -149,6 +149,10 @@ def _same(a: str, b: Path) -> bool:
         return False
 
 
+class NotKept(Exception):
+    """Nothing was replaced, because what is there now would be lost. Says why, for the user."""
+
+
 @dataclass
 class _Entry:
     path: str
@@ -458,13 +462,18 @@ class FileSnapshots(Service):
         return None
 
     async def use_version(self, version_id: str, path: Path) -> bool:
-        """Put this version of the file back. What it replaces is kept as a version too."""
+        """Put this version of the file back. What it replaces is kept as a version too; when it can't be: ``NotKept``."""
         kept = await self.version_file(version_id, path)
         if kept is None:
             return False
         snap = await self.get(version_id) or {}
         origin = {k: snap.get(k) for k in ("session_id", "task_id", "run_id")}
-        async with self.guard([path], source="restore", what=path.name, origin=origin, any_type=True):
+        async with self.guard([path], source="restore", what=path.name, origin=origin, any_type=True) as cap:
+            now = cap.entries.get(_key(str(path))) if cap is not None else None
+            if path.exists() and (now is None or now.copy is None):
+                raise NotKept("The file as it is now is too large to keep a copy of, so it wasn't replaced. Move or rename it first."
+                              if now is not None and now.note in {"big", "too_many"} else
+                              "No copy of the file as it is now could be kept, so it wasn't replaced. Move or rename it first.")
             await asyncio.to_thread(_put_back, kept.parent, [{"path": str(path), "copy": kept.name}])
         return True
 

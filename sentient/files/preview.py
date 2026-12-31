@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from sentient.files import documents
+from sentient.files import documents, formulas
 from sentient.files.extract import IMAGE_SUFFIXES, TEXT_SUFFIXES, checked_zip
 
 MAX_ROWS, MAX_COLS, MAX_SHEETS, MAX_SLIDES, MAX_BLOCKS = 300, 40, 20, 100, 3000
@@ -219,11 +219,11 @@ def _workbook(path: Path) -> tuple[str, str, str | None]:
     import openpyxl
 
     checked_zip(path)
-    values = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
-    said = openpyxl.load_workbook(str(path), read_only=True)
     out: list[str] = []
     note = None
-    try:
+    with path.open("rb") as one, path.open("rb") as two:  # by its name it refuses a kept version, which has no ending
+        values = openpyxl.load_workbook(one, read_only=True, data_only=True)
+        said = openpyxl.load_workbook(two, read_only=True)
         for ws in [s for s in values.worksheets if s.sheet_state == "visible"][:MAX_SHEETS]:
             grid = []
             limit = {"max_row": MAX_ROWS + 1, "max_col": MAX_COLS + 1}
@@ -234,9 +234,6 @@ def _workbook(path: Path) -> tuple[str, str, str | None]:
             body, cut = _grid(grid, letters=True)
             note = note or cut
             out.append(f"<h2>{_e(ws.title)}</h2>{body}")
-    finally:
-        values.close()
-        said.close()
     return "".join(out), SHEET_STYLE, note
 
 
@@ -244,8 +241,8 @@ def _cell(value: Any, typed: Any) -> tuple[str, str]:
     kind = "b " if getattr(getattr(value, "font", None), "b", False) else ""
     v = value.value
     if v is None or v == "":
-        formula = typed.value
-        return (formula, "f") if isinstance(formula, str) and formula.startswith("=") else ("", "")
+        formula = formulas.plain(typed.value)
+        return (formula, "f") if formula else ("", "")
     if isinstance(v, bool):
         return str(v).upper(), kind
     if isinstance(v, int | float):
