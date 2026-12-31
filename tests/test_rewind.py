@@ -443,7 +443,8 @@ async def test_a_correction_taken_back_changes_nothing_and_the_turn_before_can_s
     assert outcomes[1:] == [("travel", False)] and asked == ["t4"]
 
 
-async def test_the_picture_of_the_user_keeps_nothing_taken_back_while_it_was_drawn(app, monkeypatch):
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_the_picture_of_the_user_keeps_nothing_taken_back_while_it_was_drawn(app, monkeypatch, deleted):
     model, store = app.user_model, app.store
     sid = await chat(app)
     await store.set_meta("user_model.summary", "Likes tea.")
@@ -454,6 +455,8 @@ async def test_the_picture_of_the_user_keeps_nothing_taken_back_while_it_was_dra
     async def read(role, messages, **kwargs):
         if back:
             await rewind.rewind(app, sid, back.pop())
+            if deleted:
+                await app.delete_chat(sid)
         return answer
 
     monkeypatch.setattr(app.llm, "complete_json", read)
@@ -461,6 +464,8 @@ async def test_the_picture_of_the_user_keeps_nothing_taken_back_while_it_was_dra
     assert not any(counts.values()) and await model._insights() == []
     assert await store.get_meta("user_model.summary") == "Likes tea."
     assert not any([await store.get_meta(k) for k in ("user_model.last_refresh_at", *REFRESH_MARKS.values())])
+    if deleted:
+        return
     answer["operations"][0] |= {"statement": "Wants to go to Goa", "evidence": ["m1"]}
     assert (await model.refresh())["added"] == 1  # read again, without it
 

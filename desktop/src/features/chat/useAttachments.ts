@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react'
+import { useCallback } from 'react'
 import { toast } from 'sonner'
 import { api, errorMessage } from '@/lib/api'
 import type { AttachmentView } from '@/lib/chatFold'
@@ -10,8 +10,6 @@ const MAX_BYTES = 50 * 1024 * 1024
 /** Upload files to `POST /api/files` with progress; returns chips state + helpers. `key`: the chat they are for. */
 export function useAttachments(key: string) {
   const items = useAttached((s) => s.chats[key] ?? NONE)
-  // screen captures removed while uploading: the upload finishes and the file is deleted by its server name
-  const removedScreens = useRef(new Set<string>())
 
   const setItems = useCallback((change: (list: PendingAttachment[]) => PendingAttachment[]) => setAttached(key, change), [key])
 
@@ -26,17 +24,18 @@ export function useAttachments(key: string) {
         onProgress: (p) => update(item.id, { progress: p })
       })
       .then((res) => {
-        if (removedScreens.current.delete(item.id)) {
+        // a screen capture removed while it uploaded (or its chat is gone) isn't left behind in the files folder
+        if (item.source === 'screen' && !attachedTo(key).some((x) => x.id === item.id)) {
           void api.files.delete(res.name).catch(() => undefined)
           return
         }
         update(item.id, { status: 'done', progress: 1, name: res.name, size: res.size, mime: res.mime })
       })
       .catch((err) => {
-        if (removedScreens.current.delete(item.id) || (err as Error)?.name === 'AbortError') return
+        if ((err as Error)?.name === 'AbortError') return
         update(item.id, { status: 'error', error: errorMessage(err) })
       })
-  }, [setItems])
+  }, [key, setItems])
 
   const add = useCallback(
     (files: FileList | File[], opts?: { source?: 'screen' }) => {
@@ -67,10 +66,9 @@ export function useAttachments(key: string) {
   const remove = useCallback((id: string) => {
     const item = attachedTo(key).find((x) => x.id === id)
     if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl)
-    // a screen capture the user took back is deleted, not left behind in the files folder
+    // a screen capture the user took back is deleted; one that still uploads, when that is done (`start`)
     if (item?.source === 'screen') {
       if (item.name) void api.files.delete(item.name).catch(() => undefined)
-      else if (item.status === 'uploading') removedScreens.current.add(id)
     } else item?.abort?.abort()
     setItems((list) => list.filter((x) => x.id !== id))
   }, [key, setItems])

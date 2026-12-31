@@ -89,7 +89,7 @@ async def _rewind(app: Any, session_id: str, message_id: str) -> dict:
     await app.subagents.cancel_for_session(session_id, since=row["created_at"])  # they would report to a turn that is gone
     where = "session_id = ? AND (created_at > ? OR (created_at = ? AND rowid >= ?))"
     after = (session_id, row["created_at"], row["created_at"], row["rowid"])
-    gone = await store.fetchall(f"SELECT role, name, content, interjection FROM messages WHERE {where}", after)
+    gone = await store.fetchall(f"SELECT id, role, name, content, interjection FROM messages WHERE {where}", after)
     aside, now = new_id(), now_iso()
     await store.execute(
         "INSERT INTO sessions(id, title, channel, created_at, updated_at, archived, untrusted, incognito, memory_scope,"
@@ -102,6 +102,8 @@ async def _rewind(app: Any, session_id: str, message_id: str) -> dict:
         (aside, *after),
     )
     await store.execute(f"UPDATE messages SET session_id = ? WHERE {where}", (aside, *after))
+    if app.user_model is not None:  # a refresh that read them saves nothing, also when the chat is deleted meanwhile
+        app.user_model.taken_back.update(r["id"] for r in gone if r["role"] == "user")
     # the summary may hold turns that are gone: it is written again from what is left
     await store.execute(
         "UPDATE sessions SET context_summary = NULL, context_upto = NULL, updated_at = ? WHERE id = ?", (now, session_id)
@@ -154,7 +156,10 @@ async def _undo(app: Any, session_id: str, rewound_id: str) -> None:
     )
     if later is not None:
         raise CantRewind("You went back further since then. Undo that first.")
+    back = await store.fetchall("SELECT id FROM messages WHERE session_id = ?", (rewound_id,))
     await store.execute("UPDATE messages SET session_id = ? WHERE session_id = ?", (session_id, rewound_id))
+    if app.user_model is not None:
+        app.user_model.taken_back.difference_update(r["id"] for r in back)
     await store.execute("UPDATE rule_proposals SET session_id = ? WHERE session_id = ?", (session_id, rewound_id))
     await store.execute(
         "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?",

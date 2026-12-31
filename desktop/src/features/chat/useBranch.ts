@@ -8,7 +8,7 @@ import { queryClient } from '@/lib/queryClient'
 import type { TranscriptMessage } from '@/lib/types'
 import { useChat, type LiveSession } from '@/stores/chat'
 import { draftOf, putDraft } from './drafts'
-import { readAgain } from './reread'
+import { showMoved } from './reread'
 import { useRewound } from './rewound'
 
 /** The message comes back above what was already typed. */
@@ -30,20 +30,6 @@ export function savedId(itemId: string, rows: TranscriptMessage[], live: LiveSes
   if (itemId === live.turn.id) return rows[reply].id
   if (itemId !== live.user.id) return undefined
   return rows.slice(0, reply).findLast((r) => r.role === 'user' && !r.interjection)?.id
-}
-
-/** Read the chat after its messages moved. The box stays closed until that worked (`isBehind`). */
-async function show(sessionId: string): Promise<void> {
-  try {
-    await readAgain(sessionId)
-  } catch (e) {
-    toast.error("The messages moved, but the chat couldn't be read again", {
-      id: `reread-${sessionId}`,
-      description: `${errorMessage(e)} You can write here again after that works.`,
-      duration: Infinity,
-      action: { label: 'Try again', onClick: () => void show(sessionId) }
-    })
-  }
 }
 
 interface Opts {
@@ -79,7 +65,7 @@ export function useBranch(sessionId: string | undefined, { incognito, attach, de
           return
         }
         useChat.getState().dropLive(sessionId)
-        await show(sessionId)
+        await showMoved(sessionId)
       })
       window.dispatchEvent(new Event('sentient:focus-composer'))
     },

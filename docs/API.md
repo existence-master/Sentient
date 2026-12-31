@@ -365,12 +365,15 @@ accept or loosen a rule.
   `session.updated` with `messages: true`.
 - `POST /api/sessions/{id}/rewind/undo` `{rewound_id}` → `{ok}`: put those turns back. 409 once the user wrote something
   new in the chat (a background helper reporting back doesn't count), or while a later rewind of it isn't undone; 404 when they are gone.
+  When "About you" was refreshed between the two, the messages that come back are not read for it again: it reads
+  forward from the newest message it has seen.
 - `POST /api/sessions/{id}/fork` `{message_id?}` → `{session_id}` (#188): a new `desktop` chat that starts with a copy of this
   one, up to the end of the turn `message_id` is in (all of it without one). It keeps the chat's model, memory scope,
   incognito, outside-content mark and visited sites, but no "Allow for this chat" answers. The copies have `copied_from`
   (the first message's id): Activity, search, memory and skill learning count each message once.
   An incognito fork gets its own copy of the files that are deleted with the first chat (selected text, screen captures,
-  saved long results). 404 and 409 as above.
+  saved long results). `message_id` may be any message, also a reply. 404 unknown chat or message; 409 with a plain
+  `detail` while a reply is running, for a chat without messages, and in a chat another app writes in (`mcp`).
 - `DELETE /api/sessions/{id}` → `{ok}` (helpers the chat started are cancelled first; text selected in another app
   and screen captures attached to it are deleted with it, see "Files" below; publishes `session.deleted`)
 - `GET /api/sessions/{id}/messages?limit=500` → raw transcript rows, oldest first (404 when the chat doesn't exist, e.g. a

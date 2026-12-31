@@ -207,6 +207,7 @@ class UserModelService(Service):
         self.clock = lambda: datetime.now(UTC)
         self._lock = asyncio.Lock()
         self.writing = asyncio.Lock()  # held while a refresh saves what it learned: no chat is rewound meanwhile (#188)
+        self.taken_back: set[str] = set()  # user messages that left their chat by a rewind since Sentient started
         self._vectors: dict[int, list[float]] | None = None
         self._vectors_model: str | None = None  # the embedding model ``_vectors`` were read for
         self._background: set[asyncio.Task] = set()
@@ -738,7 +739,7 @@ class UserModelService(Service):
             return counts
         added: list[dict] = []
         async with self.writing:
-            if await self._taken_back(evidence):  # the answer may repeat what they took back: read what is left instead
+            if any(e["ref"] in self.taken_back for e in evidence.values() if e["kind"] == "message"):  # the answer may repeat what they took back: read what is left instead
                 await store.set_meta("user_model.turns_since_refresh", str(cfg.refresh_after_turns))
                 log.info("user model refresh (%s): the user went back in a chat meanwhile; nothing saved", trigger)
                 return counts
@@ -747,18 +748,6 @@ class UserModelService(Service):
         for ins in added:  # a model call, so not while a rewind may be waiting
             await self._embed_insight(ins["_rid"], ins["statement"])
         return counts
-
-    async def _taken_back(self, evidence: dict[str, dict]) -> bool:
-        """One of the messages read is no longer in its chat, because the user went back to before it (#188)."""
-        ids = [e["ref"] for e in evidence.values() if e["kind"] == "message"]
-        for i in range(0, len(ids), 500):
-            part = ids[i : i + 500]
-            if await self.app.store.fetchone(
-                "SELECT 1 FROM messages m JOIN sessions s ON s.id = m.session_id WHERE s.rewound_from IS NOT NULL"
-                f" AND m.id IN ({','.join('?' * len(part))}) LIMIT 1", tuple(part),
-            ):
-                return True
-        return False
 
     async def _apply(
         self, raw: Any, evidence: dict[str, dict], outside: dict[str, str], current: list[dict], aliases: dict[str, dict],
