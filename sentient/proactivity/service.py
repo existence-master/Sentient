@@ -42,7 +42,7 @@ import logging
 import re
 import sqlite3
 from collections.abc import Collection, Mapping
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from sentient.agent.loop import LoopResult
@@ -130,6 +130,26 @@ def _to_utc_iso(value: Any) -> str | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return _iso(dt)
+
+
+_INSTANCE_SLOT_RE = re.compile(r"^.+_(\d{8})(?:T(\d{6})Z)?$")
+
+
+def _slot_from_instance_id(item_id: Any) -> str | None:
+    """Extract the original occurrence slot from a Google instance id like ``<series>_20270104T100000Z`` or ``<series>_20270104``."""
+    if not isinstance(item_id, str):
+        return None
+    m = _INSTANCE_SLOT_RE.match(item_id)
+    if not m:
+        return None
+    day, clock = m.group(1), m.group(2)
+    try:
+        if clock is None:
+            return f"date:{date.fromisoformat(f'{day[:4]}-{day[4:6]}-{day[6:8]}').isoformat()}"
+        dt = datetime.strptime(f"{day}T{clock}", "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
+        return _iso(dt)
+    except ValueError:
+        return None
 
 
 def _event_slot_key(value: Any, tz: Any = UTC) -> str | None:
@@ -2059,8 +2079,7 @@ class ProactiveEngine(Service):
                     rid = ex.get("recurring_event_id")
                     if not rid or str(rid) not in series_ids:
                         continue
-                    orig = ex.get("original_start") or (ex.get("start") if timing.is_cancelled(ex) else None)
-                    slot = _event_slot_key(orig, tz)
+                    slot = _event_slot_key(ex.get("original_start"), tz) or _slot_from_instance_id(ex.get("id"))
                     if slot is not None:
                         overridden.add((str(rid), slot))
         upcoming = []

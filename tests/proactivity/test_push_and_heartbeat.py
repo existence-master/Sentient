@@ -285,3 +285,40 @@ async def test_upcoming_events_hides_cancelled_repeating_date(app, same_batch):
     assert [(e["summary"], e["start"]) for e in await pro._upcoming_events(datetime(2027, 1, 11, 8, 0, tzinfo=UTC))] == [
         ("Standup", "2027-01-11T10:00:00+00:00")
     ]
+
+
+async def test_upcoming_events_legacy_moved_then_cancelled_exception_does_not_hide_other_date(app):
+    """A pre-upgrade exception without original_start uses the instance id slot, never its moved start (#635)."""
+    pro = app.proactivity
+    jan4_now = datetime(2027, 1, 4, 8, 0, tzinfo=UTC)
+    jan11_now = datetime(2027, 1, 11, 8, 0, tzinfo=UTC)
+    series = {
+        "id": "standup", "summary": "Standup", "status": "confirmed", "organizer_email": "jane@acme.com",
+        "start": "2027-01-04T10:00:00+00:00", "end": "2027-01-04T10:30:00+00:00",
+        "series_start": "2026-01-05T10:00:00+00:00", "series_end": "2026-01-05T10:30:00+00:00",
+        "recurrence": ["RRULE:FREQ=WEEKLY"],
+    }
+    # Legacy row: Jan 4 was moved to Jan 11 at 10:00 and later cancelled, with no original_start stored.
+    legacy_google_id = {
+        "id": "standup_20270104T100000Z", "summary": "Standup", "status": "cancelled",
+        "recurring_event_id": "standup",
+        "start": "2027-01-11T10:00:00+00:00", "end": "2027-01-11T10:30:00+00:00",
+    }
+    # Legacy row whose id has no timestamp suffix must leave Jan 11 alone too.
+    legacy_opaque_id = {
+        "id": "standup-custom-exc", "summary": "Standup", "status": "cancelled",
+        "recurring_event_id": "standup",
+        "start": "2027-01-11T10:00:00+00:00", "end": "2027-01-11T10:30:00+00:00",
+    }
+    app.config.proactivity.enabled = False
+    await pro._process_batch("gcalendar", [series, legacy_google_id, legacy_opaque_id], event_type="updated_event", now=jan4_now)
+
+    # Jan 4 is suppressed via the timestamp in standup_20270104T100000Z.
+    assert await pro._upcoming_events(jan4_now) == []
+
+    # Jan 11 is a separate valid occurrence and must NOT be hidden by the moved start of the cancelled Jan 4 row.
+    jan11_series = {**series, "start": "2027-01-11T10:00:00+00:00", "end": "2027-01-11T10:30:00+00:00"}
+    await pro._process_batch("gcalendar", [jan11_series], event_type="updated_event", now=jan11_now)
+    assert [(e["summary"], e["start"]) for e in await pro._upcoming_events(jan11_now)] == [
+        ("Standup", "2027-01-11T10:00:00+00:00")
+    ]
