@@ -59,7 +59,7 @@ export interface UserMessageProps {
   message: UserMessageView
   onRestore?: (text: string) => void
   /** Take this message and everything after it out of the chat, to say it differently (#188). */
-  onGoBack?: (messageId: string) => void
+  onGoBack?: () => void
 }
 
 export const UserMessage = memo(function UserMessage({ message, onRestore, onGoBack }: UserMessageProps) {
@@ -95,7 +95,7 @@ export const UserMessage = memo(function UserMessage({ message, onRestore, onGoB
         </Button>
       )}
       <div className="flex h-6 items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover/user:opacity-100">
-        {onGoBack && <IconButton size="xs" label="Go back to here and change it" icon={<IconArrowBackUp size={14} />} onClick={() => onGoBack(message.id)} />}
+        {onGoBack && <IconButton size="xs" label="Go back to here and change it" icon={<IconArrowBackUp size={14} />} onClick={onGoBack} />}
         <IconButton
           size="xs"
           label={copied ? 'Copied' : 'Copy'}

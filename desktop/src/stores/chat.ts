@@ -65,12 +65,14 @@ interface ChatState {
   /** Close an incognito chat: stop its reply and delete it (#154). */
   closeIncognito: (sessionId: string) => void
   /** A chat this window created before its first message (one started with its own model, #312). */
-  adopt: (sessionId: string, opts: { incognito?: boolean }) => void
+  adopt: (sessionId: string, opts: { incognito?: boolean; opening?: boolean }) => void
 }
 
 const pendingKey = (clientId: string) => `pending:${clientId}`
 /** Incognito chats being deleted right now (#154). */
 const closing = new Set<string>()
+/** Incognito chats the window is about to show, from another chat (#188): not left yet, so not closed either. */
+export const openingIncognito = new Set<string>()
 
 function patchLive(state: ChatState, key: string, fn: (l: LiveSession) => LiveSession): Partial<ChatState> {
   const cur = state.live[key]
@@ -368,6 +370,7 @@ export const useChat = create<ChatState>((set, get) => ({
   },
 
   adopt: (sessionId, opts) => {
+    if (opts.incognito && opts.opening) openingIncognito.add(sessionId)
     if (opts.incognito) set({ incognito: { ...get().incognito, [sessionId]: true } })
   },
 

@@ -27,11 +27,14 @@ import { ContextGauge } from './ContextMeter'
 import { ChatModelMenu } from './ChatModelMenu'
 import { PlanIndicator } from './PlanIndicator'
 import { filterCommands, parseSlash, slashQuery, SlashMenu, type SlashCommand } from './slash'
-import { injected, type Inject } from './useBranch'
+import { draftOf, keepDraft, registerBox } from './drafts'
 import type { useAttachments } from './useAttachments'
 import { useDictation } from './useDictation'
 
-const drafts = new Map<string, string>()
+export interface Inject {
+  text: string
+  nonce: number
+}
 
 export interface ComposerProps {
   draftKey: string
@@ -71,7 +74,7 @@ export function Composer({
   chatModel,
   onChatModelChange
 }: ComposerProps) {
-  const [text, setText] = useState(() => drafts.get(draftKey) ?? '')
+  const [text, setText] = useState(() => draftOf(draftKey))
   const [menuIndex, setMenuIndex] = useState(0)
   const [menuDismissed, setMenuDismissed] = useState(false)
   const textarea = useRef<HTMLTextAreaElement>(null)
@@ -92,9 +95,8 @@ export function Composer({
   const commands = query === null || menuDismissed ? [] : filterCommands(query)
   const menuOpen = commands.length > 0
 
-  useEffect(() => {
-    drafts.set(draftKey, text)
-  }, [draftKey, text])
+  useEffect(() => keepDraft(draftKey, text), [draftKey, text])
+  useEffect(() => registerBox(draftKey, setText), [draftKey])
 
   useEffect(() => {
     setMenuIndex(0)
@@ -107,12 +109,12 @@ export function Composer({
 
   useEffect(() => {
     if (!inject) return
-    setText((cur) => injected(cur, inject))
+    setText(inject.text)
     requestAnimationFrame(() => {
       const el = textarea.current
       if (!el) return
       el.focus()
-      if (inject.replaces === undefined) el.setSelectionRange(inject.text.length, inject.text.length)
+      el.setSelectionRange(inject.text.length, inject.text.length)
     })
   }, [inject])
 
@@ -131,7 +133,7 @@ export function Composer({
 
   const clear = () => {
     setText('')
-    drafts.delete(draftKey)
+    keepDraft(draftKey, '')
   }
 
   const runCommand = (command: SlashCommand, arg: string): boolean => {

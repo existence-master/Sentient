@@ -569,6 +569,8 @@ export interface TranscriptMessage {
   tool_call_id?: string | null
   name?: string | null
   attachments?: string[]
+  /** A user message added to a running reply. */
+  interjection?: boolean
   /** Memories the final reply had in mind; `[]` on every other row. */
   memory_sources?: MemorySource[]
   sources?: AnswerSource[]

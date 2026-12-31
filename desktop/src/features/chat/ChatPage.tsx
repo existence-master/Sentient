@@ -20,14 +20,16 @@ import { liveItems, useChat } from '@/stores/chat'
 import { AssistantTurn } from './AssistantTurn'
 import { scopeLabel } from '@/features/memory/bits'
 import { ChatScopeMenu } from './ChatScopeMenu'
-import { Composer } from './Composer'
+import { Composer, type Inject } from './Composer'
 import { useMemorySaveToasts } from './memoryToasts'
 import { RuleProposalCard } from './RuleProposalCard'
 import { takeScreenShare } from './screenShare'
 import { EmptyChat, type Suggestion } from './EmptyChat'
 import { IncognitoBadge, IncognitoIntro } from './Incognito'
 import { useAttachments } from './useAttachments'
-import { rewindToast, useBranch, type Inject } from './useBranch'
+import { RewindBar } from './RewindBar'
+import { useRewound } from './rewound'
+import { savedId, useBranch } from './useBranch'
 import { UserMessage } from './UserMessage'
 
 export function ChatPage() {
@@ -173,13 +175,16 @@ function ChatView({
   const lastAssistantIndex = items.map((i) => i.kind).lastIndexOf('assistant')
 
   // going back, or on in a new chat (#188): only for messages the engine has, and never while a reply is written
-  const { goBack, continueInNewChat } = useBranch(sessionId, { incognito, inject: setInject, attach: attachments.attach })
-  const branches = !streaming && !!session && session.channel !== 'mcp'
-  const saved = useMemo(() => new Set((messages.data ?? []).map((m) => m.id)), [messages.data])
+  const { goBack, undo, continueInNewChat, busy: moving } = useBranch(sessionId, { incognito, attach: attachments.attach, detach: attachments.detach })
+  const branches = !streaming && !moving && !!session && session.channel !== 'mcp'
+  const branch = (itemId: string, go: (messageId: string) => Promise<void>) => {
+    const id = branches ? savedId(itemId, messages.data ?? [], liveSession) : undefined
+    return id ? () => void go(id) : undefined
+  }
 
   const onSend = useCallback(
     async (text: string, files: AttachmentView[]) => {
-      if (sessionId) toast.dismiss(rewindToast(sessionId)) // the chat goes on: there is nothing to put back any more
+      if (sessionId) useRewound.getState().forget(sessionId) // the chat goes on: there is nothing to put back any more
       if (!sessionId && (newChatModel || newChatOwnScope)) {
         // a new chat with its own model (#312) or memories (#155): create it first so even its first reply uses them
         if (creating) return
@@ -257,7 +262,7 @@ function ChatView({
   }, [initialPrompt])
 
   // not for a message another app wrote: sent from here, it would count as the user's own words (#594)
-  const canRetry = !!liveSession || !!resendable(messages.data ?? [], session?.channel)
+  const canRetry = !moving && (!!liveSession || !!resendable(messages.data ?? [], session?.channel))
   const onRetry = useCallback(() => {
     if (sessionId) void retry(sessionId)
   }, [retry, sessionId])
@@ -368,7 +373,7 @@ function ChatView({
                   key={item.id}
                   message={item}
                   onRestore={(text) => setInject({ text, nonce: Date.now() })}
-                  onGoBack={branches && saved.has(item.id) ? goBack : undefined}
+                  onGoBack={branch(item.id, goBack)}
                 />
               ) : (
                 <AssistantTurn
@@ -378,7 +383,7 @@ function ChatView({
                   showThinking={showThinking}
                   isLast={i === lastAssistantIndex && i === items.length - 1}
                   onRetry={canRetry ? onRetry : undefined}
-                  onContinue={branches && saved.has(item.id) ? continueInNewChat : undefined}
+                  onContinue={branch(item.id, continueInNewChat)}
                   onApprove={onApprove}
                   steers={liveSession && item.id === liveSession.turn.id ? liveSession.steers : undefined}
                   unsent={liveSession && item.id === liveSession.turn.id ? liveSession.unsent : undefined}
@@ -394,6 +399,7 @@ function ChatView({
               {sessionId && session?.untrusted ? (
                 <OutsideContentBar sessionId={sessionId} source={session.untrusted} lastSeenId={messages.data?.[messages.data.length - 1]?.id ?? null} />
               ) : null}
+              {sessionId && <RewindBar sessionId={sessionId} busy={moving} onUndo={() => void undo()} />}
               {incognito && (
                 <p className="mb-2 flex items-center justify-center gap-1.5 text-xs text-fg-subtle">
                   <IconSpy size={13} className="text-incognito" aria-hidden />
@@ -422,6 +428,7 @@ function ChatView({
                 draftKey={sessionId ?? 'pending'}
                 assistantName={assistantName}
                 streaming={streaming}
+                busy={moving}
                 context={context}
                 attachments={attachments}
                 onSend={onSend}

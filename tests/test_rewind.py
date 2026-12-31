@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+
 import httpx
 import pytest
 
-from sentient.agent import rewind
+from sentient import paths
+from sentient.agent import incognito, rewind
 from sentient.app import SentientApp
 from sentient.gateway.app import create_app
 from sentient.tools.base import Risk, Tool, ToolPlugin, tool
@@ -158,6 +162,8 @@ async def test_it_counts_what_stays_done(app):
     for name, result in {"set_reminder": "{}", "memory_remember": "{}", "memory_search": "{}", "delegate_task": "{}",
                          "post_note": '{"error": "no"}', "gone_tool": "{}"}.items():
         await app.store.add_message(sid, "tool", result, name=name, tool_call_id=name)
+    handed = json.dumps({"handed_off": True, "message": "The user does this."})  # Sentient never did it
+    await app.store.add_message(sid, "tool", handed, name="post_note", tool_call_id="handed")
     assert (await rewind.rewind(app, sid, first))["done"] == 2
 
 
@@ -178,6 +184,135 @@ async def test_a_summary_written_meanwhile_doesnt_bring_the_turns_back(app):
     await app.agent._maybe_compress(sid, flush=False)
     assert (await app.store.get_session(sid))["context_summary"] is None
     assert await texts(app, sid) == ["question 0", "answer 0"]
+
+
+async def test_a_message_sent_while_the_turns_move_waits(app, monkeypatch):
+    sid = await chat(app)
+    first, execute, sent = await message(app, sid, "Post it"), app.store.execute, []
+
+    async def slow(sql, *args):
+        if sql.startswith("INSERT INTO sessions") and not sent:
+            sent.append(asyncio.create_task(say(app, sid, "Pune then", "Pune it is.")))
+            await asyncio.sleep(0.05)
+        return await execute(sql, *args)
+
+    monkeypatch.setattr(app.store, "execute", slow)
+    await rewind.rewind(app, sid, first)
+    await sent[0]
+    assert await texts(app, sid) == ["We go to Goa", "Goa it is.", "Pune then", "Pune it is."]
+    assert not app.agent.is_busy(sid) and not app.agent._holds
+
+
+async def test_nothing_is_learned_from_a_turn_taken_back_while_it_was_read(app):
+    sid = await chat(app)
+    first, last = await message(app, sid, "We go to Goa"), await message(app, sid, "Book the train")
+    kept = []
+
+    async def remember(fact, **kwargs):
+        kept.append(fact)
+        if fact == "Likes trains":  # the first one is saved, then the user goes back
+            await rewind.rewind(app, sid, last)
+        return {"action": "ADD", "id": fact, "content": fact}
+
+    app.agent.memory.remember = remember
+
+    async def facts(text, username):
+        return ["Likes trains", "Travels on Friday"]
+
+    app.agent.memory.extract_facts = facts
+    await app.agent._extract("Book the train for Friday please", None, sid, message_id=last)
+    assert kept == ["Likes trains"]
+    await app.agent._extract("We go to Goa this year", None, sid, message_id=first)
+    assert kept == ["Likes trains", "Likes trains", "Travels on Friday"]
+
+
+async def test_a_turn_taken_back_says_nothing_about_its_skill(app, monkeypatch):
+    evolution, outcomes = app.evolution, []
+
+    async def outcome(name, ok, store, **kwargs):
+        outcomes.append((name, ok))
+
+    async def corrected(reply, text):
+        return "the wrong day"
+
+    async def no_repair(name, **kwargs):
+        return None
+
+    monkeypatch.setattr(app.skills, "record_outcome", outcome)
+    monkeypatch.setattr(evolution, "detect_correction", corrected)
+    monkeypatch.setattr(evolution, "repair_skill", no_repair)
+    sid = await chat(app)
+
+    def turn(turn_id: str, reply: str | None, text: str, skills=("travel",)) -> dict:
+        return {"session_id": sid, "turn_id": turn_id, "message_id": reply, "user_text": text, "skills_viewed": list(skills), "reply": "x"}
+
+    booked = turn("t1", await message(app, sid, "Which day?"), "Book the train")
+    await evolution._on_turn(booked)
+    await rewind.rewind(app, sid, await message(app, sid, "Book the train"))
+    await say(app, sid, "No, book the bus", "Booked.")
+    await evolution._on_turn(turn("t2", await message(app, sid, "Booked."), "No, book the bus", ()))
+    await evolution._on_turn(booked)  # its own handler can also run only after the rewind
+    assert outcomes == [("travel", True)] and not evolution._last_skill_turn
+
+
+async def test_after_going_back_twice_the_newest_is_undone_first(app):
+    sid = await chat(app)
+    one = await rewind.rewind(app, sid, await message(app, sid, "Book the train"))
+    two = await rewind.rewind(app, sid, await message(app, sid, "Post it"))
+    with pytest.raises(rewind.CantRewind, match="Undo that first"):
+        await rewind.undo(app, sid, one["rewound_id"])
+    await rewind.undo(app, sid, two["rewound_id"])
+    await rewind.undo(app, sid, one["rewound_id"])
+    assert (await texts(app, sid))[-2:] == ["Book the train", "Which day?"]
+
+
+async def test_one_of_a_message_and_its_copies_is_found(app):
+    sid = await chat(app)
+    b, c = await rewind.fork(app, sid), await rewind.fork(app, sid)
+
+    async def found() -> list[str]:
+        by_date = [m["session_id"] for m in await app.memory.episodic.messages_between("2020-01-01", "2100-01-01") if m["content"] == "Book the train"]
+        assert by_date == [m["session_id"] for m in await app.store.search_messages("train")]
+        return by_date
+
+    assert await found() == [sid]
+    res = await rewind.rewind(app, sid, await message(app, sid, "Book the train"))
+    assert await found() == [b]
+    await rewind.undo(app, sid, res["rewound_id"])
+    await app.delete_chat(sid)
+    assert await found() == [b]
+    await app.delete_chat(b)
+    assert await found() == [c]
+
+
+async def test_a_forked_incognito_chat_keeps_its_files_when_the_first_is_closed(app):
+    sid = await app.store.create_session(channel="desktop", incognito=True)
+    files = paths.files_dir()
+    result, other = f"{incognito.outputs_folder(sid)}/page.txt", f"{incognito.outputs_folder(sid)}/later.txt"
+    for name in ("selections/part.txt", result, other):
+        (files / name).parent.mkdir(parents=True, exist_ok=True)
+        (files / name).write_text(name, encoding="utf-8")
+    await app.store.add_message(sid, "user", "What is this?", attachments=["selections\\part.txt"])
+    await app.store.add_message(sid, "tool", json.dumps({"saved_to": result}), name="web_fetch", tool_call_id="c1")
+    last = await app.store.add_message(sid, "assistant", "A page.")
+    await app.store.add_message(sid, "user", "And this?")
+    await app.store.add_message(sid, "tool", json.dumps({"saved_to": other}), name="web_fetch", tool_call_id="c2")
+    new = await rewind.fork(app, sid, last)
+    await app.delete_chat(sid)
+    rows = await app.store.recent_messages(new, 100)
+    [attached], saved = rows[0]["attachments"], json.loads(rows[1]["content"])["saved_to"]
+    assert (files / attached).read_text(encoding="utf-8") == "selections/part.txt" and saved.startswith(incognito.outputs_folder(new))
+    assert (files / saved).read_text(encoding="utf-8") == result
+    assert not (files / result).exists() and len(list((files / incognito.outputs_folder(new)).iterdir())) == 1
+    await app.delete_chat(new)
+    assert not (files / attached).exists() and not (files / saved).exists()
+
+
+async def test_a_forced_skill_review_leaves_copies_out(app, monkeypatch):
+    sid = await chat(app)
+    new = await rewind.fork(app, sid)
+    app.config.evolution.min_tool_calls_for_review = 1
+    assert await app.evolution.review_session(new, force=True) == {"reviewed": False, "decision": "skipped"}
 
 
 async def test_the_routes(app):

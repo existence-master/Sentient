@@ -218,7 +218,11 @@ export function installDomainEvents(qc: QueryClient): () => void {
       if (!found) void qc.invalidateQueries({ queryKey: qk.sessions })
       // a group member wrote, or the user trusted the chat again: their rows are in the transcript now (ADR 0029)
       if ('untrusted' in changed || messages) void qc.invalidateQueries({ queryKey: qk.messages(session_id) })
-      if (messages) void qc.invalidateQueries({ queryKey: qk.ruleProposals(session_id) })
+      if (messages) {
+        void qc.invalidateQueries({ queryKey: qk.ruleProposals(session_id) })
+        // a finished reply still shown as it came in (it has a notice) may be one of those that went
+        if (!useChat.getState().live[session_id]?.streaming) useChat.getState().dropLive(session_id)
+      }
     })
   )
   offs.push(

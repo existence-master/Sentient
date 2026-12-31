@@ -104,20 +104,27 @@ export function useAttachments() {
     return done.map((x) => ({ name: x.name as string, size: x.size, mime: x.mime, previewUrl: x.previewUrl }))
   }, [])
 
-  /** Files a message already had, back in the message box (the user went back to that message, #188). */
-  const attach = useCallback((names: string[]) => {
+  /** Files a message already had, back in the message box (the user went back to that message, #188). Returns the names
+   *  that weren't there yet. */
+  const attach = useCallback((names: string[]): string[] => {
     const back = names.map((name): PendingAttachment => {
       const base = name.split('/').pop() ?? name
       const image = /\.(png|jpe?g|gif|webp|bmp)$/i.test(base)
       return { id: uid(), file: new File([], base), status: 'done', progress: 1, name, size: 0, mime: '', previewUrl: image ? api.files.contentUrl(name) : undefined }
     })
-    if (back.length) setItems((list) => [...list, ...back.filter((b) => !list.some((x) => x.name === b.name))])
+    const fresh = back.filter((b) => !itemsRef.current.some((x) => x.name === b.name))
+    if (fresh.length) setItems((list) => [...list, ...fresh])
+    return fresh.map((b) => b.name as string)
   }, [])
+
+  /** ... and out again when they undo that. The files themselves still belong to the message. */
+  const detach = useCallback((names: string[]) => setItems((list) => list.filter((x) => !x.name || !names.includes(x.name))), [])
 
   return {
     items,
     add,
     attach,
+    detach,
     remove,
     retry,
     take,

@@ -45,6 +45,15 @@ NOT_SET_ASIDE = (
 )
 
 
+# SQL condition for a message ``m``: of a message and its copies in forked chats (#188) only one is found, the original
+# or, when that is set aside or deleted, the oldest copy that isn't.
+ONE_OF_ITS_COPIES = (
+    "(m.copied_from IS NULL OR NOT EXISTS (SELECT 1 FROM messages twin"
+    " WHERE (twin.id = m.copied_from OR (twin.copied_from = m.copied_from AND twin.rowid < m.rowid))"
+    f" AND {NOT_SET_ASIDE.format(col='twin.session_id')}))"
+)
+
+
 def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -345,8 +354,7 @@ class Store:
         rows = await self.fetchall(
             "SELECT m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid"
             f" WHERE messages_fts MATCH ? AND m.role != 'event' AND {NOT_SET_ASIDE.format(col='m.session_id')}"
-            # a forked chat's copy counts only when the message it copies is gone (#188)
-            " AND NOT EXISTS (SELECT 1 FROM messages o WHERE o.id = m.copied_from)"
+            f" AND {ONE_OF_ITS_COPIES}"
             " ORDER BY rank LIMIT ?",
             (query, limit),
         )

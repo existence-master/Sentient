@@ -1,71 +1,93 @@
 /** Go back to one of your messages, or carry on from a reply in a new chat (#188). */
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { qk } from '@/hooks/queryKeys'
-import { api, errorMessage } from '@/lib/api'
+import { api, errorMessage, isApiError } from '@/lib/api'
 import { queryClient } from '@/lib/queryClient'
-import { useChat } from '@/stores/chat'
+import type { TranscriptMessage } from '@/lib/types'
+import { useChat, type LiveSession } from '@/stores/chat'
+import { draftOf, putDraft } from './drafts'
+import { useRewound } from './rewound'
 
-/** What the message box does: `keep` puts a draft after the text, `replaces` only acts while the box still holds that. */
-export interface Inject {
-  text: string
-  nonce: number
-  keep?: boolean
-  replaces?: string
-}
+/** The message comes back above what was already typed. */
+export const withDraft = (text: string, draft: string) => (draft.trim() ? `${text}\n\n${draft}` : text)
 
-export function injected(current: string, inject: Inject): string {
-  if (inject.replaces !== undefined && current !== inject.replaces) return current
-  return inject.keep && current.trim() ? `${inject.text}\n\n${current}` : inject.text
-}
-
-export const rewindToast = (sessionId: string) => `rewind-${sessionId}`
-
-/** "Sentient did 2 things after that message..." for the notice after going back; nothing when it did none. */
+/** What Sentient did in the turns that went, in one sentence; nothing when it did none. */
 export function stayedDone(done: number): string | undefined {
   if (!done) return undefined
   return `Sentient did ${done === 1 ? 'one thing' : `${done} things`} after it, like setting a reminder or sending something. That stays done.`
 }
 
-export function useBranch(sessionId: string | undefined, opts: { incognito: boolean; inject: (i: Inject) => void; attach: (names: string[]) => void }) {
-  const navigate = useNavigate()
-  const { incognito, inject, attach } = opts
+/** What the engine calls a message of this chat, or undefined when it has none. A reply that is still shown as it came in
+ *  (with a notice under it) has an id of the window's own, and so does the message it answers. */
+export function savedId(itemId: string, rows: TranscriptMessage[], live: LiveSession | undefined): string | undefined {
+  const at = (id: string | null | undefined) => (id ? rows.findIndex((r) => r.id === id) : -1)
+  if (at(itemId) >= 0) return itemId
+  const reply = at(live?.turn.messageId)
+  if (!live || reply < 0) return undefined
+  if (itemId === live.turn.id) return rows[reply].id
+  if (itemId !== live.user.id) return undefined
+  return rows.slice(0, reply).findLast((r) => r.role === 'user' && !r.interjection)?.id
+}
 
-  const goBack = useCallback(
-    async (messageId: string) => {
-      if (!sessionId) return
-      const reread = () => {
-        useChat.getState().dropLive(sessionId)
-        return queryClient.invalidateQueries({ queryKey: qk.messages(sessionId) })
-      }
+interface Opts {
+  incognito: boolean
+  attach: (names: string[]) => string[]
+  detach: (names: string[]) => void
+}
+
+export function useBranch(sessionId: string | undefined, { incognito, attach, detach }: Opts) {
+  const navigate = useNavigate()
+  const [busy, setBusy] = useState(false) // the engine moves the messages: nothing is sent until the chat was read again
+
+  const move = useCallback(
+    async (failed: string, change: (id: string) => Promise<void>) => {
+      if (!sessionId || busy) return
+      setBusy(true)
       try {
-        const res = await api.sessions.rewind(sessionId, messageId)
-        await reread()
-        inject({ text: res.text, nonce: Date.now(), keep: true })
-        attach(res.attachments)
-        toast('You went back to this message', {
-          id: rewindToast(sessionId),
-          description: stayedDone(res.done),
-          duration: 12_000,
-          position: 'top-center', // the usual corner covers the Send button, which is what comes next
-          action: {
-            label: 'Undo',
-            onClick: () =>
-              void api.sessions
-                .undoRewind(sessionId, res.rewound_id)
-                .then(() => {
-                  inject({ text: '', nonce: Date.now(), replaces: res.text })
-                  return reread()
-                })
-                .catch((e) => toast.error("Couldn't put the messages back", { description: errorMessage(e) }))
-          }
-        })
+        await change(sessionId)
+        useChat.getState().dropLive(sessionId)
+        await queryClient.invalidateQueries({ queryKey: qk.messages(sessionId) })
       } catch (e) {
-        toast.error("Couldn't go back", { description: errorMessage(e) })
+        toast.error(failed, { description: errorMessage(e) })
+      } finally {
+        setBusy(false)
+        window.dispatchEvent(new Event('sentient:focus-composer'))
       }
     },
-    [sessionId, inject, attach]
+    [sessionId, busy]
+  )
+
+  const goBack = useCallback(
+    (messageId: string) =>
+      move("Couldn't go back", async (id) => {
+        const res = await api.sessions.rewind(id, messageId)
+        const before = draftOf(id)
+        const after = res.text ? withDraft(res.text, before) : before
+        putDraft(id, after)
+        useRewound.getState().add(id, { rewoundId: res.rewound_id, done: res.done, before, after, attached: attach(res.attachments) })
+      }),
+    [move, attach]
+  )
+
+  const undo = useCallback(
+    () =>
+      move("Couldn't put the messages back", async (id) => {
+        const last = useRewound.getState().chats[id]?.at(-1)
+        if (!last) return
+        try {
+          await api.sessions.undoRewind(id, last.rewoundId)
+        } catch (e) {
+          // the chat went on somewhere else, or those messages are gone: there is nothing left to undo
+          if (isApiError(e) && (e.status === 404 || /went on/.test(errorMessage(e)))) useRewound.getState().forget(id)
+          throw e
+        }
+        useRewound.getState().undone(id, last.rewoundId)
+        if (draftOf(id) === last.after) putDraft(id, last.before)
+        detach(last.attached)
+      }),
+    [move, detach]
   )
 
   const continueInNewChat = useCallback(
@@ -73,10 +95,14 @@ export function useBranch(sessionId: string | undefined, opts: { incognito: bool
       if (!sessionId) return
       try {
         const { session_id } = await api.sessions.fork(sessionId, messageId)
-        useChat.getState().adopt(session_id, { incognito })
+        useChat.getState().adopt(session_id, { incognito, opening: true })
         await queryClient.invalidateQueries({ queryKey: qk.sessions })
         navigate(`/chat/${session_id}`)
-        toast.success('This is a new chat', { description: 'It starts with everything said up to there. The first chat stays as it was.' })
+        toast.success('This is a new chat', {
+          description: incognito
+            ? 'It starts with everything said up to there, and it is incognito too. The first chat is deleted, like every incognito chat you leave.'
+            : 'It starts with everything said up to there. The first chat stays as it was.'
+        })
       } catch (e) {
         toast.error("Couldn't start a new chat from here", { description: errorMessage(e) })
       }
@@ -84,5 +110,5 @@ export function useBranch(sessionId: string | undefined, opts: { incognito: bool
     [sessionId, incognito, navigate]
   )
 
-  return { goBack, continueInNewChat }
+  return { goBack, undo, continueInNewChat, busy }
 }

@@ -59,6 +59,9 @@ CREATE INDEX IF NOT EXISTS idx_messages_tool_time ON messages(created_at) WHERE 
 -- ... and what the user did to a chat (role 'event', e.g. trusting it again, ADR 0029)
 CREATE INDEX IF NOT EXISTS idx_messages_event_time ON messages(created_at) WHERE role = 'event';
 
+-- ... and a message's copies in forked chats (#188)
+CREATE INDEX IF NOT EXISTS idx_messages_copied ON messages(copied_from) WHERE copied_from IS NOT NULL;
+
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     content, content='messages', content_rowid='rowid'
 );

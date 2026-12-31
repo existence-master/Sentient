@@ -381,7 +381,7 @@ class EvolutionService(Service):
                 dict(r)
                 for r in await store.fetchall(
                     "SELECT id, role, content, tool_calls, name, created_at FROM messages WHERE session_id = ?"
-                    " ORDER BY created_at, rowid",
+                    " AND copied_from IS NULL ORDER BY created_at, rowid",
                     (session_id,),
                 )
             ]
@@ -766,6 +766,12 @@ class EvolutionService(Service):
                 log.exception("skill repair failed for %s", kind)
         return []
 
+    async def _taken_back(self, turn: dict) -> bool:
+        """The user went back to before this reply (#188): it says nothing about a skill any more."""
+        return bool(turn.get("message_id")) and await self.app.store.fetchone(
+            "SELECT 1 FROM messages WHERE id = ? AND session_id = ?", (turn["message_id"], turn["session_id"])
+        ) is None
+
     async def _on_turn(self, data: dict) -> list[str]:
         sid = data.get("session_id")
         if not sid:
@@ -775,6 +781,10 @@ class EvolutionService(Service):
             return []
         proposed: list[str] = []
         prev = self._last_skill_turn.pop(sid, None)
+        if await self._taken_back(data):
+            return []
+        if prev and await self._taken_back({"session_id": sid, **prev}):
+            prev = None
         user_text = str(data.get("user_text") or "")
         if prev and user_text and prev.get("turn_id") != data.get("turn_id"):
             what = await self.detect_correction(str(prev.get("reply") or ""), user_text)
@@ -812,7 +822,7 @@ class EvolutionService(Service):
         for name in skills:
             await lib.record_outcome(name, True, store)
         self._last_skill_turn[sid] = {
-            "turn_id": data.get("turn_id"), "skills": skills, "reply": str(data.get("reply") or "")[:1500],
+            "turn_id": data.get("turn_id"), "message_id": data.get("message_id"), "skills": skills, "reply": str(data.get("reply") or "")[:1500],
         }
         while len(self._last_skill_turn) > MAX_TRACKED_TURNS:
             self._last_skill_turn.pop(next(iter(self._last_skill_turn)))

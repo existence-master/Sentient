@@ -23,7 +23,7 @@ from sentient.llm.provider import LLMProvider
 from sentient.memory import prompts
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.vectors import VecTable, pack
-from sentient.store.db import NOT_SET_ASIDE, Store, new_id, now_iso
+from sentient.store.db import NOT_SET_ASIDE, ONE_OF_ITS_COPIES, Store, new_id, now_iso
 from sentient.tools.rules import API_SOURCE
 
 log = logging.getLogger(__name__)
@@ -225,7 +225,7 @@ class EpisodicMemory:
             "SELECT m.session_id, m.role, m.name, m.content, m.created_at, s.title FROM messages m"
             " LEFT JOIN sessions s ON s.id = m.session_id"
             " WHERE m.created_at >= ? AND m.created_at <= ? AND m.role IN ('user', 'assistant')"
-            " AND m.content IS NOT NULL AND m.content != '' AND m.copied_from IS NULL"
+            f" AND m.content IS NOT NULL AND m.content != '' AND {ONE_OF_ITS_COPIES}"
             f" AND {NOT_SET_ASIDE.format(col='m.session_id')} ORDER BY m.created_at, m.rowid LIMIT ?",
             (s, e, limit),
         )

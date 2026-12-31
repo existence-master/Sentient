@@ -506,7 +506,7 @@ async def test_memory_flush_runs_before_compression(config, isolated_home):
         assert s.memory is not None
         flushed: list[tuple[str, str]] = []
 
-        async def flush_conversation(transcript: str, user_name: str, session_id: str | None = None) -> list[dict]:
+        async def flush_conversation(transcript: str, user_name: str, session_id: str | None = None, still=None) -> list[dict]:
             order.append("flush")
             flushed.append((transcript, user_name))
             assert session_id == sid  # its saves name the chat, so it can offer Undo (#234)

@@ -11,9 +11,14 @@ copied (forking), and "Allow for this chat" answers belong to the old chat only.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+from collections.abc import Iterator
 from typing import Any
 
+from sentient.agent import incognito, selections
+from sentient.agent.rule_levels import is_handed_off
 from sentient.memory import scopes as memory_scopes
 from sentient.store.db import new_id, now_iso
 from sentient.tools.base import Risk
@@ -43,6 +48,15 @@ async def _chat(app: Any, session_id: str) -> dict:
     return session
 
 
+@contextlib.contextmanager
+def _held(app: Any, session_id: str) -> Iterator[None]:
+    """No reply runs or starts in the chat while its messages move: a message sent meanwhile waits for the end."""
+    with contextlib.nullcontext(True) if app.agent is None else app.agent.hold(session_id) as free:
+        if not free:
+            raise CantRewind("Sentient is still replying in this chat. Stop the reply first.")
+        yield
+
+
 async def _row(app: Any, session_id: str, message_id: str) -> Any:
     row = await app.store.fetchone(
         "SELECT rowid, * FROM messages WHERE id = ? AND session_id = ?", (message_id, session_id)
@@ -61,6 +75,12 @@ async def rewind(app: Any, session_id: str, message_id: str) -> dict:
     """Take the user's message and everything after it out of the chat. ``{rewound_id, text, attachments, removed,
     done}``: the message to edit and send again, how many of the user's messages went, and how many things Sentient
     did in those turns (they stay done)."""
+    await _chat(app, session_id)
+    with _held(app, session_id):
+        return await _rewind(app, session_id, message_id)
+
+
+async def _rewind(app: Any, session_id: str, message_id: str) -> dict:
     session, store = await _chat(app, session_id), app.store
     row = await _row(app, session_id, message_id)
     if row["role"] != "user" or row["interjection"]:
@@ -96,7 +116,8 @@ async def rewind(app: Any, session_id: str, message_id: str) -> dict:
 
 
 def _did_something(app: Any, row: Any) -> bool:
-    """A tool result that changed something (sent, wrote, ran, set a reminder, saved a memory), and didn't fail."""
+    """A tool result that changed something (sent, wrote, ran, set a reminder, saved a memory): it didn't fail, and
+    wasn't handed to the user to do."""
     tool = app.registry.get(str(row["name"] or ""))
     if tool is None or tool.risk < Risk.write or tool.name.startswith("delegate_"):  # what a helper only read is no change
         return False
@@ -104,12 +125,17 @@ def _did_something(app: Any, row: Any) -> bool:
         result = json.loads(row["content"] or "")
     except ValueError:
         return True
-    return not (isinstance(result, dict) and result.get("error"))
+    return not (isinstance(result, dict) and (result.get("error") or is_handed_off(result)))
 
 
 async def undo(app: Any, session_id: str, rewound_id: str) -> None:
-    """Put the turns of a rewind back, as long as nothing new was said in the chat."""
+    """Put the turns of a rewind back, as long as nothing new was said in the chat. After several, the newest first."""
     await _chat(app, session_id)
+    with _held(app, session_id):
+        await _undo(app, session_id, rewound_id)
+
+
+async def _undo(app: Any, session_id: str, rewound_id: str) -> None:
     store = app.store
     aside = await store.get_session(rewound_id)
     if aside is None or aside["rewound_from"] != session_id:
@@ -119,6 +145,13 @@ async def undo(app: Any, session_id: str, rewound_id: str) -> None:
     )
     if newer is not None:
         raise CantRewind("The chat went on since then, so the old messages can't be put back.")
+    # its summary may hold turns that a later rewind took out
+    later = await store.fetchone(
+        "SELECT 1 FROM sessions WHERE rewound_from = ? AND rowid > (SELECT rowid FROM sessions WHERE id = ?) LIMIT 1",
+        (session_id, rewound_id),
+    )
+    if later is not None:
+        raise CantRewind("You went back further since then. Undo that first.")
     await store.execute("UPDATE messages SET session_id = ? WHERE session_id = ?", (session_id, rewound_id))
     await store.execute("UPDATE rule_proposals SET session_id = ? WHERE session_id = ?", (session_id, rewound_id))
     await store.execute(
@@ -151,6 +184,8 @@ async def fork(app: Any, session_id: str, message_id: str | None = None) -> str:
         "UPDATE sessions SET untrusted = ?, visited_hosts = ? WHERE id = ?",
         (session["untrusted"], session["visited_hosts"], new),
     )
+    if session["incognito"]:  # its files are deleted with it, so the new chat gets its own (#291, #332)
+        rows = await asyncio.to_thread(_own_files, rows, session_id, new)
     marks = ",".join("?" * (len(COPIED) + 4))
     await store.db.executemany(
         f"INSERT INTO messages(id, session_id, copied_from, summarized, {', '.join(COPIED)}) VALUES({marks})",
@@ -159,6 +194,23 @@ async def fork(app: Any, session_id: str, message_id: str | None = None) -> str:
     await store.db.commit()
     app.bus.publish("session.updated", {"session_id": new, "messages": True})
     return new
+
+
+def _own_files(rows: list[Any], old: str, new: str) -> list[dict]:
+    """Copies of the files an incognito chat keeps for itself, and the messages naming those copies instead."""
+    out = [dict(r) for r in rows]
+    renamed = selections.copy({n for r in out for n in selections.names(r["attachments"])})
+    if incognito.copy_outputs(old, new, "\n".join(str(r[c]) for r in out for c in ("content", "tool_calls") if r[c])):
+        renamed[incognito.outputs_folder(old)] = incognito.outputs_folder(new)
+    for r in out:
+        if r["attachments"]:  # a name may be stored with a backslash
+            files = (str(n).replace("\\", "/").lstrip("/") for n in json.loads(r["attachments"]))
+            r["attachments"] = json.dumps([renamed.get(n, n) for n in files])
+        for column in ("content", "tool_calls", "sources"):
+            for was, now in renamed.items():
+                if r[column]:
+                    r[column] = r[column].replace(was, now)
+    return out
 
 
 async def _fork_title(app: Any, title: str | None) -> str | None:

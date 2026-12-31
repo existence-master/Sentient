@@ -68,7 +68,7 @@ export interface AssistantTurnProps {
   /** Queued messages dropped when the reply was stopped (live turn only). */
   unsent?: Array<{ id: string; text: string }>
   /** A new chat that starts with everything up to this reply (#188). */
-  onContinue?: (messageId: string) => void
+  onContinue?: () => void
   /** Put an unsent message back in the message box. */
   onRestore?: (text: string) => void
 }
@@ -258,7 +258,7 @@ export const AssistantTurn = memo(function AssistantTurn({ turn, assistantName, 
               />
             )}
             {isLast && onRetry && <IconButton size="sm" label="Retry" icon={<IconRefresh size={14} />} onClick={onRetry} />}
-            {onContinue && <IconButton size="sm" label="Continue from here in a new chat" icon={<IconGitBranch size={14} />} onClick={() => onContinue(turn.id)} />}
+            {onContinue && <IconButton size="sm" label="Continue from here in a new chat" icon={<IconGitBranch size={14} />} onClick={onContinue} />}
             {turn.usage && (
               <Tooltip content={`${turn.usage.model} · ${turn.usage.prompt_tokens} in / ${turn.usage.completion_tokens} out`}>
                 <span className="ml-1.5 cursor-default text-2xs text-fg-faint">
