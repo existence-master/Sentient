@@ -544,6 +544,26 @@ def test_recurring_expansion_dst_rdate_and_local_date():
     resolved, ended = _with_next_occurrence(exdate_other_zone, datetime(2026, 1, 5, 15, 0, tzinfo=UTC))
     assert not ended and resolved["start"]["dateTime"] == "2026-01-19T09:00:00-05:00"
 
+    # 5. normalize_event keeps Google's originalStartTime (dateTime and all-day date) for recurring exceptions (#635).
+    from sentient.integrations.plugins.gcalendar import normalize_event
+
+    moved_inst = normalize_event({
+        "id": "standup_20270104T100000Z", "summary": "Standup", "status": "confirmed",
+        "recurringEventId": "standup",
+        "originalStartTime": {"dateTime": "2027-01-04T10:00:00Z"},
+        "start": {"dateTime": "2027-01-04T14:00:00Z"}, "end": {"dateTime": "2027-01-04T14:30:00Z"},
+    })
+    assert moved_inst["recurring_event_id"] == "standup"
+    assert moved_inst["original_start"] == "2027-01-04T10:00:00Z"
+
+    all_day_inst = normalize_event({
+        "id": "offsite_20270104", "summary": "Offsite", "status": "cancelled",
+        "recurringEventId": "offsite",
+        "originalStartTime": {"date": "2027-01-04"},
+    })
+    assert all_day_inst["recurring_event_id"] == "offsite"
+    assert all_day_inst["original_start"] == "2027-01-04"
+
 
 # ----------------------------------------------------------------------------- poll + feed dedupe
 async def test_poll_and_feed_never_emit_the_same_item_twice(app, keychain):

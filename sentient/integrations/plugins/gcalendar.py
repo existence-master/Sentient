@@ -66,6 +66,7 @@ def rfc3339(value: str | None, tz: Any, *, end_of_day: bool = False) -> str | No
 def normalize_event(e: dict) -> dict:
     start = e.get("start") or {}
     end = e.get("end") or {}
+    orig_start = e.get("originalStartTime") or {}
     return {
         "id": e.get("id"),
         "summary": e.get("summary") or "(no title)",
@@ -82,6 +83,7 @@ def normalize_event(e: dict) -> dict:
         "updated": e.get("updated"),
         "meet_link": e.get("hangoutLink"),
         "recurring_event_id": e.get("recurringEventId"),
+        "original_start": orig_start.get("dateTime") or orig_start.get("date"),
         "recurrence": list(e["recurrence"]) if e.get("recurrence") else None,
         "series_start": e.get("_series_start"),
         "series_end": e.get("_series_end"),

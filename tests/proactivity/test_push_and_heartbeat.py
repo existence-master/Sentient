@@ -201,3 +201,87 @@ async def test_heartbeat_context_and_no_reply(app, fake_tasks):
     assert (await pro.heartbeat())["status"] == "pending"
     llm.text_replies.append(RETRY_JSON.replace("Retry the Weekly digest task", "Prepare a short note for Design review"))
     assert await pro.heartbeat() is None
+
+
+@pytest.mark.parametrize("same_batch", [True, False])
+async def test_upcoming_events_hides_old_time_when_repeating_date_moved(app, same_batch):
+    """A moved occurrence of a repeating meeting shows only the new time; other dates are unaffected (#635)."""
+    pro = app.proactivity
+    now = datetime(2027, 1, 4, 8, 0, tzinfo=UTC)
+    series = {
+        "id": "standup", "summary": "Standup", "status": "confirmed", "organizer_email": "jane@acme.com",
+        "start": "2027-01-04T10:00:00+00:00", "end": "2027-01-04T10:30:00+00:00",
+        "series_start": "2026-01-05T10:00:00+00:00", "series_end": "2026-01-05T10:30:00+00:00",
+        "recurrence": ["RRULE:FREQ=WEEKLY"],
+    }
+    # Different timezone offset format (-05:00 == 10:00 UTC) must still match the series occurrence.
+    moved = {
+        "id": "standup_20270104T100000Z", "summary": "Standup", "status": "confirmed", "organizer_email": "jane@acme.com",
+        "recurring_event_id": "standup", "original_start": "2027-01-04T05:00:00-05:00",
+        "start": "2027-01-04T14:00:00+00:00", "end": "2027-01-04T14:30:00+00:00",
+    }
+    app.config.proactivity.enabled = False
+    if same_batch:
+        await pro._process_batch("gcalendar", [series, moved], event_type="updated_event", now=now)
+    else:
+        await pro._process_batch("gcalendar", [series], event_type="new_event", now=now)
+        assert [(e["summary"], e["start"]) for e in await pro._upcoming_events(now)] == [
+            ("Standup", "2027-01-04T10:00:00+00:00")
+        ]
+        await pro._process_batch("gcalendar", [moved], event_type="updated_event", now=now)
+
+    assert [(e["summary"], e["start"]) for e in await pro._upcoming_events(now)] == [
+        ("Standup", "2027-01-04T14:00:00+00:00")
+    ]
+
+    # Moving the occurrence outside the 12-hour window still hides the old 10:00 time.
+    moved_tomorrow = {**moved, "start": "2027-01-05T14:00:00+00:00", "end": "2027-01-05T14:30:00+00:00"}
+    await pro._process_batch("gcalendar", [moved_tomorrow], event_type="updated_event", now=now)
+    assert await pro._upcoming_events(now) == []
+
+    # The next week's date of the series is not affected by Jan 4's exception.
+    next_week = {**series, "start": "2027-01-11T10:00:00+00:00", "end": "2027-01-11T10:30:00+00:00"}
+    await pro._process_batch("gcalendar", [next_week], event_type="updated_event", now=datetime(2027, 1, 11, 8, 0, tzinfo=UTC))
+    assert [(e["summary"], e["start"]) for e in await pro._upcoming_events(datetime(2027, 1, 11, 8, 0, tzinfo=UTC))] == [
+        ("Standup", "2027-01-11T10:00:00+00:00")
+    ]
+
+
+@pytest.mark.parametrize("same_batch", [True, False])
+async def test_upcoming_events_hides_cancelled_repeating_date(app, same_batch):
+    """A cancelled occurrence of a repeating meeting does not show; other dates still do (#635)."""
+    pro = app.proactivity
+    now = datetime(2027, 1, 4, 8, 0, tzinfo=UTC)
+    series = {
+        "id": "standup", "summary": "Standup", "status": "confirmed", "organizer_email": "jane@acme.com",
+        "start": "2027-01-04T10:00:00+00:00", "end": "2027-01-04T10:30:00+00:00",
+        "series_start": "2026-01-05T10:00:00+00:00", "series_end": "2026-01-05T10:30:00+00:00",
+        "recurrence": ["RRULE:FREQ=WEEKLY"],
+    }
+    # Google often omits start/end on cancelled recurring instances, sending only recurring_event_id + original_start.
+    cancelled = {
+        "id": "standup_20270104T100000Z", "summary": "", "status": "cancelled",
+        "recurring_event_id": "standup", "original_start": "2027-01-04T10:00:00Z",
+    }
+    other = {
+        "id": "lunch", "summary": "Team lunch", "status": "confirmed",
+        "start": "2027-01-04T12:00:00+00:00", "end": "2027-01-04T13:00:00+00:00",
+    }
+    app.config.proactivity.enabled = False
+    if same_batch:
+        await pro._process_batch("gcalendar", [series, cancelled, other], event_type="updated_event", now=now)
+    else:
+        await pro._process_batch("gcalendar", [series, other], event_type="new_event", now=now)
+        await pro._process_batch("gcalendar", [cancelled], event_type="cancelled_event", now=now)
+
+    # Limit=1 must still return Team lunch even though Standup had an earlier starts_at.
+    assert [(e["summary"], e["start"]) for e in await pro._upcoming_events(now, limit=1)] == [
+        ("Team lunch", "2027-01-04T12:00:00+00:00")
+    ]
+
+    # Next week's occurrence still shows normally.
+    next_week = {**series, "start": "2027-01-11T10:00:00+00:00", "end": "2027-01-11T10:30:00+00:00"}
+    await pro._process_batch("gcalendar", [next_week], event_type="updated_event", now=datetime(2027, 1, 11, 8, 0, tzinfo=UTC))
+    assert [(e["summary"], e["start"]) for e in await pro._upcoming_events(datetime(2027, 1, 11, 8, 0, tzinfo=UTC))] == [
+        ("Standup", "2027-01-11T10:00:00+00:00")
+    ]

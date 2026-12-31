@@ -132,6 +132,24 @@ def _to_utc_iso(value: Any) -> str | None:
     return _iso(dt)
 
 
+def _event_slot_key(value: Any, tz: Any = UTC) -> str | None:
+    """Canonical slot key for matching a repeating series occurrence against an exception's ``original_start``."""
+    if isinstance(value, dict):
+        value = value.get("dateTime") or value.get("date")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return f"date:{text}"
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz)
+    return _iso(dt)
+
+
 def _trim_item(item: dict, max_body: int = 3000) -> dict:
     out = {}
     for k, v in item.items():
@@ -2016,22 +2034,50 @@ class ProactiveEngine(Service):
         return int(row["n"]) if row else 0
 
     async def _upcoming_events(self, now: datetime, hours: int = 12, limit: int = 8) -> list[dict]:
+        tz = resolve_tz(self.app.config.assistant.timezone)
         rows = await self.app.store.fetchall(
-            "SELECT item FROM proactive_seen WHERE source = 'gcalendar' AND starts_at >= ? AND starts_at <= ? ORDER BY starts_at LIMIT ?",
-            (_iso(now), _iso(now + timedelta(hours=hours)), limit),
+            "SELECT item FROM proactive_seen WHERE source = 'gcalendar' AND starts_at >= ? AND starts_at <= ? ORDER BY starts_at",
+            (_iso(now), _iso(now + timedelta(hours=hours))),
         )
-        upcoming = []
+        candidates: list[dict] = []
         for r in rows:
             with contextlib.suppress(Exception):
                 it = json.loads(r["item"])
-                if str(it.get("status", "")).lower() != "cancelled":
-                    keys = ("summary", "start", "end", "all_day", "location", "attendees", "meet_link")
-                    ev = {k: it.get(k) for k in keys if it.get(k)}
-                    if isinstance(ev.get("attendees"), list):
-                        ev["attendees"] = [
-                            (a.get("email") if isinstance(a, dict) else str(a)) for a in ev["attendees"][:6]
-                        ]
-                    upcoming.append(ev)
+                if isinstance(it, dict) and str(it.get("status", "")).lower() != "cancelled":
+                    candidates.append(it)
+        series_ids = {str(it["id"]) for it in candidates if it.get("id") and not it.get("recurring_event_id")}
+        overridden: set[tuple[str, str]] = set()
+        if series_ids:
+            exc_rows = await self.app.store.fetchall(
+                "SELECT item FROM proactive_seen WHERE source = 'gcalendar' AND item LIKE '%\"recurring_event_id\"%'"
+            )
+            for r in exc_rows:
+                with contextlib.suppress(Exception):
+                    ex = json.loads(r["item"])
+                    if not isinstance(ex, dict):
+                        continue
+                    rid = ex.get("recurring_event_id")
+                    if not rid or str(rid) not in series_ids:
+                        continue
+                    orig = ex.get("original_start") or (ex.get("start") if timing.is_cancelled(ex) else None)
+                    slot = _event_slot_key(orig, tz)
+                    if slot is not None:
+                        overridden.add((str(rid), slot))
+        upcoming = []
+        for it in candidates:
+            if it.get("id") and not it.get("recurring_event_id"):
+                slot = _event_slot_key(it.get("start"), tz)
+                if slot is not None and (str(it["id"]), slot) in overridden:
+                    continue
+            keys = ("summary", "start", "end", "all_day", "location", "attendees", "meet_link")
+            ev = {k: it.get(k) for k in keys if it.get(k)}
+            if isinstance(ev.get("attendees"), list):
+                ev["attendees"] = [
+                    (a.get("email") if isinstance(a, dict) else str(a)) for a in ev["attendees"][:6]
+                ]
+            upcoming.append(ev)
+            if len(upcoming) >= limit:
+                break
         return upcoming
 
     async def heartbeat(self, now: datetime | None = None) -> dict | None:
