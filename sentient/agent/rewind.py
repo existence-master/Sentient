@@ -105,9 +105,11 @@ async def _rewind(app: Any, session_id: str, message_id: str) -> dict:
     await store.execute(f"UPDATE messages SET session_id = ? WHERE {where}", (aside, *after))
     if app.user_model is not None:  # a refresh that read them saves nothing, also when the chat is deleted meanwhile
         app.user_model.taken_back.update(r["id"] for r in gone if r["role"] == "user")
-    if not keep:  # it is written again from what is left
-        await store.execute("UPDATE sessions SET context_summary = NULL, context_upto = NULL WHERE id = ?", (session_id,))
-    await store.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
+    # Without one it is written again from what is left. The one looked at above, as another may have been stored meanwhile.
+    summary = (session["context_summary"], session["context_upto"]) if keep else (None, None)
+    await store.execute(
+        "UPDATE sessions SET context_summary = ?, context_upto = ?, updated_at = ? WHERE id = ?", (*summary, now, session_id)
+    )
     await _refresh(app, session_id)
     return {
         "rewound_id": aside,
@@ -179,21 +181,10 @@ async def _undo(app: Any, session_id: str, rewound_id: str) -> None:
 
 async def fork(app: Any, session_id: str, message_id: str | None = None) -> str:
     """A new chat with this one's turns up to and including the turn ``message_id`` is in (all of them without one)."""
-    session, store = await _chat(app, session_id), app.store
-    rows = await store.fetchall(
-        "SELECT rowid, * FROM messages WHERE session_id = ? ORDER BY created_at, rowid", (session_id,)
-    )
-    if message_id is not None:
-        at = next((i for i, r in enumerate(rows) if r["id"] == message_id), None)
-        if at is None:
-            raise NotFound("no such message in this chat")
-        end = next((i for i in range(at + 1, len(rows)) if rows[i]["role"] == "user" and not rows[i]["interjection"]), len(rows))
-        rows = rows[:end]
-    if not rows:
-        raise CantRewind("There is nothing in this chat to fork yet.")
-    last = rows[-1]
-    keep = await _summary_without(store, session, "session_id = ? AND (created_at > ? OR (created_at = ? AND rowid > ?))",
-                                  (session_id, last["created_at"], last["created_at"], last["rowid"]))
+    await _chat(app, session_id)
+    with _held(app, session_id):  # no rewind between the reads
+        session, rows, keep = await _to_copy(app, session_id, message_id)
+    store = app.store
     new = await store.create_session(
         channel="desktop", title=await _fork_title(app, session["title"]), incognito=bool(session["incognito"]),
         model=session["model"], memory_scope=memory_scopes.of_session(app.config, session),
@@ -221,6 +212,27 @@ async def fork(app: Any, session_id: str, message_id: str | None = None) -> str:
     await store.db.commit()
     app.bus.publish("session.updated", {"session_id": new, "messages": True})
     return new
+
+
+async def _to_copy(app: Any, session_id: str, message_id: str | None) -> tuple[dict, list[Any], bool]:
+    """The chat, its messages for the fork, and whether its summary tells of nothing else."""
+    session, store = await _chat(app, session_id), app.store
+    rows = await store.fetchall(
+        "SELECT rowid, * FROM messages WHERE session_id = ? ORDER BY created_at, rowid", (session_id,)
+    )
+    if message_id is not None:
+        at = next((i for i, r in enumerate(rows) if r["id"] == message_id), None)
+        if at is None:
+            raise NotFound("no such message in this chat")
+        end = next((i for i in range(at + 1, len(rows)) if rows[i]["role"] == "user" and not rows[i]["interjection"]), len(rows))
+        rows = rows[:end]
+    if not rows:
+        raise CantRewind("There is nothing in this chat to fork yet.")
+    last = rows[-1]
+    return session, rows, await _summary_without(
+        store, session, "session_id = ? AND (created_at > ? OR (created_at = ? AND rowid > ?))",
+        (session_id, last["created_at"], last["created_at"], last["rowid"]),
+    )
 
 
 def _own_files(rows: list[Any], old: str, new: str) -> list[dict]:

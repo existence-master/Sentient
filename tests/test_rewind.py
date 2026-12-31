@@ -13,6 +13,7 @@ from sentient.agent import incognito, rewind
 from sentient.app import SentientApp
 from sentient.gateway.app import create_app
 from sentient.memory.usermodel import REFRESH_MARKS
+from sentient.store.db import next_watermark
 from sentient.tools.base import Risk, Tool, ToolPlugin, tool
 from tests.conftest import FakeProvider, tool_call
 
@@ -221,6 +222,33 @@ async def test_a_summary_that_holds_none_of_the_later_turns_stays_and_comes_alon
     assert (await app.store.get_session(sid))["context_upto"] == before["context_upto"] and await left(sid) == waiting
     await rewind.rewind(app, sid, await message(app, sid, "question 5"))
     assert (await app.store.get_session(sid))["context_summary"] is None
+
+
+async def test_a_summary_stored_while_the_turns_move_is_not_kept(app, monkeypatch):
+    sid = await chat(app)
+    first = await app.store.fetchone("SELECT rowid, created_at FROM messages WHERE session_id = ? ORDER BY rowid", (sid,))
+    mark = next_watermark(None, [first], "created_at", "rowid")
+    save = "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?"
+    await app.store.execute(save, ("They go to Goa.", mark, sid))
+    look = rewind._summary_without
+
+    async def meanwhile(*args):
+        kept = await look(*args)
+        await app.store.execute(save, ("They booked the train.", "x", sid))
+        return kept
+
+    monkeypatch.setattr(rewind, "_summary_without", meanwhile)
+    await rewind.rewind(app, sid, await message(app, sid, "Book the train"))
+    now = await app.store.get_session(sid)
+    assert (now["context_summary"], now["context_upto"]) == ("They go to Goa.", mark)
+
+    async def rewound(*args):
+        with pytest.raises(rewind.CantRewind):  # a fork reads the chat as it is at one moment
+            await rewind.rewind(app, sid, await message(app, sid, "Post it"))
+        return await look(*args)
+
+    monkeypatch.setattr(rewind, "_summary_without", rewound)
+    assert await texts(app, await rewind.fork(app, sid)) == await texts(app, sid)
 
 
 async def test_a_message_sent_while_the_turns_move_waits(app, monkeypatch):
