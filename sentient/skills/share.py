@@ -32,6 +32,8 @@ def export_skill(folder: Path, name: str) -> dict:
     """``{filename, text}`` or ``{filename, zip}`` (base64). Dotfiles and key files stay out."""
     files = [(f.relative_to(folder).as_posix(), f) for f in vet._files(folder)]
     files = [(rel, f) for rel, f in files if _keep(rel)]
+    if len({rel.lower() for rel, _ in files}) < len(files):  # Linux allows it, Windows couldn't unpack it
+        raise SkillImportError("Two files in this skill have the same name in capital and small letters. Rename one to save it.")
     sizes = {rel: f.stat().st_size for rel, f in files}  # no file that couldn't be opened again
     if (sum(sizes.values()) > MAX_BUNDLE_BYTES or len(files) > MAX_FILES or max(sizes.values(), default=0) > MAX_FILE_BYTES
             or sizes.get("SKILL.md", 0) > MAX_FETCH_BYTES):

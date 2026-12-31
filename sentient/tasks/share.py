@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from typing import Any
 from sentient.skills.lint import security_findings
 from sentient.skills.loader import slugify
 from sentient.skills.vet import SCANNER_VERSION, verdict_of
-from sentient.tasks.schedule import get_tz, normalize_schedule, parse_run_at
+from sentient.tasks.schedule import calculate_next_run, get_tz, normalize_schedule, parse_run_at
 
 VERSION = 1
 KEY = "sentient_task"
@@ -108,7 +109,8 @@ def read_task(text: str, registry: Any, tz_name: str, now: Any) -> dict:
         raise TaskFileError("That file is too large to be a task.")
     try:
         data = json.loads(text.lstrip("\ufeff"))
-        json.dumps(data, ensure_ascii=False).encode("utf-8")  # half of a character ("\ud800") can't be stored or shown
+        # half of a character ("\ud800") and an endless number (1e999) can't be stored or shown
+        json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (ValueError, RecursionError) as exc:
         raise TaskFileError("That isn't a task file.") from exc
     if not isinstance(data, dict) or KEY not in data:
@@ -136,6 +138,10 @@ def read_task(text: str, registry: Any, tz_name: str, now: Any) -> dict:
             raise TaskFileError("The schedule in this file can't be read.")
         try:
             schedule = normalize_schedule(part, tz_name)
+            if schedule["type"] == "recurring":
+                if schedule["frequency"] != "interval":
+                    schedule.pop("interval_minutes", None)
+                calculate_next_run(schedule, now + timedelta(days=3650))  # fails when the next time is past the last year there is
             when = parse_run_at(schedule) if schedule["type"] == "once" else None
         except Exception as exc:  # anything can be in a file
             raise TaskFileError("The schedule in this file can't be read.") from exc
@@ -158,8 +164,7 @@ def vet_task(fields: dict, *, filename: str = "") -> dict:
     """The safety report, in the shape of a skill's (``skills/vet.py``)."""
     schedule = fields.get("schedule") or {}
     words = [fields["name"], fields["description"], *(s[k] for s in fields["plan"] for k in ("tool", "description"))]
-    if schedule.get("type") == "triggered":
-        words.append(json.dumps([schedule.get(k) for k in ("source", "event", "filter")], ensure_ascii=False))
+    words.append(json.dumps(schedule, ensure_ascii=False))
     findings = [{**f, "file": INSTRUCTIONS} for f in security_findings("\n\n".join(words))]
     if fields.get("script"):
         findings += [{**f, "file": SCRIPT} for f in security_findings(fields["script"]["code"])]

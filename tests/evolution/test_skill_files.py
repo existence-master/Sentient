@@ -129,3 +129,26 @@ def test_a_broken_lzma_zip_says_so(client):
 def test_a_zip_that_unpacks_to_a_lot_is_stopped():
     with pytest.raises(share.SkillImportError, match="too large"):
         share.read_file(None, zipped({"SKILL.md": SKILL.encode(), **{f"{i}.txt": b"0" * share.MAX_FILE_BYTES for i in range(7)}}))
+
+
+def test_two_names_that_differ_in_capitals_are_not_saved(client, monkeypatch):
+    folder = make(client, {"Guide.md": b"a", "other.md": b"b"})
+    both = [folder / "SKILL.md", folder / "Guide.md", folder / "guide.md"]  # Windows can't hold both
+    monkeypatch.setattr(share.vet, "_files", lambda _: both)
+    with pytest.raises(share.SkillImportError, match="same name"):
+        share.export_skill(folder, "tea")
+
+
+@pytest.mark.parametrize("header", ["tags: 1", "requires_tools: 1", "tags: {a: b}\nrequires_tools: true"])
+def test_a_header_with_odd_fields_doesnt_break_the_skills_page(client, header):
+    r = add(client, text=SKILL.replace("author: user", header))
+    assert r.status_code == 200 and r.json()["tags"] == [] and r.json()["requires_tools"] == []
+    assert client.get("/api/skills").status_code == 200
+
+
+def test_a_day_that_doesnt_exist_in_a_header_says_so(client):
+    r = add(client, text=SKILL.replace("author: user", "version: 2024-13-45"))
+    assert r.status_code == 400 and "header" in r.json()["detail"]
+    (client.root / "tea").mkdir(exist_ok=True)
+    (client.root / "tea" / "SKILL.md").write_text(SKILL.replace("author: user", "version: 2024-13-45"), encoding="utf-8")
+    assert client.get("/api/skills").status_code == 200

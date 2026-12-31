@@ -459,6 +459,7 @@ function TriggeredFields({ schedule, onChange }: { schedule: TriggeredSchedule; 
 
 /** Readable filter rules as chips. */
 export function FilterRulesView({ rules, compact }: { rules: FilterRules; compact?: boolean }) {
+  if (rules.complex) return <p className="break-words text-xs text-fg-muted">Only if {rules.text}</p>
   if (!rules.rules.length) return <span className="text-xs text-fg-subtle">Every event matches</span>
   return (
     <div className={cn('flex flex-wrap items-center gap-1.5', compact && 'text-xs')}>

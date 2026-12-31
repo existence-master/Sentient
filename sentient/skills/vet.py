@@ -245,7 +245,7 @@ def stage_text(pending_dir: Path, text: str, name: str) -> Path:
         raise SkillImportError("That address doesn't hold a skill.")
     try:
         meta = yaml.safe_load(m.group(1)) or {}
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:
         raise SkillImportError("The skill's header can't be read.") from exc
     if not isinstance(meta, dict):
         raise SkillImportError("The skill's header can't be read.")
@@ -264,7 +264,7 @@ def suggested_name(text: str, url: str) -> str:
     if m:
         try:
             meta = yaml.safe_load(m.group(1)) or {}
-        except yaml.YAMLError:
+        except (yaml.YAMLError, ValueError):  # ValueError: a date that doesn't exist
             meta = {}
     name = str(meta.get("name") or "") if isinstance(meta, dict) else ""
     if not name:

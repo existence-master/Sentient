@@ -6,6 +6,7 @@
  */
 import type { IntervalSchedule, RecurringSchedule, ScheduleWindow, Task, TaskSchedule, TriggeredSchedule, Weekday } from '@/lib/types'
 import { detectTimezone, humanize, parseDate } from '@/lib/utils'
+import { filterText } from './filterText'
 
 export function isIntervalSchedule(s: unknown): s is IntervalSchedule {
   const f = (s as { type?: string; frequency?: string } | null)?.frequency
@@ -260,7 +261,7 @@ export function describeSchedule(schedule: TaskSchedule | null | undefined, opts
   }
   const t = schedule as TriggeredSchedule
   const rules = filterRules(t.filter)
-  const detail = rules.rules.length ? rules.rules.map((r) => r.text).join(rules.mode === 'any' ? ' or ' : ', ') : undefined
+  const detail = rules.complex ? rules.text : rules.rules.map((r) => r.text).join(rules.mode === 'any' ? ' or ' : ', ') || undefined
   if (t.source === 'webhook') return { text: 'When your webhook is called', detail }
   return { text: `When ${eventLabel(t.source, t.event)} in ${sourceLabel(t.source)}`, detail }
 }
@@ -328,7 +329,7 @@ export const SOURCE_FIELDS: Record<string, string[]> = {
   webhook: ['name', 'body']
 }
 
-const fieldLabel = (f: string) => FIELD_LABELS[f] ?? humanize(f).toLowerCase()
+const fieldLabel = (f: string) => (Object.hasOwn(FIELD_LABELS, f) ? FIELD_LABELS[f] : humanize(f).toLowerCase())
 
 function valueText(v: unknown): string {
   if (Array.isArray(v)) return joinList(v.map((x) => String(x))).replace(/ and /, ' or ')
@@ -360,27 +361,42 @@ const DSL_TO_OP: Record<string, RuleOp> = { $eq: 'is', $ne: 'is_not', $contains:
 export interface FilterRules {
   mode: 'all' | 'any'
   rules: FilterRule[]
-  /** The filter uses constructs the simple editor can't represent ($not, nested groups…). */
+  /** The filter uses constructs the simple editor can't represent ($not, nested groups…): show `text`, not the rules. */
   complex: boolean
+  /** The whole filter in words, groups included. */
+  text: string
+}
+
+/** One field's condition in words; one Sentient has no words for is shown as it is. */
+function conditionText(field: string, condition: unknown): string {
+  const ops = condition && typeof condition === 'object' && !Array.isArray(condition) ? Object.entries(condition) : [['$eq', condition] as const]
+  return ops.map(([op, v]) => (Object.hasOwn(DSL_TO_OP, op) ? ruleText(field, DSL_TO_OP[op], v) : `${fieldLabel(field)} ${op} ${JSON.stringify(v)}`)).join(' and ')
 }
 
 /** Flatten a v2 filter object into readable rules. */
 export function filterRules(filter: Record<string, unknown> | undefined | null): FilterRules {
-  const out: FilterRules = { mode: 'all', rules: [], complex: false }
+  const out: FilterRules = { mode: 'all', rules: [], complex: false, text: '' }
   if (!filter || typeof filter !== 'object') return out
   const visit = (cond: Record<string, unknown>, depth: number) => {
     for (const [key, sub] of Object.entries(cond)) {
       if (key === '$or' || key === '$and') {
-        if (!Array.isArray(sub)) continue
+        if (!Array.isArray(sub)) {
+          out.complex = true
+          continue
+        }
         if (depth > 0 || Object.keys(cond).length > 1) out.complex = true
         if (key === '$or') out.mode = 'any'
-        sub.forEach((c) => c && typeof c === 'object' && visit(c as Record<string, unknown>, depth + 1))
+        for (const c of sub) {
+          const before = out.rules.length
+          if (c && typeof c === 'object') visit(c as Record<string, unknown>, depth + 1)
+          if (key === '$or' && out.rules.length !== before + 1) out.complex = true // "A and B, or C" isn't "A or B or C"
+        }
       } else if (key === '$not') {
         out.complex = true
         out.rules.push({ field: '', op: 'is_not', value: JSON.stringify(sub), text: `not (${filterRules(sub as Record<string, unknown>).rules.map((r) => r.text).join(', ')})` })
       } else if (sub && typeof sub === 'object' && !Array.isArray(sub)) {
         for (const [op, v] of Object.entries(sub as Record<string, unknown>)) {
-          const mapped = DSL_TO_OP[op]
+          const mapped = Object.hasOwn(DSL_TO_OP, op) ? DSL_TO_OP[op] : undefined
           if (!mapped) {
             out.complex = true
             continue
@@ -393,6 +409,7 @@ export function filterRules(filter: Record<string, unknown> | undefined | null):
     }
   }
   visit(filter, 0)
+  if (Object.keys(filter).length) out.text = filterText(filter, conditionText)
   return out
 }
 

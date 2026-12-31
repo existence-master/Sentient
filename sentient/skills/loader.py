@@ -227,6 +227,11 @@ class Skill:
         return d
 
 
+def _names(value: Any) -> list[str]:
+    """A list in a header someone else may have written: one name on its own counts, anything else is no list."""
+    return [str(v) for v in value] if isinstance(value, list) else [value] if isinstance(value, str) and value.strip() else []
+
+
 def parse_skill_file(path: Path) -> Skill | None:
     text = path.read_text(encoding="utf-8", errors="replace")
     m = _FRONTMATTER.match(text)
@@ -234,7 +239,7 @@ def parse_skill_file(path: Path) -> Skill | None:
         return None
     try:
         meta = yaml.safe_load(m.group(1)) or {}
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):  # ValueError: a date that doesn't exist
         return None
     if not isinstance(meta, dict):
         return None
@@ -248,8 +253,8 @@ def parse_skill_file(path: Path) -> Skill | None:
         description=str(meta.get("description") or "").strip(),
         path=path,
         body=m.group(2).strip(),
-        tags=[str(t) for t in meta.get("tags", []) or []],
-        requires_tools=[str(t) for t in meta.get("requires_tools", []) or []],
+        tags=_names(meta.get("tags")),
+        requires_tools=_names(meta.get("requires_tools")),
         version=str(meta.get("version", "1")),
         author=str(meta.get("author", "user")),
         state=state,
