@@ -33,6 +33,9 @@ class Club(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_GET(self):
+        if self.path == "/box":
+            return self._page('<!doctype html><title>Box</title><p>Pay here</p><div contenteditable="true" aria-label="Card number"></div>'
+                              '<div contenteditable="true" aria-label="Note"></div>')
         if self.path == "/pay":
             return self._page('<!doctype html><title>Pay</title><label>Card number <input name="cc" autocomplete="cc-number"></label>')
         if "member=yes" in (self.headers.get("Cookie") or ""):
@@ -154,6 +157,32 @@ async def test_what_the_user_typed_in_a_card_field_never_reaches_the_model(desk,
     await desk.hand_back()
     text = (await bt.browser_snapshot.call(ctx, {}))["text"]
     assert "4111" not in text and "(filled in)" in text
+
+
+async def test_a_private_box_that_is_not_an_input_stays_out_of_the_page_text(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/box"})
+    await desk._active.locator('[aria-label="Card number"]').fill("4111 1111 1111 1111")
+    await desk._active.locator('[aria-label="Note"]').fill("Ring twice")
+    seen = str(await bt.browser_snapshot.call(ctx, {})) + str(await bt.browser_extract.call(ctx, {}))
+    assert "4111" not in seen and seen.count("(filled in)") == 3 and seen.count("Ring twice") == 3
+    fresh = await desk.extract(ctx)  # also when nothing was marked before
+    assert "4111" not in str(fresh)
+
+
+async def test_a_step_that_was_already_queued_waits_for_the_user_too(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/pay"})
+    await desk.take_over()
+    await desk.hand_back()  # the window is visible now: taking over again needs no lock
+    async with desk._lock:  # another step is still going
+        queued = asyncio.create_task(bt.browser_open.call(ctx, {"url": f"{club}/login"}))
+        await asyncio.sleep(0.2)
+        await desk.take_over()
+    await asyncio.sleep(0.5)
+    assert not queued.done() and desk._active.url == f"{club}/pay"
+    await desk.hand_back()
+    assert (await asyncio.wait_for(queued, 30))["url"] == f"{club}/login"
 
 
 async def test_taking_over_keeps_the_page_and_stop_everything_ends_the_wait(desk, club):

@@ -26,6 +26,7 @@ import re
 import shutil
 import sys
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -37,9 +38,11 @@ from sentient import paths
 from sentient.browser import safety, signins
 from sentient.browser.record import MAX_MINUTES, Recorder, Recording, step_text
 from sentient.browser.snapshot import (
+    EDITABLES_JS,
     ELEMENT_INFO_JS,
     EXTRACT_JS,
     FOCUSED_INFO_JS,
+    MARK_PRIVATE_JS,
     REF_ATTR,
     SNAPSHOT_JS,
     focus_on_question,
@@ -1088,6 +1091,18 @@ class BrowserService(Service):
                 await asyncio.wait_for(self._handed_back.wait(), USER_TURN_TICK_S)
         return self._user_did_it
 
+    @contextlib.asynccontextmanager
+    async def _own_step(self, ctx: Any) -> AsyncIterator[None]:
+        """One browser action of Sentient's own at a time, and none while the user has the browser: also not one that
+        was already waiting for the action before it when they took it."""
+        while True:
+            if not await self.wait_for_user(ctx):
+                raise BrowserError("The user has the browser and hasn't handed it back. Go on without it, or say so.")
+            async with self._lock:
+                if self._hold is None:
+                    yield
+                    return
+
     def stopped_for_user(self) -> dict | None:
         """The page a run stopped at because only the user can go on. Take over opens it, also after the browser closed."""
         if self._active is None or self._active.is_closed() or not self._active.url.startswith("http"):
@@ -1218,7 +1233,7 @@ class BrowserService(Service):
             self._snap["refs"][el["ref"]] = el
 
     async def new_tab(self, ctx: Any) -> None:
-        async with self._lock:
+        async with self._own_step(ctx):
             self._active = await self._new_page(await self._ensure(ctx))
 
     def note_replay_tab(self) -> None:
@@ -2037,7 +2052,7 @@ class BrowserService(Service):
         # another site is not "the page this chat left open": without a profile of its own it starts on ``default``
         pinned = (getattr(ctx, "extra", None) or {}).get(PROFILE_KEY)
         self.use_profile(ctx, profile or pinned or DEFAULT_PROFILE)
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             page = await self._page(ctx)
             download_started = False
@@ -2059,7 +2074,7 @@ class BrowserService(Service):
             return self._take_dialogs(result)
 
     async def snapshot(self, ctx: Any) -> dict:
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             page = await self._page(ctx)
             self._last_used = time.monotonic()
@@ -2067,8 +2082,17 @@ class BrowserService(Service):
             result = await self._include_downloads(result, downloads_before)
             return self._take_dialogs(result)
 
+    @staticmethod
+    async def _hide_private_text(page: Any) -> None:
+        """Mark the editable boxes (not inputs) that ask for a card, an ID or a code: what the user typed there is part
+        of the page's text, and the page scripts leave marked boxes out."""
+        found = await page.evaluate(EDITABLES_JS)
+        if private := [el["ref"] for el in found if safety.sensitive_field(el)]:
+            await page.evaluate(MARK_PRIVATE_JS, private)
+
     async def _snapshot_locked(self, page: Any) -> dict:
         cfg = self.app.config.browser
+        await self._hide_private_text(page)
         data = await page.evaluate(SNAPSHOT_JS, {"maxElements": 400, "maxText": cfg.max_snapshot_chars * 2})
         elements = data.get("elements") or []
         for el in elements:  # what the user typed in a card or ID field themselves is not for the model
@@ -2094,7 +2118,7 @@ class BrowserService(Service):
         return out
 
     async def click(self, ctx: Any, ref: str) -> dict:
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             page, loc, info = await self._locate(ctx, ref)
             if info.get("disabled"):
@@ -2177,7 +2201,7 @@ class BrowserService(Service):
             await asyncio.sleep(0.05)
 
     async def type(self, ctx: Any, ref: str, text: str, submit: bool = False) -> dict:
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             # kept until the call is decided again: two equal calls in one round are both refused
             unasked = (_clean_ref(ref) or "", hash(text)) in self._unasked
@@ -2223,7 +2247,7 @@ class BrowserService(Service):
             return self._take_dialogs(out)
 
     async def select(self, ctx: Any, ref: str, option: str) -> dict:
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             page, loc, info = await self._locate(ctx, ref)
             if str(info.get("tag", "")).lower() != "select":
@@ -2264,7 +2288,7 @@ class BrowserService(Service):
 
     async def press(self, ctx: Any, key: str) -> dict:
         name = normalize_key(key)
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             page = await self._page(ctx)
             focused = None
@@ -2312,7 +2336,7 @@ class BrowserService(Service):
         }
         if d not in scripts:
             raise BrowserError("direction must be one of: down, up, top, bottom, left, right.")
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             page = await self._page(ctx)
             pos = await page.evaluate(
@@ -2326,7 +2350,7 @@ class BrowserService(Service):
             return await self._include_downloads(out, downloads_before)
 
     async def back(self, ctx: Any) -> dict:
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             page = await self._page(ctx)
             # "commit": a page that Chrome kept in memory comes back without ever saying it loaded
@@ -2346,7 +2370,7 @@ class BrowserService(Service):
 
     async def tabs(self, ctx: Any, profile: str = "") -> dict:
         self.use_profile(ctx, profile)
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             await self._ensure(ctx)
             self._last_used = time.monotonic()
@@ -2354,7 +2378,7 @@ class BrowserService(Service):
             return await self._include_downloads(result, downloads_before)
 
     async def switch_tab(self, ctx: Any, index: int) -> dict:
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             c = await self._ensure(ctx)
             pages = self._usable_pages(c)
@@ -2377,10 +2401,11 @@ class BrowserService(Service):
 
     async def extract(self, ctx: Any, question: str = "") -> dict:
         cfg = self.app.config.browser
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             page = await self._page(ctx)
             self._last_used = time.monotonic()
+            await self._hide_private_text(page)
             data = await page.evaluate(EXTRACT_JS, {"maxText": cfg.max_extract_chars * 5})
             content, truncated = focus_on_question(data.get("text", ""), question, cfg.max_extract_chars)
             out = {"url": data.get("url", page.url), "title": data.get("title", ""), "content": content or "(no text)"}
@@ -2391,7 +2416,7 @@ class BrowserService(Service):
             return await self._include_downloads(out, downloads_before)
 
     async def screenshot(self, ctx: Any) -> dict:
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             page = await self._page(ctx)
             self._last_used = time.monotonic()
@@ -2407,7 +2432,7 @@ class BrowserService(Service):
 
     async def close_tool(self, ctx: Any) -> dict:
         self._not_while_recording()
-        async with self._lock:
+        async with self._own_step(ctx):
             downloads_before = self._download_tasks.copy()
             was_running = self._context is not None
             shutdown_errors = []
