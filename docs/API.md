@@ -3564,7 +3564,8 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
     (not SENT/DRAFT/SPAM/TRASH, at most 50 per sync; SENT ones only when they went to the Sentient address, #159). Expired history (HTTP 404) re-baselines from now without emitting.
   - Calendar: the first sync is a full sync for a sync token (nothing emitted); later syncs emit `new_event` (created
     within 2 minutes of its last update) or `updated_event`, skipping already-ended events. A cancelled event comes as `cancelled_event` with
-    `status: "cancelled"` (#574; also from polling), unless the user organized or declined it. Google may send no more than
+    `status: "cancelled"` (#574; also from polling). One the user organized or declined carries `own_change: true`: it only
+    updates the stored copy and withdraws older suggestions, with no new suggestion, model call or triggered task (#642). Google may send no more than
     its id, so missing details are looked up once. It is meant for proactivity: it isn't offered as a trigger, and a
     triggered task that takes any event doesn't run for it. HTTP 410
     triggers a full resync without re-emitting.
