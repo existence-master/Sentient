@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from sentient.agent import rewind
 from sentient.app import SentientApp
 from tests.conftest import FakeProvider, tool_call
 
@@ -80,11 +81,15 @@ async def test_the_page_gets_the_whole_answer(app):
     whole = await app.store.app_result(name, call, sid)
     assert whole["content"][0]["text"] == f"{station}: 10:05"
     assert await app.store.app_result(name, call, "another chat") is None and await app.store.app_result("other", call) is None
-    copy = await app.store.create_session(channel="desktop")  # a forked chat's copy finds the original's
-    mid = await app.store.add_message(copy, "tool", "x", tool_call_id=call, name=name)
-    await app.store.execute("UPDATE messages SET copied_from = ? WHERE id = ?", (row["id"], mid))
+    copy = await rewind.fork(app, sid)  # has its own: the original can go
+    asked = await app.store.fetchone("SELECT id FROM messages WHERE role = 'user' AND session_id = ?", (sid,))
+    await rewind.rewind(app, sid, asked["id"])
+    assert await app.store.app_result(name, call, sid) is None
+    await app.store.add_message(sid, "tool", "x", tool_call_id=call, name=name, app_result='{"content": []}')  # the same id again
+    assert await app.store.app_result(name, call, sid) == {"content": []}
+    await app.store.execute("DELETE FROM sessions WHERE id != ?", (copy,))
     assert await app.store.app_result(name, call, copy) == whole
-    await app.store.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+    await app.store.execute("DELETE FROM sessions")
     assert await app.store.fetchall("SELECT * FROM app_results") == []
 
 

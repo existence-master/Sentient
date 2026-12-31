@@ -4560,9 +4560,10 @@ Small pages in the chat: ones the assistant writes (`show_card`) and the pages M
   not offered to the model and not listed.
 - `GET /api/mcp-apps/{tool_name}` → `{html, server, connect, resources, border}`; 404 when it has none or the server isn't
   connected.
-- `GET /api/mcp-apps/{tool_name}/result?call_id=&session_id=` → what the server answered to that call, whole: with pictures,
-  `structuredContent` and `_meta`, which the model and the stored message don't get. Kept with its message (up to 5
-  million characters) and forgotten with it. 404 when it wasn't kept; the page then gets the stored result.
+- `GET /api/mcp-apps/{tool_name}/result?call_id=&session_id=` → what the server answered to that call, whole: with pictures
+  and `_meta`, which the model and the stored message don't get, and `structuredContent`, which they get as `structured`
+  when it says more than the text. Kept with its message (up to 5
+  million characters), copied when the chat is continued in a new one, and forgotten with it. 404 when it wasn't kept; the page then gets the stored result.
 - `POST /api/mcp-apps/{tool_name}/call` `{name, arguments}` → the MCP result. `name` is the server's own name of a tool.
   Only tools of the same server with the risk `read`; 403 for the rest, for tools that are off or set to never, and for
   tools Sentient asks about first (an "ask" rule, or approvals mode "always").

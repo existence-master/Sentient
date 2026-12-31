@@ -8,7 +8,7 @@ addEventListener('unhandledrejection', (e) => fail((e.reason && e.reason.message
 addEventListener('securitypolicyviolation', (e) => fail('Blocked: ' + (e.blockedURI || e.violatedDirective).slice(0, 120) + '. A card has no internet, so put everything inside it.'));
 addEventListener('message', (e) => { if (e.source === parent && e.data && typeof e.data.sentientLook === 'string') document.getElementById('sentient-look').textContent = e.data.sentientLook });
 for (const f of ['alert', 'confirm', 'prompt']) window[f] = () => { fail(f + '() does not work in a card. Show the text in the card.'); return null };
-addEventListener('submit', (e) => e.preventDefault(), true);
+addEventListener('submit', (e) => e.preventDefault());
 addEventListener('click', (e) => { const a = e.target.closest && e.target.closest('a[href]'); if (!a || a.getAttribute('href').startsWith('#')) return; e.preventDefault(); if (/^https?:/i.test(a.href)) send({ open: a.href }) });
 addEventListener('load', () => { const tell = () => send({ height: Math.ceil(document.documentElement.getBoundingClientRect().height) });
 new ResizeObserver(tell).observe(document.documentElement); tell();

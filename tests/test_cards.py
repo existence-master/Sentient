@@ -27,7 +27,7 @@ def test_what_a_frame_may_do():
     assert "http" not in policy and "allow-same-origin" not in policy
     assert cards.frame_headers([], [])["Connection-Allowlist"] == "()"  # the only thing that stops WebRTC
     headers = cards.frame_headers(["wss://live.example", "https://x.example/path", "http://y.example"], ["https://cdn.example:8443", "wss://z.example"])
-    assert headers["Connection-Allowlist"] == '("wss://live.example/*" "https://cdn.example:8443/*")'
+    assert headers["Connection-Allowlist"] == '("https://live.example/*" "https://cdn.example:8443/*")'  # it never matches wss
     policy = headers["Content-Security-Policy"]
     assert "connect-src wss://live.example;" in policy and "script-src 'unsafe-inline' https://cdn.example:8443;" in policy
     assert "x.example" not in policy and "y.example" not in policy and "z.example" not in policy
@@ -103,6 +103,29 @@ async def test_an_error_before_the_result_is_stored_is_kept(app):
     await app.store.add_message(sid, "tool", '{"shown": true}', tool_call_id="c9", name="show_card")
     await asyncio.wait_for(late, 5)
     assert (await stored(app))["errors_when_used"] == ["too early"]
+
+
+async def test_a_report_can_come_before_its_call_waits(app):
+    for errors in ([], ["broken"]):  # the user said yes: the window runs the card at once
+        early = asyncio.create_task(app.cards.report(app.store, "s", "c1", errors))
+        await asyncio.sleep(0.05)
+        assert await app.cards.wait("other", "c1", 0.05) is None
+        assert await app.cards.wait("s", "c1", 0.05) == errors
+        await asyncio.wait_for(early, 5)
+        assert app.cards._early == [] and await app.cards.wait("s", "c1", 0.05) is None
+
+
+async def test_reports_at_the_same_time_keep_the_search_whole(app):
+    sid = await app.store.create_session(channel="desktop")
+    await app.store.add_message(sid, "tool", '{"shown": true}', tool_call_id="c", name="show_card")
+    await asyncio.gather(*(app.cards.report(app.store, sid, "c", [f"word{i}"]) for i in range(8)))
+    await app.store.execute("INSERT INTO messages_fts(messages_fts, rank) VALUES('integrity-check', 1)")
+    kept = (await stored(app))["errors_when_used"][0]
+    for i in range(8):
+        found = await app.store.fetchall("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?", (f"word{i}",))
+        assert len(found) == (kept == f"word{i}")
+    await app.store.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+    await app.store.execute("INSERT INTO messages_fts(messages_fts, rank) VALUES('integrity-check', 1)")
 
 
 async def test_only_in_the_window(app):

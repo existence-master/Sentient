@@ -17,6 +17,7 @@ MAX_CARD_CHARS = 200_000
 REPORT_WAIT_S = 8.0
 MAX_ERRORS = 3
 MAX_ERROR_CHARS = 300
+EARLY_S = 0.5  # how long a report waits for its call to start waiting, before it counts as one that came later
 LATE_S = 30.0  # a card's error can come before its result is stored: other calls of the same step still run
 NOT_LOOKED_AT = "No window ran the card in time, so nobody checked it for errors."
 
@@ -57,8 +58,8 @@ def frame_headers(connect: list[str], resources: list[str]) -> dict[str, str]:
         f"connect-src {' '.join(connect) or chr(39) + 'none' + chr(39)}", "form-action 'none'", "base-uri 'none'",
     ]
     # Chromium has no CSP for WebRTC, which can send data anywhere. This header stops it, and every other connection but
-    # these, a second time.
-    allowed = " ".join(f'"{d}/*"' for d in dict.fromkeys([*connect, *resources]))
+    # these, a second time. It reads a WebSocket's address as https.
+    allowed = " ".join(f'"{d}/*"' for d in dict.fromkeys(re.sub("^wss:", "https:", d) for d in [*connect, *resources]))
     return {"Content-Security-Policy": "; ".join(policy), "Connection-Allowlist": f"({allowed})", "X-DNS-Prefetch-Control": "off", "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
 
@@ -68,9 +69,14 @@ class CardReports:
 
     def __init__(self) -> None:
         self._waiting: dict[tuple[str, str], asyncio.Future] = {}  # (chat, call): a model may use a call id twice
+        self._early: list[dict] = []  # a card the user just approved can run before its call does
 
     async def wait(self, session_id: str, call_id: str, timeout: float = REPORT_WAIT_S) -> list[str] | None:
         """The errors of the card, or None when no window ran it in time."""
+        early = next((e for e in self._early if e["call"] == call_id and e["chat"] in (None, session_id) and not e["taken"]), None)
+        if early is not None:
+            early["taken"] = True
+            return early["errors"]
         key = (session_id, call_id)
         future = self._waiting[key] = asyncio.get_running_loop().create_future()
         try:
@@ -82,21 +88,27 @@ class CardReports:
                 del self._waiting[key]
 
     async def report(self, store: Any, session_id: str | None, call_id: str, errors: list[str]) -> None:
-        """From the window (a new chat's window may not know its id yet: then the call's id decides). Errors after the call ended (a button that fails) go into its stored result, where the model
-        reads them with the next message."""
+        """From the window (a new chat's window may not know its id yet: then the call's id decides). Errors after the
+        call ended (a button that fails) go into its stored result, where the model reads them with the next message."""
         errors = [" ".join(str(e).split())[:MAX_ERROR_CHARS] for e in errors[:MAX_ERRORS]]
         future = next((f for (sid, cid), f in self._waiting.items()
                        if cid == call_id and session_id in (None, sid) and not f.done()), None)
         if future is not None:
             future.set_result(errors)
             return
-        if not errors:
+        early = {"chat": session_id, "call": call_id, "errors": errors, "taken": False}
+        self._early.append(early)
+        try:
+            await asyncio.sleep(EARLY_S)
+            until = asyncio.get_running_loop().time() + LATE_S
+            while not early["taken"] and (row := await self._stored(store, session_id, call_id)) is None:
+                if asyncio.get_running_loop().time() > until:
+                    return
+                await asyncio.sleep(0.25)
+        finally:
+            self._early.remove(early)
+        if early["taken"] or not errors:
             return
-        until = asyncio.get_running_loop().time() + LATE_S
-        while (row := await self._stored(store, session_id, call_id)) is None:
-            if asyncio.get_running_loop().time() > until:
-                return
-            await asyncio.sleep(0.25)
         try:
             result = json.loads(row["content"] or "")
         except ValueError:

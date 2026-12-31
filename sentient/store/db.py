@@ -168,6 +168,13 @@ class Store:
             extra = _PKG_ROOT / pkg / "schema.sql"
             if extra.exists():
                 await self._db.executescript(extra.read_text(encoding="utf-8"))
+        # A changed message in the keyword index, in one step with the change. For this connection only: an older Sentient
+        # that opens the file keeps the index itself, and doing it twice would break it.
+        await self._db.execute(
+            "CREATE TEMP TRIGGER messages_au AFTER UPDATE OF content ON main.messages BEGIN"
+            " INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.rowid, old.content);"
+            " INSERT INTO messages_fts(rowid, content) VALUES(new.rowid, new.content); END"
+        )
         await self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         await self._db.commit()
         return self
@@ -329,20 +336,13 @@ class Store:
         return mid
 
     async def set_message_content(self, rowid: int, content: str) -> None:
-        """Replace a message's text, keeping the keyword index in step (it has no update trigger)."""
-        row = await self.fetchone("SELECT content FROM messages WHERE rowid = ?", (rowid,))
-        if row is None:
-            return
-        await self.execute(
-            "INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', ?, ?)", (rowid, row["content"])
-        )
+        """Replace a message's text. The keyword index follows (``messages_au``)."""
         await self.execute("UPDATE messages SET content = ? WHERE rowid = ?", (content, rowid))
-        await self.execute("INSERT INTO messages_fts(rowid, content) VALUES(?, ?)", (rowid, content))
 
     async def app_result(self, tool: str, call_id: str, session_id: str | None = None) -> dict | None:
-        """What the server answered to one call of ``tool`` (a forked chat's copy finds the original's)."""
+        """What the server answered to one call of ``tool``."""
         row = await self.fetchone(
-            "SELECT a.result FROM messages m JOIN app_results a ON a.message_id IN (m.id, m.copied_from)"
+            "SELECT a.result FROM messages m JOIN app_results a ON a.message_id = m.id"
             " WHERE m.tool_call_id = ? AND m.role = 'tool' AND m.name = ? AND (? IS NULL OR m.session_id = ?)"
             " ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1",
             (call_id, tool, session_id, session_id),

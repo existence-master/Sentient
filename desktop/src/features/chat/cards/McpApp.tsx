@@ -18,7 +18,9 @@ export function McpApp({ tool }: { tool: ToolCallView }) {
   const { sessionId } = useParams()
   const servers = useMcpServers()
   const has = !!servers.data?.some((s) => s.status === 'connected' && s.tools.some((t) => t.name === tool.name && t.app))
-  const page = useQuery({ queryKey: qk.integrations.mcpApp(tool.name), queryFn: () => api.cards.app(tool.name), enabled: has, staleTime: 60_000, retry: false })
+  const page = useQuery({ queryKey: qk.integrations.mcpApp(tool.name), queryFn: () => api.cards.app(tool.name), enabled: has, staleTime: 60_000, retry: false, networkMode: 'always' })
+  // Other addresses need a new frame. Only the window may decide that: the old one never gets the page a second time.
+  const access = JSON.stringify([page.data?.connect, page.data?.resources])
   const dark = useIsDark()
   const frame = useRef<FrameHandle>(null)
   const ready = useRef(false)
@@ -31,7 +33,8 @@ export function McpApp({ tool }: { tool: ToolCallView }) {
     queryFn: () => api.cards.appResult(tool.name, tool.callId, sessionId),
     enabled: !!page.data && ended,
     staleTime: Infinity,
-    retry: false
+    retry: false,
+    networkMode: 'always' // the engine is on this computer
   })
   const result = !ended || whole.isPending ? undefined : (whole.data ?? toolResult(tool.result ?? null))
   const latest = useRef(result)
@@ -52,8 +55,11 @@ export function McpApp({ tool }: { tool: ToolCallView }) {
   now.current = host
   const done = result !== undefined
   useEffect(() => {
+    ready.current = false // the new frame's page says when it is
+  }, [access])
+  useEffect(() => {
     if (ready.current && done) sendResult(now.current)
-  }, [done])
+  }, [done, whole.data])
   useEffect(() => {
     if (ready.current) frame.current?.post({ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: hostContext(dark) })
   }, [dark])
@@ -66,6 +72,7 @@ export function McpApp({ tool }: { tool: ToolCallView }) {
         <span className="truncate">From {page.data.server}</span>
       </figcaption>
       <CardFrame
+        key={access}
         ref={frame}
         page={page.data.html}
         title={`From ${page.data.server}`}
