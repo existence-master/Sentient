@@ -7,6 +7,7 @@ import {
   IconCopy,
   IconCornerDownRight,
   IconInfoCircle,
+  IconGitBranch,
   IconPlayerStop,
   IconRefresh
 } from '@tabler/icons-react'
@@ -66,6 +67,8 @@ export interface AssistantTurnProps {
   steers?: Array<{ id: string; text: string }>
   /** Queued messages dropped when the reply was stopped (live turn only). */
   unsent?: Array<{ id: string; text: string }>
+  /** A new chat that starts with everything up to this reply (#188). */
+  onContinue?: (messageId: string) => void
   /** Put an unsent message back in the message box. */
   onRestore?: (text: string) => void
 }
@@ -142,7 +145,7 @@ function Unsent({ text, onRestore }: { text: string; onRestore?: (text: string) 
   )
 }
 
-export const AssistantTurn = memo(function AssistantTurn({ turn, assistantName, showThinking, isLast, onRetry, onApprove, steers, unsent, onRestore }: AssistantTurnProps) {
+export const AssistantTurn = memo(function AssistantTurn({ turn, assistantName, showThinking, isLast, onRetry, onApprove, steers, unsent, onContinue, onRestore }: AssistantTurnProps) {
   const streaming = turn.status === 'streaming'
   const blocks = toBlocks(turn.segments)
   const lastBlock = blocks[blocks.length - 1]
@@ -240,7 +243,7 @@ export const AssistantTurn = memo(function AssistantTurn({ turn, assistantName, 
         )}
 
         {!streaming && (textOut || isLast) && (
-          <div className={cn('-ml-1.5 flex h-7 items-center gap-0.5 transition-opacity', isLast ? 'opacity-100' : 'opacity-0 group-hover/turn:opacity-100')}>
+          <div className={cn('-ml-1.5 flex h-7 items-center gap-0.5 transition-opacity', isLast ? 'opacity-100' : 'opacity-0 focus-within:opacity-100 group-hover/turn:opacity-100')}>
             {textOut && (
               <IconButton
                 size="sm"
@@ -255,6 +258,7 @@ export const AssistantTurn = memo(function AssistantTurn({ turn, assistantName, 
               />
             )}
             {isLast && onRetry && <IconButton size="sm" label="Retry" icon={<IconRefresh size={14} />} onClick={onRetry} />}
+            {onContinue && <IconButton size="sm" label="Continue from here in a new chat" icon={<IconGitBranch size={14} />} onClick={() => onContinue(turn.id)} />}
             {turn.usage && (
               <Tooltip content={`${turn.usage.model} · ${turn.usage.prompt_tokens} in / ${turn.usage.completion_tokens} out`}>
                 <span className="ml-1.5 cursor-default text-2xs text-fg-faint">

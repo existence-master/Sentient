@@ -271,7 +271,7 @@ class EvolutionService(Service):
         for r in rows:
             after, params = after_watermark(r["activity_mark"] or r["activity_at"] or "", "created_at", "id")
             n = await self.app.store.fetchone(
-                f"SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'tool' AND {after}",
+                f"SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'tool' AND copied_from IS NULL AND {after}",
                 (r["id"], *params),
             )
             if n and int(n["n"]) >= cfg.min_tool_calls_for_review:
@@ -371,7 +371,7 @@ class EvolutionService(Service):
             dict(r)
             for r in await store.fetchall(
                 "SELECT id, role, content, tool_calls, name, created_at FROM messages"
-                f" WHERE session_id = ? AND {after} ORDER BY created_at, rowid",
+                f" WHERE session_id = ? AND copied_from IS NULL AND {after} ORDER BY created_at, rowid",
                 (session_id, *params),
             )
         ]

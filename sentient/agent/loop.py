@@ -3098,9 +3098,12 @@ class Agent:
                 log.warning("the summary of the older part of chat %s came back empty; it is tried again later", session_id)
                 return
             await self.store.execute(
-                "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?",
+                # not when the chat was rewound to before these turns meanwhile (#188)
+                "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?"
+                " AND EXISTS (SELECT 1 FROM messages WHERE id = ? AND session_id = sessions.id)",
                 (chat_summary.join(chat_summary.merge(kept, self._instructions(session, older)), summary),
-                 next_watermark(upto, older, "created_at", "rowid"), session_id),
+                 next_watermark(upto, older, "created_at", "rowid"), session_id,
+                 older[-1]["id"]),
             )
         except ModelRefused as exc:  # #474
             log.warning("no model could summarise the older part of the chat; it is tried again later: %s", exc)

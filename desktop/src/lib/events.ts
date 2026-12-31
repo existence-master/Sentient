@@ -206,7 +206,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
 
   offs.push(
     live.onDomain('session.updated', (e) => {
-      const { session_id, ...changed } = e.data
+      const { session_id, messages, ...changed } = e.data
       let found = false
       qc.setQueryData<Session[]>(qk.sessions, (old) =>
         old?.map((s) => {
@@ -217,7 +217,8 @@ export function installDomainEvents(qc: QueryClient): () => void {
       )
       if (!found) void qc.invalidateQueries({ queryKey: qk.sessions })
       // a group member wrote, or the user trusted the chat again: their rows are in the transcript now (ADR 0029)
-      if ('untrusted' in changed) void qc.invalidateQueries({ queryKey: qk.messages(session_id) })
+      if ('untrusted' in changed || messages) void qc.invalidateQueries({ queryKey: qk.messages(session_id) })
+      if (messages) void qc.invalidateQueries({ queryKey: qk.ruleProposals(session_id) })
     })
   )
   offs.push(

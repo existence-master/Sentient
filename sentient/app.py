@@ -356,6 +356,9 @@ class SentientApp:
             log.exception("stopping the work of chat %s failed", session_id)
         incognito = await self.store.is_incognito(session_id)
         selected = await selections.attached(self.store, session_id)
+        for row in await self.store.fetchall("SELECT id FROM sessions WHERE rewound_from = ?", (session_id,)):
+            selected |= await selections.attached(self.store, row["id"])
+            await self.store.delete_session(row["id"])  # the turns rewinding took out of it (#188)
         await self.store.delete_session(session_id)
         if incognito:  # the long tool results it saved go with it (#291); files it wrote on request stay
             try:

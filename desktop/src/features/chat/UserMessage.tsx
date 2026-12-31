@@ -1,4 +1,4 @@
-import { IconCheck, IconCopy, IconFile, IconFileOff, IconPhoto, IconPhotoOff, IconPlayerStop } from '@tabler/icons-react'
+import { IconArrowBackUp, IconCheck, IconCopy, IconFile, IconFileOff, IconPhoto, IconPhotoOff, IconPlayerStop } from '@tabler/icons-react'
 import { memo, useState } from 'react'
 import { Button, IconButton } from '@/components/ui'
 import { useFileExists } from '@/hooks/core'
@@ -55,7 +55,14 @@ export function AttachmentChip({ a, className }: { a: AttachmentView; className?
   )
 }
 
-export const UserMessage = memo(function UserMessage({ message, onRestore }: { message: UserMessageView; onRestore?: (text: string) => void }) {
+export interface UserMessageProps {
+  message: UserMessageView
+  onRestore?: (text: string) => void
+  /** Take this message and everything after it out of the chat, to say it differently (#188). */
+  onGoBack?: (messageId: string) => void
+}
+
+export const UserMessage = memo(function UserMessage({ message, onRestore, onGoBack }: UserMessageProps) {
   const [copied, setCopied] = useState(false)
   return (
     <div data-message-id={message.id} className={cn('group/user flex flex-col items-end gap-1.5 rounded-xl transition-shadow', message.pending && 'opacity-80')}>
@@ -87,7 +94,8 @@ export const UserMessage = memo(function UserMessage({ message, onRestore }: { m
           Put it back in the message box
         </Button>
       )}
-      <div className="flex h-6 items-center opacity-0 transition-opacity group-hover/user:opacity-100">
+      <div className="flex h-6 items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover/user:opacity-100">
+        {onGoBack && <IconButton size="xs" label="Go back to here and change it" icon={<IconArrowBackUp size={14} />} onClick={() => onGoBack(message.id)} />}
         <IconButton
           size="xs"
           label={copied ? 'Copied' : 'Copy'}

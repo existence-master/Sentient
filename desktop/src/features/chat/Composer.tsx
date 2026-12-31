@@ -27,6 +27,7 @@ import { ContextGauge } from './ContextMeter'
 import { ChatModelMenu } from './ChatModelMenu'
 import { PlanIndicator } from './PlanIndicator'
 import { filterCommands, parseSlash, slashQuery, SlashMenu, type SlashCommand } from './slash'
+import { injected, type Inject } from './useBranch'
 import type { useAttachments } from './useAttachments'
 import { useDictation } from './useDictation'
 
@@ -48,7 +49,7 @@ export interface ComposerProps {
   onChatModelChange?: (model: string | null) => void
   autoFocus?: boolean
   /** Imperative text injection (suggestions). */
-  inject?: { text: string; nonce: number } | null
+  inject?: Inject | null
   /** How full the model's context was after its latest call in this chat (#131). */
   context?: ContextMeter | null
   className?: string
@@ -106,12 +107,12 @@ export function Composer({
 
   useEffect(() => {
     if (!inject) return
-    setText(inject.text)
+    setText((cur) => injected(cur, inject))
     requestAnimationFrame(() => {
       const el = textarea.current
       if (!el) return
       el.focus()
-      el.setSelectionRange(inject.text.length, inject.text.length)
+      if (inject.replaces === undefined) el.setSelectionRange(inject.text.length, inject.text.length)
     })
   }, [inject])
 

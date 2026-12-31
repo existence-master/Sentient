@@ -225,7 +225,7 @@ class EpisodicMemory:
             "SELECT m.session_id, m.role, m.name, m.content, m.created_at, s.title FROM messages m"
             " LEFT JOIN sessions s ON s.id = m.session_id"
             " WHERE m.created_at >= ? AND m.created_at <= ? AND m.role IN ('user', 'assistant')"
-            " AND m.content IS NOT NULL AND m.content != ''"
+            " AND m.content IS NOT NULL AND m.content != '' AND m.copied_from IS NULL"
             f" AND {NOT_INCOGNITO.format(col='m.session_id')} ORDER BY m.created_at, m.rowid LIMIT ?",
             (s, e, limit),
         )

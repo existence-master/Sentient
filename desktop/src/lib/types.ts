@@ -1265,7 +1265,8 @@ export interface DomainEventMap {
   /** A server's tools wait for review, or the user answered (#146). */
   'mcp.review': { server: string; reason?: 'new' | 'changed'; tools?: string[]; needed: boolean }
   /** Only the fields that changed are sent: a rename (`title`) or the chat's own model (`model`, null = default). */
-  'session.updated': { session_id: string; title?: string; model?: string | null; untrusted?: string }
+  /** `messages`: its messages changed as a whole (rewound, put back or forked, #188), so read them again. */
+  'session.updated': { session_id: string; title?: string; model?: string | null; untrusted?: string; messages?: true }
   /** A chat was deleted: by the user, or an incognito chat that was closed or left idle (#154). */
   'session.deleted': { session_id: string; reason?: 'incognito' }
   'rule_proposal.updated': RuleProposal

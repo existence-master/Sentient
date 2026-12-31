@@ -7,6 +7,7 @@ approvals, files, tools catalog, usage.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -20,6 +21,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from sentient import __version__, paths
+from sentient.agent import rewind as rewinding
 from sentient.app_names import clean_app_name
 from sentient.config import config_json_schema
 from sentient.config.schema import SentientConfig
@@ -393,6 +395,49 @@ async def trust_session(request: Request, session_id: str, body: TrustBody | Non
 async def delete_session(request: Request, session_id: str):
     await get_core(request).delete_chat(session_id)
     return {"ok": True}
+
+
+class RewindBody(BaseModel):
+    message_id: str
+
+
+class UndoRewindBody(BaseModel):
+    rewound_id: str
+
+
+class ForkBody(BaseModel):
+    message_id: str | None = None
+
+
+@contextlib.contextmanager
+def _rewind_errors():
+    try:
+        yield
+    except rewinding.NotFound as exc:
+        raise HTTPException(404, str(exc)) from None
+    except rewinding.CantRewind as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.post("/api/sessions/{session_id}/rewind", dependencies=_auth)
+async def rewind_session(request: Request, session_id: str, body: RewindBody):
+    """Go back to before one of the user's messages (#188). The later turns are set aside, not deleted."""
+    with _rewind_errors():
+        return {"ok": True, **await rewinding.rewind(get_core(request), session_id, body.message_id)}
+
+
+@router.post("/api/sessions/{session_id}/rewind/undo", dependencies=_auth)
+async def undo_rewind(request: Request, session_id: str, body: UndoRewindBody):
+    with _rewind_errors():
+        await rewinding.undo(get_core(request), session_id, body.rewound_id)
+    return {"ok": True}
+
+
+@router.post("/api/sessions/{session_id}/fork", dependencies=_auth)
+async def fork_session(request: Request, session_id: str, body: ForkBody | None = None):
+    """A new chat that starts with this one's turns, up to the turn of ``message_id`` (#188)."""
+    with _rewind_errors():
+        return {"session_id": await rewinding.fork(get_core(request), session_id, body.message_id if body else None)}
 
 
 @router.get("/api/sessions/{session_id}/messages", dependencies=_auth)

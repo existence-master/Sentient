@@ -341,6 +341,8 @@ class Store:
         rows = await self.fetchall(
             "SELECT m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid"
             f" WHERE messages_fts MATCH ? AND m.role != 'event' AND {NOT_INCOGNITO.format(col='m.session_id')}"
+            # a forked chat's copy counts only when the message it copies is gone (#188)
+            " AND NOT EXISTS (SELECT 1 FROM messages o WHERE o.id = m.copied_from)"
             " ORDER BY rank LIMIT ?",
             (query, limit),
         )

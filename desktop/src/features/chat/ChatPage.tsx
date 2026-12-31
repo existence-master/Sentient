@@ -27,6 +27,7 @@ import { takeScreenShare } from './screenShare'
 import { EmptyChat, type Suggestion } from './EmptyChat'
 import { IncognitoBadge, IncognitoIntro } from './Incognito'
 import { useAttachments } from './useAttachments'
+import { rewindToast, useBranch, type Inject } from './useBranch'
 import { UserMessage } from './UserMessage'
 
 export function ChatPage() {
@@ -80,7 +81,7 @@ function ChatView({
   const proposals = useRuleProposals(sessionId)
   const sideQuestion = useSideQuestion()
   const attachments = useAttachments()
-  const [inject, setInject] = useState<{ text: string; nonce: number } | null>(null)
+  const [inject, setInject] = useState<Inject | null>(null)
   const sideQuestionRequest = useRef<AbortController | null>(null)
   const [dragging, setDragging] = useState(false)
   const dragDepth = useRef(0)
@@ -171,8 +172,14 @@ function ChatView({
   const streaming = !!liveSession?.streaming
   const lastAssistantIndex = items.map((i) => i.kind).lastIndexOf('assistant')
 
+  // going back, or on in a new chat (#188): only for messages the engine has, and never while a reply is written
+  const { goBack, continueInNewChat } = useBranch(sessionId, { incognito, inject: setInject, attach: attachments.attach })
+  const branches = !streaming && !!session && session.channel !== 'mcp'
+  const saved = useMemo(() => new Set((messages.data ?? []).map((m) => m.id)), [messages.data])
+
   const onSend = useCallback(
     async (text: string, files: AttachmentView[]) => {
+      if (sessionId) toast.dismiss(rewindToast(sessionId)) // the chat goes on: there is nothing to put back any more
       if (!sessionId && (newChatModel || newChatOwnScope)) {
         // a new chat with its own model (#312) or memories (#155): create it first so even its first reply uses them
         if (creating) return
@@ -357,7 +364,12 @@ function ChatView({
               ) : item.kind === 'note' ? (
                 <ChatNote key={item.id} note={item} />
               ) : item.kind === 'user' ? (
-                <UserMessage key={item.id} message={item} onRestore={(text) => setInject({ text, nonce: Date.now() })} />
+                <UserMessage
+                  key={item.id}
+                  message={item}
+                  onRestore={(text) => setInject({ text, nonce: Date.now() })}
+                  onGoBack={branches && saved.has(item.id) ? goBack : undefined}
+                />
               ) : (
                 <AssistantTurn
                   key={item.id}
@@ -366,6 +378,7 @@ function ChatView({
                   showThinking={showThinking}
                   isLast={i === lastAssistantIndex && i === items.length - 1}
                   onRetry={canRetry ? onRetry : undefined}
+                  onContinue={branches && saved.has(item.id) ? continueInNewChat : undefined}
                   onApprove={onApprove}
                   steers={liveSession && item.id === liveSession.turn.id ? liveSession.steers : undefined}
                   unsent={liveSession && item.id === liveSession.turn.id ? liveSession.unsent : undefined}

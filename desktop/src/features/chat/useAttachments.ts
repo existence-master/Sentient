@@ -104,9 +104,20 @@ export function useAttachments() {
     return done.map((x) => ({ name: x.name as string, size: x.size, mime: x.mime, previewUrl: x.previewUrl }))
   }, [])
 
+  /** Files a message already had, back in the message box (the user went back to that message, #188). */
+  const attach = useCallback((names: string[]) => {
+    const back = names.map((name): PendingAttachment => {
+      const base = name.split('/').pop() ?? name
+      const image = /\.(png|jpe?g|gif|webp|bmp)$/i.test(base)
+      return { id: uid(), file: new File([], base), status: 'done', progress: 1, name, size: 0, mime: '', previewUrl: image ? api.files.contentUrl(name) : undefined }
+    })
+    if (back.length) setItems((list) => [...list, ...back.filter((b) => !list.some((x) => x.name === b.name))])
+  }, [])
+
   return {
     items,
     add,
+    attach,
     remove,
     retry,
     take,

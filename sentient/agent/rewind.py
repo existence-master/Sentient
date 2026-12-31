@@ -1,0 +1,172 @@
+"""Rewind a chat to an earlier message, or fork it to try something else (#188).
+
+Nothing is deleted by either. **Rewinding** moves the message and everything after it into a chat of its own that the
+chat list doesn't show (``sessions.rewound_from``), so the model no longer sees those turns, while Activity still shows
+what Sentient did in them and Undo can put them back. **Forking** copies the turns up to a point into a new chat; the
+copies carry ``messages.copied_from``, so nothing that counts or learns from messages takes them for new ones.
+
+What the chat may do never gets looser this way: the outside-content mark and the visited sites stay (rewinding) or are
+copied (forking), and "Allow for this chat" answers belong to the old chat only.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from sentient.memory import scopes as memory_scopes
+from sentient.store.db import new_id, now_iso
+from sentient.tools.base import Risk
+
+COPIED = (
+    "role", "content", "tool_calls", "tool_call_id", "name", "thinking", "attachments", "interjection", "memory_sources",
+    "sources", "approval", "checks", "created_at",
+)
+
+
+class NotFound(LookupError):
+    """There is no such chat, or no such message in it."""
+
+
+class CantRewind(ValueError):
+    """Not now, or not there; the text says why in plain words."""
+
+
+async def _chat(app: Any, session_id: str) -> dict:
+    session = await app.store.get_session(session_id)
+    if session is None:
+        raise NotFound("no such chat")
+    if session["channel"] == "mcp":  # no message in it can be told apart from the user's own words (#443)
+        raise CantRewind("Another app writes in this chat, so it can't be rewound or forked.")
+    if app.agent is not None and app.agent.is_busy(session_id):
+        raise CantRewind("Sentient is still replying in this chat. Stop the reply first.")
+    return session
+
+
+async def _row(app: Any, session_id: str, message_id: str) -> Any:
+    row = await app.store.fetchone(
+        "SELECT rowid, * FROM messages WHERE id = ? AND session_id = ?", (message_id, session_id)
+    )
+    if row is None:
+        raise NotFound("no such message in this chat")
+    return row
+
+
+async def _refresh(app: Any, session_id: str) -> None:
+    """The window reads the chat again."""
+    app.bus.publish("session.updated", {"session_id": session_id, "messages": True})
+
+
+async def rewind(app: Any, session_id: str, message_id: str) -> dict:
+    """Take the user's message and everything after it out of the chat. ``{rewound_id, text, attachments, removed,
+    done}``: the message to edit and send again, how many of the user's messages went, and how many things Sentient
+    did in those turns (they stay done)."""
+    session, store = await _chat(app, session_id), app.store
+    row = await _row(app, session_id, message_id)
+    if row["role"] != "user" or row["interjection"]:
+        raise CantRewind("You can go back to one of your own messages, not into the middle of a reply.")
+    await app.subagents.cancel_for_session(session_id, since=row["created_at"])  # they would report to a turn that is gone
+    where = "session_id = ? AND (created_at > ? OR (created_at = ? AND rowid >= ?))"
+    after = (session_id, row["created_at"], row["created_at"], row["rowid"])
+    gone = await store.fetchall(f"SELECT role, name, content, interjection FROM messages WHERE {where}", after)
+    aside, now = new_id(), now_iso()
+    await store.execute(
+        "INSERT INTO sessions(id, title, channel, created_at, updated_at, archived, untrusted, incognito, memory_scope,"
+        " rewound_from, context_summary, context_upto) VALUES(?,?,?,?,?,1,?,?,?,?,?,?)",
+        (aside, session["title"], session["channel"], now, now, session["untrusted"], session["incognito"],
+         session["memory_scope"], session_id, session["context_summary"], session["context_upto"]),
+    )
+    await store.execute(
+        f"UPDATE rule_proposals SET session_id = ? WHERE message_id IN (SELECT id FROM messages WHERE {where})",
+        (aside, *after),
+    )
+    await store.execute(f"UPDATE messages SET session_id = ? WHERE {where}", (aside, *after))
+    # the summary may hold turns that are gone: it is written again from what is left
+    await store.execute(
+        "UPDATE sessions SET context_summary = NULL, context_upto = NULL, updated_at = ? WHERE id = ?", (now, session_id)
+    )
+    await _refresh(app, session_id)
+    return {
+        "rewound_id": aside,
+        "text": "" if row["name"] else row["content"] or "",  # another app's words never become the user's (#211)
+        "attachments": json.loads(row["attachments"]) if row["attachments"] and not row["name"] else [],
+        "removed": sum(1 for r in gone if r["role"] == "user" and not r["interjection"]),
+        "done": sum(1 for r in gone if r["role"] == "tool" and _did_something(app, r)),
+    }
+
+
+def _did_something(app: Any, row: Any) -> bool:
+    """A tool result that changed something outside Sentient (sent, wrote, ran), and didn't fail."""
+    tool = app.registry.get(str(row["name"] or ""))
+    if tool is None or tool.internal or tool.risk < Risk.write:
+        return False
+    try:
+        result = json.loads(row["content"] or "")
+    except ValueError:
+        return True
+    return not (isinstance(result, dict) and result.get("error"))
+
+
+async def undo(app: Any, session_id: str, rewound_id: str) -> None:
+    """Put the turns of a rewind back, as long as nothing new was said in the chat."""
+    await _chat(app, session_id)
+    store = app.store
+    aside = await store.get_session(rewound_id)
+    if aside is None or aside["rewound_from"] != session_id:
+        raise NotFound("those messages are not there any more")
+    newer = await store.fetchone(
+        "SELECT 1 FROM messages WHERE session_id = ? AND created_at >= ? LIMIT 1", (session_id, aside["created_at"])
+    )
+    if newer is not None:
+        raise CantRewind("The chat went on since then, so the old messages can't be put back.")
+    await store.execute("UPDATE messages SET session_id = ? WHERE session_id = ?", (session_id, rewound_id))
+    await store.execute("UPDATE rule_proposals SET session_id = ? WHERE session_id = ?", (session_id, rewound_id))
+    await store.execute(
+        "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?",
+        (aside["context_summary"], aside["context_upto"], session_id),
+    )
+    await store.delete_session(rewound_id)
+    await _refresh(app, session_id)
+
+
+async def fork(app: Any, session_id: str, message_id: str | None = None) -> str:
+    """A new chat with this one's turns up to and including the turn ``message_id`` is in (all of them without one)."""
+    session, store = await _chat(app, session_id), app.store
+    rows = await store.fetchall(
+        "SELECT rowid, * FROM messages WHERE session_id = ? ORDER BY created_at, rowid", (session_id,)
+    )
+    if message_id is not None:
+        at = next((i for i, r in enumerate(rows) if r["id"] == message_id), None)
+        if at is None:
+            raise NotFound("no such message in this chat")
+        end = next((i for i in range(at + 1, len(rows)) if rows[i]["role"] == "user" and not rows[i]["interjection"]), len(rows))
+        rows = rows[:end]
+    if not rows:
+        raise CantRewind("There is nothing in this chat to fork yet.")
+    new = await store.create_session(
+        channel="desktop", title=await _fork_title(app, session["title"]), incognito=bool(session["incognito"]),
+        model=session["model"], memory_scope=memory_scopes.of_session(app.config, session),
+    )
+    await store.execute(
+        "UPDATE sessions SET untrusted = ?, visited_hosts = ? WHERE id = ?",
+        (session["untrusted"], session["visited_hosts"], new),
+    )
+    marks = ",".join("?" * (len(COPIED) + 4))
+    await store.db.executemany(
+        f"INSERT INTO messages(id, session_id, copied_from, summarized, {', '.join(COPIED)}) VALUES({marks})",
+        [(new_id(), new, r["copied_from"] or r["id"], 1, *(r[c] for c in COPIED)) for r in rows],
+    )
+    await store.db.commit()
+    app.bus.publish("session.updated", {"session_id": new, "messages": True})
+    return new
+
+
+async def _fork_title(app: Any, title: str | None) -> str | None:
+    """"Trip to Goa (2)", then "(3)": the next number no chat has yet."""
+    name = (title or "").strip()
+    if not name:
+        return None
+    head, _, tail = name.rpartition(" (")
+    base = head if head and tail.endswith(")") and tail[:-1].isdigit() else name
+    taken = {r["title"] for r in await app.store.fetchall("SELECT title FROM sessions WHERE title LIKE ?", (f"{base[:40]}%",))}
+    return next(t for n in range(2, len(taken) + 4) if (t := f"{base[:110]} ({n})") not in taken)

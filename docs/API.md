@@ -96,7 +96,7 @@ Envelope: `{"type": "task.updated", "data": {...}, "ts": "..."}`
 | `memory.forgotten` | `{id, source, label, counts, at}` (`counts`: **ForgetCounts** without `source`): "Also forget what Sentient learned from it" ran when a source was disconnected (#153, section 7); the window refreshes memories, chats and Activity |
 | `skill.updated` | `{name, state: "active"\|"pending_review"\|"stale"\|"archived"\|"rejected"\|"deleted"}` |
 | `mcp.review` | `{server, reason?: "new"\|"changed", tools?: [tool names on the server], needed}`: an MCP server's tools wait for review, or the user answered (section 5) |
-| `session.updated` | `{session_id, title?, model?, memory_scope?, untrusted?}`: only what changed. `title` after a rename or an automatic title; `model` (`null` = the default) after the chat's model was picked; `memory_scope` (the scope it uses now) after its memories were picked (section 2); `untrusted` when the chat's outside-content mark changes (it read outside content, a group member wrote, or the user trusted it again: `""`, section 10) |
+| `session.updated` | `{session_id, title?, model?, memory_scope?, untrusted?, messages?: true}`: only what changed (`messages`: read the chat's messages again, it was rewound, put back or forked). `title` after a rename or an automatic title; `model` (`null` = the default) after the chat's model was picked; `memory_scope` (the scope it uses now) after its memories were picked (section 2); `untrusted` when the chat's outside-content mark changes (it read outside content, a group member wrote, or the user trusted it again: `""`, section 10) |
 | `session.deleted` | `{session_id, reason?: "incognito"}`: a chat was deleted (`DELETE /api/sessions/{id}`, or an incognito chat closed by the engine, section 2) |
 | `rule_proposal.updated` | **RuleProposal** (section 2, rules from chat): a new "Make this a rule?" card, or one the user answered |
 | `approval_grants.updated` | `{count}`: a task or timed grant was added, revoked or ran out (section 2, "Scoped answers"); refetch `GET /api/approvals/grants` |
@@ -352,6 +352,20 @@ accept or loosen a rule.
   had read (`""` when it was clean: nothing changes and nothing is logged). A clear logs an `event` row in the chat
   (content `{event, was, via, upto}`) and publishes `session.updated` `{untrusted: ""}`. Without `upto` it covers
   everything stored. 404 unknown chat, 422 an `upto` that isn't a message of this chat. No tool can do this.
+- `POST /api/sessions/{id}/rewind` `{message_id}` → `{ok, rewound_id, text, attachments, removed, done}` (#188): go back to
+  before one of the user's messages. That message and everything after it leave the chat, so the model doesn't see them
+  any more; the chat's summary is written again from what is left. They are set aside, not deleted: Activity still shows
+  what Sentient did there. `text` and `attachments` are the message, to edit and send again (empty when another app wrote
+  it), `removed` counts the user's messages that went and `done` the things Sentient changed in those turns, which stay
+  done. Helpers started in those turns are stopped. The outside-content mark stays. 404 unknown chat or message; 409 with
+  a plain `detail` while a reply is running, for a message that isn't the user's own or was added to a running reply, and
+  in a chat another app writes in (`mcp`). Publishes `session.updated` with `messages: true`.
+- `POST /api/sessions/{id}/rewind/undo` `{rewound_id}` → `{ok}`: put those turns back. 409 once something new was said in
+  the chat, 404 when they are gone.
+- `POST /api/sessions/{id}/fork` `{message_id?}` → `{session_id}` (#188): a new `desktop` chat that starts with a copy of this
+  one, up to the end of the turn `message_id` is in (all of it without one). It keeps the chat's model, memory scope,
+  incognito, outside-content mark and visited sites, but no "Allow for this chat" answers. The copies have `copied_from`
+  (the first message's id): Activity, search, memory and skill learning count each message once. 404 and 409 as above.
 - `DELETE /api/sessions/{id}` → `{ok}` (helpers the chat started are cancelled first; text selected in another app
   and screen captures attached to it are deleted with it, see "Files" below; publishes `session.deleted`)
 - `GET /api/sessions/{id}/messages?limit=500` → raw transcript rows, oldest first (404 when the chat doesn't exist, e.g. a

@@ -620,7 +620,7 @@ class UserModelService(Service):
             rows = await store.fetchall(
                 "SELECT m.id, m.content, m.created_at, s.untrusted FROM messages m LEFT JOIN sessions s"
                 " ON s.id = m.session_id WHERE m.role = 'user' AND m.content IS NOT NULL"
-                f" AND m.content != '' AND {after} AND COALESCE(s.incognito, 0) = 0"  # never incognito (#154)
+                f" AND m.content != '' AND m.copied_from IS NULL AND {after} AND COALESCE(s.incognito, 0) = 0"  # never incognito (#154)
                 " ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?",
                 (*params, cfg.recent_messages),
             )

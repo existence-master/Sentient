@@ -241,7 +241,7 @@ class Timeline:
     async def _chat_tools(self, cur: Cursor | None, n: int, query: Query) -> tuple[list[Item], Cursor | None]:
         if not query.wants("chat", "approvals"):
             return [], None
-        where = ["m.role = 'tool'", "s.incognito = 0"]
+        where = ["m.role = 'tool'", "s.incognito = 0", "m.copied_from IS NULL"]  # a forked chat's copies happened once (#188)
         params: list = []
         if not query.wants("chat"):
             where.append("m.approval IS NOT NULL")
@@ -480,7 +480,7 @@ class Timeline:
     async def _chat_events(self, cur: Cursor | None, n: int, query: Query) -> tuple[list[Item], Cursor | None]:
         if not query.wants("approvals"):
             return [], None
-        where = ["m.role = 'event'", "m.name = 'trusted'", "s.incognito = 0"]
+        where = ["m.role = 'event'", "m.name = 'trusted'", "s.incognito = 0", "m.copied_from IS NULL"]
         params: list = []
         if query.app:
             if query.app not in CHANNELS:
