@@ -264,6 +264,7 @@ class EvolutionService(Service):
             " LEFT JOIN evolution_reviews r ON r.target = 'session:' || s.id"
             " WHERE s.updated_at <= ? AND s.updated_at >= ? AND (r.activity_at IS NULL OR r.activity_at <= s.updated_at)"
             " AND s.incognito = 0"  # skills are never learned from an incognito chat (#154)
+            " AND s.rewound_from IS NULL"  # nor from turns the user took back (#188)
             " ORDER BY s.updated_at",
             (cutoff, lookback),
         )

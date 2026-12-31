@@ -78,12 +78,16 @@ async def test_rewinding_takes_the_later_turns_out_of_what_the_model_sees_and_un
     assert await texts(app, sid) == ["We go to Goa", "Goa it is."]
     assert (await app.store.get_session(sid))["context_summary"] is None
     assert [s["id"] for s in await app.store.list_sessions()] == [sid]  # the part set aside is no chat in the list
-    assert len(await did(app)) == 1  # what Sentient did there still shows in Activity
+    assert [i["ref"]["id"] for i in await did(app)] == [sid]  # what Sentient did there still shows in Activity
+    # but what the user took back isn't found or learned from
+    assert await app.store.search_messages("train") == []
+    assert [m["content"] for m in await app.memory.episodic.messages_between("2020-01-01", "2100-01-01")] == ["We go to Goa", "Goa it is."]
 
     await rewind.undo(app, sid, res["rewound_id"])
     assert await texts(app, sid) == ["We go to Goa", "Goa it is.", "Post it", "Posted.", "Book the train", "Which day?"]
     assert (await app.store.get_session(sid))["context_summary"] == "Posted it"
     assert await app.store.get_session(res["rewound_id"]) is None
+    assert await app.store.search_messages("train")
 
     res = await rewind.rewind(app, sid, await message(app, sid, "Post it"))
     await say(app, sid, "Never mind, Pune instead", "Pune it is.")

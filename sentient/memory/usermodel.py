@@ -621,6 +621,7 @@ class UserModelService(Service):
                 "SELECT m.id, m.content, m.created_at, s.untrusted FROM messages m LEFT JOIN sessions s"
                 " ON s.id = m.session_id WHERE m.role = 'user' AND m.content IS NOT NULL"
                 f" AND m.content != '' AND m.copied_from IS NULL AND {after} AND COALESCE(s.incognito, 0) = 0"  # never incognito (#154)
+                " AND s.rewound_from IS NULL"  # nor what the user took back by going back in a chat (#188)
                 " ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?",
                 (*params, cfg.recent_messages),
             )

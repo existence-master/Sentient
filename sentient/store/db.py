@@ -38,7 +38,11 @@ PACKAGE_SCHEMAS = [
 
 # SQL condition: the chat ``col`` names is not incognito (#154). Learning, summaries and history search use it so an
 # incognito chat is never read back. ``.format(col="m.session_id")``.
-NOT_INCOGNITO = "NOT EXISTS (SELECT 1 FROM sessions inc WHERE inc.id = {col} AND inc.incognito = 1)"
+# ... nor do the turns a rewind took out of a chat (#188)
+NOT_SET_ASIDE = (
+    "NOT EXISTS (SELECT 1 FROM sessions aside WHERE aside.id = {col}"
+    " AND (aside.incognito = 1 OR aside.rewound_from IS NOT NULL))"
+)
 
 
 def now_iso() -> str:
@@ -340,7 +344,7 @@ class Store:
         """Keyword search over past chats. Incognito chats (#154) and a chat's ``event`` rows are never found."""
         rows = await self.fetchall(
             "SELECT m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid"
-            f" WHERE messages_fts MATCH ? AND m.role != 'event' AND {NOT_INCOGNITO.format(col='m.session_id')}"
+            f" WHERE messages_fts MATCH ? AND m.role != 'event' AND {NOT_SET_ASIDE.format(col='m.session_id')}"
             # a forked chat's copy counts only when the message it copies is gone (#188)
             " AND NOT EXISTS (SELECT 1 FROM messages o WHERE o.id = m.copied_from)"
             " ORDER BY rank LIMIT ?",
