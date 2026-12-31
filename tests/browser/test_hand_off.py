@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import http.server
 import threading
+import types
 
 import pytest
 
@@ -170,22 +171,95 @@ async def test_a_private_box_that_is_not_an_input_stays_out_of_the_page_text(des
     assert "4111" not in str(fresh)
 
 
-async def test_a_step_that_was_already_queued_waits_for_the_user_too(desk, club):
+async def test_a_step_that_was_already_queued_waits_for_the_user_too(desk, club, monkeypatch):
     ctx = chat(desk)
     await bt.browser_open.call(ctx, {"url": f"{club}/pay"})
     await desk.take_over()
     await desk.hand_back()  # the window is visible now, so the page stays the same one
+    shown = []
+    front = desk._active.bring_to_front
+
+    async def bring_to_front():
+        shown.append(desk._lock.locked() and not running)
+        await front()
+
+    monkeypatch.setattr(desk._active, "bring_to_front", bring_to_front)
+    running = [1]
     async with desk._lock:  # another step is still going
         queued = asyncio.create_task(bt.browser_open.call(ctx, {"url": f"{club}/login"}))
-        await asyncio.sleep(0.2)
+        await until(lambda: len(desk._lock._waiters or ()) == 1)
         taking = asyncio.create_task(desk.take_over())
-        await asyncio.sleep(0.2)
-        assert not taking.done()  # the user has it once that step can't act any more
+        await until(lambda: len(desk._lock._waiters or ()) == 2)  # it reached the lock, and waits there
+        assert not taking.done() and shown == []  # the user has it once that step can't act any more
+        running.clear()
     await asyncio.wait_for(taking, 10)
+    assert shown == [True]  # under the lock
     await asyncio.sleep(0.5)
     assert not queued.done() and desk._active.url == f"{club}/pay"
     await desk.hand_back()
     assert (await asyncio.wait_for(queued, 30))["url"] == f"{club}/login"
+
+
+async def test_a_run_gets_its_page_when_the_step_before_went_on_to_another(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/pay"})
+    async with desk._lock:
+        taking = asyncio.create_task(desk.take_over(run=("a", "1"), page={"url": f"{club}/pay", "profile": "default"}))
+        await until(lambda: desk._lock._waiters)
+        await desk._active.goto(f"{club}/box")
+    await asyncio.wait_for(taking, 30)
+    assert desk._active.url == f"{club}/pay"
+
+
+async def test_stop_everything_while_the_browser_is_being_handed_over(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/pay"})
+    async with desk._lock:
+        taking = asyncio.create_task(desk.take_over())
+        await until(lambda: desk._lock._waiters)
+        await desk.halt()
+    await asyncio.wait_for(taking, 10)
+    assert not desk.with_user and desk._for_user is False
+    assert await desk.sign_out("default", "127.0.0.1") == []  # not "open for you right now"
+
+
+async def test_an_old_ref_is_refused_until_the_page_is_read_again(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/box"})
+    await desk.take_over()
+    await desk.hand_back()  # a window now: the next turn keeps the page as it is
+    text = (await bt.browser_snapshot.call(ctx, {}))["text"]
+    ref = text.split("] ", 1)[0].rsplit("[", 1)[1]
+    assert (await bt.browser_click.call(ctx, {"ref": ref})).get("error") is None
+    await desk.take_over()
+    assert await desk._active.locator(f'[data-sentient-ref="{ref}"]').count() == 1  # the mark is still on the page
+    await desk.hand_back()
+    assert "browser_snapshot" in (await bt.browser_click.call(ctx, {"ref": ref}))["error"]
+    await bt.browser_snapshot.call(ctx, {})
+    assert (await bt.browser_click.call(ctx, {"ref": ref})).get("error") is None
+
+
+async def test_asking_the_user_ends_with_its_own_turn_only(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/pay"})
+    asking = asyncio.create_task(desk.ask_user(ctx, "enter the code"))
+    await until(lambda: desk._hold is not None and desk._hold["site"])
+    desk._release(True)
+    await desk.take_over(run=("b", "2"))  # before the one who asked could look
+    await asyncio.wait({asking}, timeout=1)
+    assert desk.with_user and desk._hold_run == ("b", "2")  # still the other run's
+    asking.cancel()
+    await asyncio.gather(asking, return_exceptions=True)
+    assert desk.with_user
+
+    # asked while another run has the browser: that turn's end isn't an answer
+    asking = asyncio.create_task(desk.ask_user(ctx, "enter the code"))
+    await asyncio.sleep(0.2)
+    await desk.hand_back()
+    await until(lambda: desk._hold is not None and desk._hold["why"] == "enter the code" and desk._hold["site"])
+    assert not asking.done()
+    await desk.hand_back()
+    assert (await asyncio.wait_for(asking, 20))["note"].startswith("The user did this step")
 
 
 async def test_taking_over_keeps_the_page_and_stop_everything_ends_the_wait(desk, club):
@@ -310,6 +384,49 @@ async def test_a_signed_out_site_stays_signed_out_after_a_restart(desk, club):
     await desk._context.close()  # closed from outside: nothing is read from it again
     await until(lambda: desk._context is None)
     assert (await bt.browser_open.call(ctx, {"url": f"{club}/members"}))["title"] == "Sign in"
+
+
+async def test_sign_out_clears_every_address_of_the_site_the_browser_showed(desk, club):
+    """Two ports are two addresses of one site, like app.shop.com and shop.com."""
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/members"})
+    asking = asyncio.create_task(bt.browser_ask_user.call(ctx, {"step": "sign in"}))
+    await sign_in(desk)
+    await desk.hand_back()
+    await asyncio.wait_for(asking, 40)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Club)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        app = f"http://127.0.0.1:{server.server_address[1]}"
+        await bt.browser_open.call(ctx, {"url": f"{app}/pay"})  # the assistant went there, never the user
+        await desk._active.evaluate("localStorage.setItem('token', 'still signed in')")
+        await until(lambda: app in desk.app.store.data.get(signins.ORIGINS_KEY, ""))
+        desk.signins = signins.SignIns(desk.app)  # Sentient started again
+        await desk.sign_out("default", "127.0.0.1")
+        assert app not in desk.app.store.data[signins.ORIGINS_KEY]
+        await bt.browser_open.call(ctx, {"url": f"{app}/pay"})
+        assert await desk._active.evaluate("localStorage.getItem('token')") is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_a_replay_has_its_whole_time_again_when_the_user_had_the_browser_during_the_look(desk, club, monkeypatch):
+    run = replay.Replay(desk, chat(desk), "x", {"version": 1, "steps": [], "inputs": []}, {})
+    now, looks = [0.0], []
+    monkeypatch.setattr(replay, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+
+    async def snapshot(ctx):
+        looks.append(1)
+        if len(looks) == 1:  # the look waited while the user had the browser for longer than a step may take
+            now[0] += replay.FIND_TIMEOUT_S + 2
+            desk.turns += 1
+        return {"text": "", "url": club}
+
+    monkeypatch.setattr(desk, "snapshot", snapshot)
+    monkeypatch.setattr(desk, "snapshot_elements", lambda: [{"ref": "e1", "role": "button", "name": "Pay"}] if len(looks) > 2 else [])
+    run.steps = [{"do": "click"}]
+    assert (await run._find({"target": {"role": "button", "name": "Pay"}}, 1))["ref"] == "e1"
 
 
 async def test_a_replay_that_waited_long_enough_doesnt_wait_again_for_the_page(desk, club, monkeypatch):

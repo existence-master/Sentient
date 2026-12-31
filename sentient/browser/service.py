@@ -304,6 +304,7 @@ class BrowserService(Service):
         self._recording_timer: asyncio.TimerHandle | None = None
         self._hold: dict | None = None  # the user has the browser: {why, site, asked, since} (#111, #191)
         self._handed_back = asyncio.Event()
+        self.turns = 0  # how often the browser came back from the user
         self._user_did_it = True
         self._left_at: tuple[str, str] | None = None  # (profile, url) a run stopped at because only the user could go on
         self._hold_run: tuple[str, str] | None = None  # the paused task run that goes on when the browser is handed back
@@ -432,7 +433,7 @@ class BrowserService(Service):
             "profile": name,
             "attached": self._attached,
             "recording": self._recording_status(),
-            "hold": dict(self._hold) if self._hold else None,
+            "hold": {k: self._hold[k] for k in ("why", "site", "asked", "since")} if self._hold else None,
         }
 
     async def _publish_status(self) -> None:
@@ -935,6 +936,12 @@ class BrowserService(Service):
         ``asked``: Sentient asked for it, for a step only the user can do (``why``: "sign in to example.com").
         ``run``: the paused task run (task id, run id) this is for; it goes on when the browser is handed back.
         ``page``: the ``{url, profile}`` that run stopped at."""
+        await self._take(why=why, asked=asked, run=run, page=page)
+        return await self.status()
+
+    async def _take(self, *, why: str = "", asked: bool = False, run: tuple[str, str] | None = None,
+                    page: dict | None = None) -> dict | None:
+        """``take_over``; returns the turn it began, or None when the user has the browser already."""
         if self.recording_active:
             raise BrowserError("You're showing Sentient a task right now. Press Done or Discard first.")
         profile, url = (None, None) if self._context is not None else (self._left_at or (None, None))
@@ -946,17 +953,22 @@ class BrowserService(Service):
                 if self._hold_run is not None or other:  # handing back would answer a run whose page never opened
                     raise BrowserError("You have the browser for something else right now. Hand it back first, then open this one.")
                 self._hold_run = run
-            return await self.status()
+            return None
         if there is not None and other:
             profile, url = there
         if self._context is None and not url:
             raise BrowserError("Sentient has no page open right now. Use Sign in to a website to open one.")
-        hold = self._hold = {"why": why, "site": "", "asked": asked, "since": datetime.now(UTC).isoformat()}
+        hold = self._hold = {"why": why, "site": "", "asked": asked, "since": datetime.now(UTC).isoformat(),
+                             "ended": asyncio.Event(), "done": False}  # these two are this turn's own (``ask_user``)
         self._handed_back.clear()
         self._hold_run = run
         try:
             async with self._lock:  # Sentient's step that runs right now ends first; the next one waits
+                if self._hold is not hold:  # over already ("Stop everything")
+                    return hold
                 tab = self._active
+                if there is not None and not other and there != (self._profile, tab.url if tab is not None else ""):
+                    other, (profile, url) = True, there  # that step went on to another page
                 shown = (self._context is not None and not other and not self._headless
                          and tab is not None and not tab.is_closed())  # fmt: skip
                 if shown:
@@ -968,12 +980,20 @@ class BrowserService(Service):
             if self._hold is hold:
                 self._release(False)
             raise
-        if self._hold is hold and self._active is not None:
+        if self._hold is not hold:  # it ended while the window opened
+            self._for_user = False
+            self._was_for_user = self._context is not None
+        elif self._active is not None:
             self._left_at = (self._profile, self._active.url)
             hold["site"] = urlsplit(self._active.url).hostname or ""
             self._watch_turn(self._active.url if asked or run else "")
-            await self._publish_status()
-        return await self.status()
+            try:
+                await self._publish_status()
+            except asyncio.CancelledError:
+                if asked and self._hold is hold:  # the one who asked was stopped: nobody waits for it
+                    self._release(False)
+                raise
+        return hold
 
     async def hand_back(self, done: bool = True, *, answered: tuple[str, str] | None = None) -> dict:
         """The user is finished (or, with ``done`` false, could not do it): Sentient goes on. ``answered``: only when the
@@ -990,7 +1010,11 @@ class BrowserService(Service):
         return await self.status()
 
     def _release(self, done: bool) -> None:
-        self._hold = None
+        hold, self._hold = self._hold, None
+        self.turns += 1
+        if hold is not None:
+            hold["done"] = done
+            hold["ended"].set()
         self._for_user = False
         self._user_did_it = done
         self._snap = None  # the page is another one now: old refs must not click anything
@@ -1066,14 +1090,16 @@ class BrowserService(Service):
             for page in self._usable_pages(context):  # an open page could write its sign-in back
                 if signins.site_of(page.url) == site:
                     await page.goto("about:blank")
-            for domain in {c["domain"] for c in await context.cookies() if signins.covers(site, c["domain"])}:
+            cookies = await context.cookies()
+            for domain in {c["domain"] for c in cookies if signins.covers(site, c["domain"])}:
                 await context.clear_cookies(domain=domain)
             kept = self._session_cookies.get(profile, [])  # put back at the next start
             self._session_cookies[profile] = [c for c in kept if not signins.covers(site, c["domain"])]
             page = await context.new_page()
             try:
                 cdp = await context.new_cdp_session(page)
-                for origin in await self.signins.origins(profile, site):
+                hosts = {c["domain"].lstrip(".") for c in cookies if signins.covers(site, c["domain"])}
+                for origin in await self.signins.origins(profile, site, hosts):
                     await cdp.send("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
             finally:
                 await page.close()
@@ -1119,22 +1145,37 @@ class BrowserService(Service):
 
     async def ask_user(self, ctx: Any, why: str) -> dict:
         """Give the user the browser for a step only they can do, wait, and return the page as they left it."""
-        theirs = self._hold  # they took it themselves meanwhile: it stays theirs
+        while (other := self._hold) is not None:  # taken meanwhile: that turn is for something else and stays its own
+            own, before = self._hold_run is None, self.turns
+            if not await self.wait_for_user(ctx):
+                raise UsersTurn("The user has the browser and hasn't handed it back. Go on without it, or say so.")
+            if own and self.turns == before + 1 and not other["asked"]:
+                note = "The user had the browser and gave it back. Look whether the step is done; if it isn't, ask again."
+                return {"ok": True, "note": note, **await self._page_after_turn(ctx)}
+        hold = await self._take(why=why, asked=True)
+        assert hold is not None  # nothing ran between the look above and this
+        done, deadline = False, time.monotonic() + USER_TURN_S
         try:
-            await self.take_over(why=why, asked=True)
-            done = await self.wait_for_user(ctx)
+            while not hold["ended"].is_set() and time.monotonic() < deadline:
+                ctx.progress({"kind": "status", "text": "You have the browser. Sentient goes on when you hand it back."})
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(hold["ended"].wait(), USER_TURN_TICK_S)
+            done = hold["done"]
         finally:
-            if self._hold is not None and self._hold is not theirs:  # stopped, or it took too long: nobody waits for it
+            if self._hold is hold:  # stopped, or it took too long: nobody waits for it
                 self._release(False)
                 self._spawn(self._publish_status())
         if not done:
             return {"error": f"The user didn't do this step ({why}). Don't ask again: go on without it, or say what is missing."}
+        note = "The user did this step and gave the browser back. Go on from this page."
+        return {"ok": True, "note": note, **await self._page_after_turn(ctx)}
+
+    async def _page_after_turn(self, ctx: Any) -> dict:
         if self._context is None and self._left_at is not None:  # they closed the window when they were done
-            page = await self.open(ctx, self._left_at[1], self._left_at[0])
-        else:
-            page = await self.snapshot(ctx)
-            await self._after_action(ctx, self._active)  # the chat's card showed the page before the step
-        return {"ok": True, "note": "The user did this step and gave the browser back. Go on from this page.", **page}
+            return await self.open(ctx, self._left_at[1], self._left_at[0])
+        page = await self.snapshot(ctx)
+        await self._after_action(ctx, self._active)  # the chat's card showed the page before the step
+        return page
 
     # ------------------------------------------------------------------ showing a workflow (#166)
     @property
@@ -1295,6 +1336,8 @@ class BrowserService(Service):
         # any website shown, by the assistant or by the user in a visible window
         if frame is page.main_frame and str(frame.url or "").startswith(("http://", "https://")):
             self._site_seen = True
+        if not self._attached and self.signins.visited(self._profile, str(frame.url or "")):
+            self._spawn(self.signins.save_visited())
 
     @staticmethod
     def _is_downloads_hub(url: Any) -> bool:
@@ -1926,8 +1969,9 @@ class BrowserService(Service):
         count = 0
         with contextlib.suppress(Exception):
             count = await loc.count()
-        if count == 0:
-            if self._snap is None or self._snap.get("page") is not page:
+        current = self._snap is not None and self._snap.get("page") is page
+        if count == 0 or not current or clean not in self._snap["refs"]:  # an old mark can stay on a page the user changed
+            if not current:
                 raise BrowserError("There is no snapshot of this page yet. Call browser_snapshot to get refs, then use them.")
             raise BrowserError(
                 f"Element {clean} is no longer on the page (the page changed or navigated). "

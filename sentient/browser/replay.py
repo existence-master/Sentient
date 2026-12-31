@@ -278,10 +278,11 @@ class Replay:
         target = await self._target(step, number)
         deadline = time.monotonic() + FIND_TIMEOUT_S
         while True:  # a page may still be loading what the step needs
+            turns = self.service.turns
             page = await self.service.snapshot(self.ctx)
             self._collect(page)
             el = find(self.service.snapshot_elements(), target) if target.get("role") != "text" else await self._find_text(target)
-            if await self._users_turn(number):
+            if await self._users_turn(number) or self.service.turns != turns:  # also while the snapshot was taken
                 deadline = time.monotonic() + FIND_TIMEOUT_S
                 continue  # look again: what was found is from before they had it
             if el is not None and not el.get("disabled"):
