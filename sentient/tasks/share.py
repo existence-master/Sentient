@@ -134,7 +134,7 @@ def read_task(text: str, registry: Any, tz_name: str, now: Any) -> dict:
     }
     if data.get("schedule") is not None:
         part = _schedule_part(data["schedule"])
-        if part is None:
+        if part is None or not isinstance(part.get("filter", {}), dict):  # without its filter it would run for everything
             raise TaskFileError("The schedule in this file can't be read.")
         try:
             schedule = normalize_schedule(part, tz_name)

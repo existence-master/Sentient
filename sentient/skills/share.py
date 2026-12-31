@@ -119,7 +119,7 @@ def stage(pending_dir: Path, files: dict[str, bytes], name: str) -> Path:
             path = folder / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(head.encode("utf-8") if rel == "SKILL.md" else content)
-    except OSError as exc:  # a name this system can't have
+    except (OSError, RecursionError) as exc:  # a name this system can't have, or folders in folders without end
         shutil.rmtree(folder, ignore_errors=True)
         raise SkillImportError("One of the files in it can't be saved on this computer.") from exc
     return folder

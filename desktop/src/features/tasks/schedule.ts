@@ -385,10 +385,14 @@ export function filterRules(filter: Record<string, unknown> | undefined | null):
           continue
         }
         if (depth > 0 || Object.keys(cond).length > 1) out.complex = true
-        if (key === '$or') out.mode = 'any'
+        if (key === '$or') {
+          out.mode = 'any'
+          if (!sub.length) out.complex = true // matches nothing
+        }
         for (const c of sub) {
           const before = out.rules.length
-          if (c && typeof c === 'object') visit(c as Record<string, unknown>, depth + 1)
+          if (c && typeof c === 'object' && !Array.isArray(c)) visit(c as Record<string, unknown>, depth + 1)
+          else out.complex = true // matches nothing
           if (key === '$or' && out.rules.length !== before + 1) out.complex = true // "A and B, or C" isn't "A or B or C"
         }
       } else if (key === '$not') {

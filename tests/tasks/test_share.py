@@ -157,7 +157,8 @@ def test_a_day_that_has_passed_is_left_out(client):
     json.dumps({**FILE, "schedule": {"type": "triggered", "source": "gmail", "event": "new_email", "filter": {"score": 1}}}).replace('"score": 1', '"score": 1e999'),
     json.dumps({**FILE, "schedule": {"type": "recurring", "frequency": "interval", "interval_minutes": 10**12}}),
     json.dumps({**FILE, "schedule": {"type": "recurring", "frequency": "interval", "interval_minutes": 10**30}}),
-], ids=range(23))
+    json.dumps({**FILE, "schedule": {"type": "triggered", "source": "gmail", "event": "new_email", "filter": [{"from": "a@example.com"}]}}),
+], ids=range(24))
 def test_a_file_that_cant_be_used_says_so(client, text):
     assert client.post("/api/tasks/file/check", json={"text": text}).status_code == 400
     r = client.post("/api/tasks/file", json={"text": text})

@@ -152,3 +152,9 @@ def test_a_day_that_doesnt_exist_in_a_header_says_so(client):
     (client.root / "tea").mkdir(exist_ok=True)
     (client.root / "tea" / "SKILL.md").write_text(SKILL.replace("author: user", "version: 2024-13-45"), encoding="utf-8")
     assert client.get("/api/skills").status_code == 200
+
+
+def test_folders_in_folders_without_end_say_so(client):
+    r = add(client, zip=zipped({"SKILL.md": SKILL.encode(), "a/" * 3000 + "x.txt": b"x"}))
+    assert r.status_code == 400 and r.json()["detail"].endswith(".")
+    assert not list((client.root / "pending").glob("*"))

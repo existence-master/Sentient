@@ -24,6 +24,7 @@ import {
   type FilterRules,
   type RuleOp
 } from '../schedule'
+import { NOTHING } from '../filterText'
 
 const TRIGGER_EVENTS: Record<string, Array<{ value: string; label: string }>> = {
   gmail: [{ value: 'new_email', label: 'A new email arrives' }],
@@ -459,7 +460,7 @@ function TriggeredFields({ schedule, onChange }: { schedule: TriggeredSchedule; 
 
 /** Readable filter rules as chips. */
 export function FilterRulesView({ rules, compact }: { rules: FilterRules; compact?: boolean }) {
-  if (rules.complex) return <p className="break-words text-xs text-fg-muted">Only if {rules.text}</p>
+  if (rules.complex) return <p className="break-words text-xs text-fg-muted">{rules.text === NOTHING ? 'No event matches' : `Only if ${rules.text}`}</p>
   if (!rules.rules.length) return <span className="text-xs text-fg-subtle">Every event matches</span>
   return (
     <div className={cn('flex flex-wrap items-center gap-1.5', compact && 'text-xs')}>
