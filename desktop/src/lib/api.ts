@@ -20,6 +20,9 @@ import type {
   BackupInspect,
   BackupOverview,
   FoldersOverview,
+  MeetingDetail,
+  MeetingsOverview,
+  MeetingTrack,
   WatchedFolder,
   TimelineFilters,
   TimelinePage,
@@ -280,7 +283,7 @@ export function buildUrl(path: string, query?: Query): string {
 
 async function send(method: string, path: string, opts: RequestOptions = {}): Promise<Response> {
   const conn = connection ?? (await whenConnected())
-  const isForm = typeof FormData !== 'undefined' && opts.body instanceof FormData
+  const isRaw = (typeof FormData !== 'undefined' && opts.body instanceof FormData) || opts.body instanceof ArrayBuffer
   let res: Response
   try {
     res = await fetch(buildUrl(path, opts.query), {
@@ -288,10 +291,10 @@ async function send(method: string, path: string, opts: RequestOptions = {}): Pr
       signal: opts.signal,
       headers: {
         Authorization: `Bearer ${conn.token}`,
-        ...(opts.body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {}),
+        ...(opts.body !== undefined && !isRaw ? { 'Content-Type': 'application/json' } : {}),
         ...opts.headers
       },
-      body: opts.body === undefined ? undefined : isForm ? (opts.body as FormData) : JSON.stringify(opts.body)
+      body: opts.body === undefined ? undefined : isRaw ? (opts.body as FormData | ArrayBuffer) : JSON.stringify(opts.body)
     })
   } catch (err) {
     if ((err as Error)?.name === 'AbortError') throw err
@@ -969,6 +972,20 @@ export const api = {
     remove: (id: string, forget = false) =>
       http.delete<{ removed: boolean } & Forgotten>(`/api/folders/${id}`, forget ? { query: { forget: true } } : undefined),
     rescan: (id: string) => http.post<{ queued: boolean }>(`/api/folders/${id}/rescan`, {})
+  },
+
+  // §25 meeting notes (#160) --------------------------------------------------------------------
+  meetings: {
+    list: () => http.get<MeetingsOverview>('/api/meetings'),
+    get: (id: string) => http.get<MeetingDetail>(`/api/meetings/${id}`),
+    begin: (title: string, others: boolean) => http.post<MeetingDetail>('/api/meetings', { title, others }),
+    audio: (id: string, track: MeetingTrack, atMs: number, pcm: ArrayBuffer) =>
+      request<{ recording: boolean }>('POST', `/api/meetings/${id}/audio`, { query: { track, at_ms: atMs }, body: pcm }),
+    stop: (id: string) => http.post<MeetingDetail>(`/api/meetings/${id}/stop`, {}),
+    rename: (id: string, title: string) => http.patch<MeetingDetail>(`/api/meetings/${id}`, { title }),
+    writeNotes: (id: string) => http.post<MeetingDetail>(`/api/meetings/${id}/notes`, {}),
+    makeTask: (id: string, index: number) => http.post<Task>(`/api/meetings/${id}/actions/${index}/task`, {}),
+    remove: (id: string) => http.delete<{ removed: boolean }>(`/api/meetings/${id}`)
   },
 
   // §21 activity timeline ---------------------------------------------------------------------

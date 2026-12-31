@@ -111,6 +111,7 @@ Envelope: `{"type": "task.updated", "data": {...}, "ts": "..."}`
 | `import.updated` | **MemoryImportJob** (section 19): an import from ChatGPT, Claude or OpenClaw started, read a batch or finished |
 | `backup.updated` | `{what: "backup"\|"snapshot"\|"restore_staged"\|"restore_cancelled"\|"restore_dismissed", name?, source?}` (section 20): refetch `GET /api/backups` |
 | `folders.updated` | `{id, removed?: true, progress?: {done, total}}` (section 22): a folder was added, removed or queued, or a look through it started, moved on (at most once a second) or ended; refetch `GET /api/folders` |
+| `meetings.updated` | `{id, recording, removed?: true}` (section 25): a meeting changed; `recording` is the id of the meeting being recorded now, or null. Refetch `GET /api/meetings`; a client that records another id stops its microphone |
 | `reminder.updated` | **Reminder** (section 23): a timer or reminder was set, cancelled or went off, or a ringing alarm was stopped or snoozed |
 
 ---
@@ -573,7 +574,7 @@ when `openai_api.allow_memory` is on too (below).
   insights, notes or profile files in its prompt (only Sentient's persona, with the user's configured name in it
   written as "the user", #552, plus a note saying they aren't available),
   and `memory_recall`, `memory_search_by_source`, `memory_search_history`, `history_semantic_search`,
-  `history_time_search`, `user_model_ask` and `memory_forget` are left out of its tools and refused if called anyway.
+  `history_time_search`, `user_model_ask`, `memory_forget`, `meeting_search` and `meeting_read` are left out of its tools and refused if called anyway.
   This is the turn's one memory decision (section 10, "Turns without memory"), so the same holds for every helper,
   reader call and script the turn starts.
   `memory_remember` stays, and what it saves waits for review; its answer gives back the fact as the turn wrote it and
@@ -2954,7 +2955,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   and carries the answer in `ToolContext.memory_allowed`. Everything the turn starts copies it: helpers
   (`delegate_task`, `delegate_tasks`, background ones too), the reader and `execute_code` scripts. Without memory,
   the memory tools (`memory_recall`, `memory_search_by_source`, `memory_search_history`, `history_semantic_search`,
-  `history_time_search`, `user_model_ask`, `memory_forget`) are not offered by `run_loop` whoever built the list,
+  `history_time_search`, `user_model_ask`, `memory_forget`, `meeting_search`, `meeting_read`) are not offered by `run_loop` whoever built the list,
   are not listed to scripts, and refuse to run (`{error}`) however they are called. A helper's prompt then leaves out
   the user's name too, and so does the turn's own: SOUL.md stays, with the configured name written as "the user"
   (#552).
@@ -4376,3 +4377,45 @@ microphone or camera they turn on or off to `app.sensors` (`sentient/sensors.py`
   stop=None)`, `app.sensors.update(id, purpose=)`, `app.sensors.end(id)`, `await app.sensors.stop(id=None)`,
   `app.sensors.on_change(listener)`.
 - Where voice goes: `GET /api/voice/status` → `privacy` (section 9).
+
+---
+
+## 25. Meeting notes (owner: meetings, #160)
+
+Record a call on this computer without a bot joining it ([ADR 0039](adr/0039-meeting-notes-keep-text-not-sound.md)).
+Recording starts only when the user presses Record for this meeting. The client sends two streams: `you` (the
+microphone) and `others` (the sound the computer plays, so everyone else on the call). The engine cuts them at pauses,
+turns them into text on this computer (dictation's recognizer, never a cloud service) and forgets the sound; it is never
+written to disk. After the recording the `primary` model writes the notes.
+
+- **Meeting** `{id, title, status, started_at, ended_at, minutes, others, summary, decisions: [str], actions:
+  [MeetingAction], missed_seconds, error}`. `status`: `recording`, `transcribing` (the rest of the speech becomes
+  text), `summarizing` (the model writes), `ready`, or `stopped` (no notes; `error` says why in a plain sentence and the
+  transcript so far is kept). `others: false`: only the microphone was recorded. `missed_seconds`: speech that could
+  not be turned into text.
+- **MeetingAction** `{what, who, due, task_id}`. `who` is `"You"`, a name that was said, or empty; `due` is the day or time
+  that was said, or empty. Checked in code: an action item or decision that shares fewer than half of its words with the
+  transcript is dropped, and a name or date nobody said is emptied.
+- **MeetingDetail**: Meeting plus `lines: [{track: "you"|"others", at_ms, text}]`. Without headphones the microphone
+  hears the call too; a `you` line that repeats what `others` said at that moment is removed before the notes are written.
+- `GET /api/meetings` → `{meetings: [Meeting], recording: id|null, notes_model: {model, here}}`, newest first. `here`:
+  the model that writes the notes runs on this computer.
+- `POST /api/meetings` `{title?, others?: true}` → 201 MeetingDetail, recording. 409 while another one is recorded or
+  Sentient is stopped.
+- `POST /api/meetings/{id}/audio?track=you|others&at_ms=` with raw 16 kHz mono PCM16 as the body → `{recording: true}`.
+  `at_ms` is where the piece starts in the meeting. At most one minute at once (413). 409 when this meeting is not being
+  recorded (any more): the client turns its microphone off.
+- `POST /api/meetings/{id}/stop` → MeetingDetail. Not an error when it already ended.
+- `GET /api/meetings/{id}` → MeetingDetail. `PATCH` `{title}` renames it (the notes keep that name). `DELETE` →
+  `{removed: true}`, also while it is recorded.
+- `POST /api/meetings/{id}/notes` → 202 MeetingDetail: write the notes again from the transcript. 409 while busy.
+- `POST /api/meetings/{id}/actions/{index}/task` → 201 Task. The words are other people's, so the task is treated like one
+  an MCP app asked for (`source: "meeting"`): never refined, its plan always waits for approval, and its runs count as
+  having read outside content. 409 when the item already has a task.
+- **What ends a recording:** Stop, Turn off in the microphone indicator (section 24, `"Recording a meeting"`), Stop everything
+  (no notes are written then), 45 seconds without audio (the app that recorded is gone), `meetings.max_hours`, or over
+  two hours of speech still waiting to become text.
+- Tools (plugin `meetings`, "Your meetings"; there once a meeting was recorded): `meeting_search` and `meeting_read`,
+  both `read` and outside content, and left out of chats that don't use memory.
+- The desktop app records the computer's sound on Windows only for now; elsewhere it sends the `you` stream alone.
+- Event `meetings.updated` (section 1).

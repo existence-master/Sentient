@@ -36,6 +36,7 @@
  *   sensors.updated       -> ['sensors'] (the title bar's microphone and camera indicator, #170)
  *   model.busy            -> ['models', 'busy'] (the title bar's "model busy" indicator)
  *   backup.updated        -> refetch ['backups'] (Settings > Backups)
+ *   meetings.updated      -> refetch ['meetings']; stop capturing when this one is no longer recorded
  *   folders.updated       -> refetch ['folders'] (Settings > Folders: progress of a look through a folder)
  *   import.updated        -> ['import', 'memory', 'job'] (an import from ChatGPT, Claude or OpenClaw; + memory review when it ends)
  *   (most of the above, and a finished chat reply, also refetch ['timeline'] once things settle: the Activity screen)
@@ -50,6 +51,7 @@ import { browserKeys, useBrowserView } from '@/features/browser/state'
 import { channelKeys, upsertChannel } from '@/features/channels/hooks'
 import { upsertSubagent } from '@/features/chat/subagents'
 import { deviceKeys, removeDevice, upsertDevice } from '@/features/devices/hooks'
+import { meetingEnded } from '@/features/meetings/recorder'
 import { useChat } from '@/stores/chat'
 import { useNotificationStore } from '@/stores/notifications'
 import { isAlarm, useAlarm } from '@/stores/alarm'
@@ -62,6 +64,7 @@ import { live, type SocketState } from './ws'
 export function notificationRoute(n: Notification): string {
   if (n.task_id) return `/tasks?task=${encodeURIComponent(n.task_id)}`
   if (n.kind === 'skill') return '/skills'
+  if (n.payload && typeof n.payload === 'object' && 'meeting_id' in n.payload) return `/meetings/${encodeURIComponent(String(n.payload.meeting_id))}`
   if (n.payload && typeof n.payload === 'object' && 'mcp_review' in n.payload) return '/integrations?section=mcp'
   return '/notifications'
 }
@@ -361,6 +364,12 @@ export function installDomainEvents(qc: QueryClient): () => void {
   // #149 one local model job at a time
   offs.push(live.onDomain('model.busy', (e) => qc.setQueryData(qk.modelBusy, e.data)))
   offs.push(live.onDomain('backup.updated', () => void qc.invalidateQueries({ queryKey: qk.backups })))
+  offs.push(
+    live.onDomain('meetings.updated', (e) => {
+      void qc.invalidateQueries({ queryKey: qk.meetings })
+      meetingEnded(e.data.recording)
+    })
+  )
   offs.push(live.onDomain('folders.updated', () => void qc.invalidateQueries({ queryKey: qk.folders })))
   offs.push(
     live.onDomain('import.updated', (e) => {
@@ -377,7 +386,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
   offs.push(
     live.onState((s) => {
       if (s === 'open' && prev === 'reconnecting') {
-        for (const key of [qk.sessions, qk.notifications, qk.tasks.all, qk.integrations.all, qk.bootstrap, qk.stop, qk.sensors, qk.modelBusy, qk.folders, qk.speechPack, qk.voiceStatus, deviceKeys.all, channelKeys.all, browserKeys.status, browserKeys.profiles]) {
+        for (const key of [qk.sessions, qk.notifications, qk.tasks.all, qk.integrations.all, qk.bootstrap, qk.stop, qk.sensors, qk.modelBusy, qk.folders, qk.meetings, qk.speechPack, qk.voiceStatus, deviceKeys.all, channelKeys.all, browserKeys.status, browserKeys.profiles]) {
           void qc.invalidateQueries({ queryKey: key })
         }
       }

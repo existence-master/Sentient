@@ -44,7 +44,11 @@ export async function startMic(onFrame: (pcm: ArrayBuffer, level: number) => voi
   } catch (err) {
     throw friendly(err)
   }
+  return streamPcm(stream, onFrame)
+}
 
+/** Streams the sound of `stream` as 16 kHz PCM16 frames. Its tracks are stopped by `stop()`. */
+export async function streamPcm(stream: MediaStream, onFrame: (pcm: ArrayBuffer, level: number) => void): Promise<MicCapture> {
   const ctx = new AudioContext({ latencyHint: 'interactive' })
   if (ctx.state === 'suspended') await ctx.resume().catch(() => undefined)
   const source = ctx.createMediaStreamSource(stream)

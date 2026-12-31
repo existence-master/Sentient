@@ -257,6 +257,7 @@ export function VoiceSection({ query }: SectionProps) {
       <WakeWordSection query={query} />
       <DictationSection query={query} />
       <SchemaForm section="voice" title="Voice settings" filter={query} exclude={[...WAKE_KEYS, ...DICTATION_KEYS]} />
+      <SchemaForm section="meetings" title="Meetings" filter={query} />
     </div>
   )
 }
