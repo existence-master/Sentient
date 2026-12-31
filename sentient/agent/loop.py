@@ -376,6 +376,14 @@ def _submitted(name: str, res: Any) -> bool:
     return name != "browser_replay" or (isinstance(res, dict) and res.get("done") is True)
 
 
+def _unsure(name: str, res: Any, failed: bool) -> bool:
+    """Whether a call may have submitted something although it didn't finish. A replay that stopped at a step says whether
+    it had clicked a button by then: that button may have ordered already (#632 review)."""
+    if name == "browser_replay" and isinstance(res, dict) and "step" in res:
+        return res.get("already_clicked") is True
+    return failed
+
+
 def browser_click_history(rows: list[dict]) -> list[dict]:
     """Completed browser-click outcomes in stored chat history, oldest first (#402). Enter presses and
     ``browser_type`` submits are recorded too, under their own names (#632 review)."""
@@ -409,6 +417,8 @@ def browser_click_history(rows: list[dict]) -> list[dict]:
             res = {"ok": True} if re.search(r'"ok"\s*:\s*true\b', content) else {}
             if re.match(r'\s*\{\s*"done"\s*:\s*true\b', content):  # a replay's first field, before its long page text
                 res["done"] = True
+            if re.match(r'\s*\{\s*"already_clicked"\s*:\s*true\b', content):
+                res.update(already_clicked=True, step=0)
             clicked = re.search(r'"clicked"\s*:\s*"((?:[^"\\]|\\.)*)"', content)
             if clicked is not None:
                 with contextlib.suppress(ValueError):
@@ -419,7 +429,7 @@ def browser_click_history(rows: list[dict]) -> list[dict]:
             declined=declined,
             ok=isinstance(res, dict) and (res.get("ok") is True or call["name"] == "browser_replay")
             and _submitted(call["name"], res) and not err and outcomes.result_problem(res) is None,
-            uncertain=not declined and bool(err),
+            uncertain=not declined and _unsure(call["name"], res, bool(err)),
         )
         if isinstance(res, dict) and res.get("clicked"):
             call["target"] = str(res["clicked"])
@@ -2037,7 +2047,7 @@ class Agent:
                 "name": tc.name,
                 "declined": declined,
                 "ok": ran and not is_error and not err and _submitted(tc.name, res) and outcomes.result_problem(res) is None,
-                "uncertain": ran and is_error,
+                "uncertain": ran and _unsure(tc.name, res, is_error),
                 "target": str(
                     res.get("clicked") or approval.get("target") or tc.arguments.get("ref", "")
                 ) if isinstance(res, dict) else tc.arguments.get("ref", "") or tc.arguments.get("key", ""),

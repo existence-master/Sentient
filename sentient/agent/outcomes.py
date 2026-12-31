@@ -979,7 +979,7 @@ _PURCHASE_CLAIMS: list[tuple[str, re.Pattern, str]] = [
         re.I), "strong"),
     ("pay", re.compile(
         rf"\b{_PURCHASE_SUBJECT}\s+(?:{_PURCHASE_MODIFIERS}\s+){{0,2}}"
-        r"(?:paid(?!\s+(?:attention|a\s+visit|homage|tribute|my\s+respects|your\s+respects)\b)"
+        r"(?:paid(?!\s+(?:(?!for\b)\w+\s+){0,2}(?:attention|homage|tribute|respects|heed)\b)(?!\s+(?:\w+\s+){0,2}a\s+(?:\w+\s+)?visit\b)"
         r"|completed\s+(?:the\s+)?payment)\b",
         re.I), "strong"),
     ("book", re.compile(
@@ -1070,8 +1070,9 @@ _ORDERED_SORTING = re.compile(
 
 def _purchase_claim(
     text: str, *, tried: bool, tried_this_turn: bool, passive_allowed: bool, status_question: bool
-) -> tuple[str, str]:
-    """The family of the first purchase claim in ``text`` ("order", "buy", "book", "pay") and its sentence, or two ""."""
+) -> tuple[str, str, str]:
+    """The family of the first purchase claim in ``text`` ("order", "buy", "book", "pay"), what it names (the claim's own
+    words and the place that follows) and its sentence; three "" without one."""
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", _straight_apostrophes(text or "")):
         if not sentence.strip() or sentence.strip().endswith("?"):
             continue
@@ -1097,7 +1098,7 @@ def _purchase_claim(
                 continue  # sorting, not buying
             if family == "book" and re.search(r"\bcalendar\b", cleaned, re.I):
                 continue  # "I reserved a slot on your calendar" is the event check's, not a purchase
-            if _PURCHASE_BY_OTHER.search(after):
+            if kind == "passive" and _PURCHASE_BY_OTHER.search(after):
                 continue  # "the order was placed by your brother" is someone else's purchase
             if match.start() and _SOMEONE_ELSES.search(before):
                 continue  # "Arjun's order was placed"
@@ -1105,8 +1106,9 @@ def _purchase_claim(
                 r"\b(?:yesterday|ago|last\s+(?:week|month|year|night))\b", after, re.I
             ):
                 continue  # "your order was placed yesterday" is news about an earlier order
-            return family, cleaned
-    return "", ""
+            place = re.match(r"\s+(?:at|in|on|with)\s+[^,.;]*", after, re.I)
+            return family, match.group(0) + (place.group(0) if place else ""), cleaned
+    return "", "", ""
 
 
 # a booking only a shop, a venue or a carrier can make, and one the calendar makes
@@ -1116,9 +1118,9 @@ _PAID_BOOKING = re.compile(
 _CALENDAR_BOOKING = re.compile(r"\b(?:meetings?|conference|boardroom|appointments?|slots?|calls?|syncs?)\b", re.I)
 
 
-def _is_calendar_booking(claim: str, past: list[dict], current: list[dict]) -> bool:
+def _is_calendar_booking(item: str, claim: str, past: list[dict], current: list[dict]) -> bool:
     """Whether "I booked the room" is an event Sentient made: one of this turn, or an earlier one the claim fits."""
-    if _PAID_BOOKING.search(claim):
+    if _PAID_BOOKING.search(item):  # what was booked, not what the meeting is about
         return False
 
     def made(calls: list[dict]) -> list[dict]:
@@ -1199,13 +1201,13 @@ def unmade_purchase_note(
         text or "", "purchase", _PURCHASE_WORDS, requests, user_name=user_name,
         failed=_only_failed(tried),
     )
-    family, claim = _purchase_claim(
+    family, item, claim = _purchase_claim(
         own, tried=bool(tried), tried_this_turn=tried_this_turn,
         passive_allowed=passive_allowed, status_question=status_question,
     )
     if not family:
         return ""
-    if family == "book" and _is_calendar_booking(claim, past_calls, current_calls):
+    if family == "book" and _is_calendar_booking(item, claim, past_calls, current_calls):
         return ""  # "I booked the meeting room" is the event it made
     # a successful click, Enter press or type-submit this turn may itself have completed the order,
     # whatever its label said, unless the decisive purchase step was declined or failed after it
@@ -1224,6 +1226,8 @@ def unmade_purchase_note(
     if any(click.get("ok") for click in past_clicks):
         # an earlier non-buying click may have completed it then: unsure, never "nothing was ordered"
         return f"I couldn't confirm whether I {did}."
+    if not tried_this_turn and any(click.get("name") == "browser_replay" and click.get("uncertain") for click in clicks):
+        return f"I couldn't confirm whether I {did}."  # it clicked a button before it stopped
     if tried:
         latest = tried[-1]
         if latest.get("declined"):

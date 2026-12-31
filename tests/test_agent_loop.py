@@ -832,6 +832,17 @@ def test_an_event_only_explains_the_booking_it_made():
     for claim in ("I booked the meeting room.", "I booked the room for the team."):
         assert note(claim, [], history=[event], requests=["Book the room"]) == ""
     assert note("I booked it.", [event], **declined) == ""
+    # what was booked counts, not what the meeting is about
+    assert note("I booked the meeting room for our hotel review.", [event], requests=["Book the room"]) == ""
+    assert "nothing was booked" in note("I booked a room at the Lake Hotel.", [event], requests=["Book a room"])
+
+
+def test_paying_attention_and_makers_names():
+    note = outcomes.unmade_purchase_note
+    for quiet in ("I paid close attention to the details.", "We paid her a short visit.", "The order was placed by your brother."):
+        assert note(quiet, [], requests=["Order two lamps"]) == ""
+    for claim in ("I ordered two lamps by Philips.", "I bought the tickets by Friday's deadline.", "I paid for the attention it needed."):
+        assert "nothing was" in note(claim, [], requests=["Order two lamps"])
 
 
 def test_ordering_something_for_the_user_is_an_order():
@@ -848,11 +859,16 @@ async def test_a_replay_counts_only_when_it_finished():
     done = {"done": True, "steps": 3, "url": "http://shop.example/", "page": "Thanks " * 50}
     call = [{"role": "assistant", "tool_calls": [tool_call("browser_replay", skill="tickets")]}]
     for content, ok in ((json.dumps(paused), False), (json.dumps(done), True), (json.dumps(done)[:120], True),
-                        ('{"error": "Stopped at step 2"}', False)):
+                        ('{"error": "Stopped at step 2", "step": 2}', False)):
         kept = browser_click_history([*call, {"role": "tool", "tool_call_id": "call_browser_replay", "content": content}])
         assert [c["ok"] for c in kept] == [ok], content
         note = outcomes.unmade_purchase_note("I ordered the tickets.", [], browser_click_history=kept, requests=["Get tickets"])
         assert ("nothing was ordered" in note) is not ok
+    # one that clicked a button before it paused may have ordered with that button
+    for content in (json.dumps({"already_clicked": True, **paused}), json.dumps({"already_clicked": True, **paused})[:90]):
+        kept = browser_click_history([*call, {"role": "tool", "tool_call_id": "call_browser_replay", "content": content}])
+        assert outcomes.unmade_purchase_note("I ordered the tickets.", [], browser_click_history=kept, requests=["Get tickets"]) == \
+            "I couldn't confirm whether I placed the order."
     assert not _submitted("browser_replay", paused) and _submitted("browser_replay", done) and _submitted("browser_click", {})
 
 
