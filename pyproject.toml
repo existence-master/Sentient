@@ -40,6 +40,11 @@ dependencies = [
     # text extraction for attachments and memory import
     "pypdf>=6.21.4",
     "python-docx>=1.2.0",
+    # finished files: spreadsheets and slides (Word files come from python-docx, PDFs from the installed browser)
+    "openpyxl>=3.1.5",
+    "python-pptx>=1.0.2",
+    "xlsxwriter>=3.2.0",
+    "markdown-it-py>=4.0.0",
     # browser control, IMAP push, device TLS + discovery, pairing QR codes
     "playwright>=1.64.1",
     "aioimaplib>=2.0.3",

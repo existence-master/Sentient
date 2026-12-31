@@ -500,9 +500,27 @@ accept or loosen a rule.
   that text (`Windows.ApplicationModel.DataTransfer.Clipboard.DeleteItemFromHistory`). Copy, which the user asks for,
   stays in history.
 - `GET /api/files` → `[{name, size, mime, modified_at}]`
-- `GET /api/files/content/{name}` → the file bytes; 404 when it is gone. `HEAD` answers the same without the bytes:
+- `GET /api/files/content/{name}?version=` → the file bytes (`version`: a kept earlier version, below); 404 when it is gone. `HEAD` answers the same without the bytes:
   a chat shows an attachment whose file is gone as "No longer available", never another file.
 - `DELETE /api/files/{name}` → `{ok}`
+- `GET /api/files/preview/{name}?version=` (#183) → `{name, bytes, modified_at, kind, html?, text?, note}`: what the file
+  looks like. `kind`: `page` (`html`: Word, Excel, PowerPoint, Markdown and CSV files as a plain page made by
+  `sentient.files.preview`, with everything in the file escaped; a web page as it is), `text` (`text`), `pdf` and `image`
+  (the window draws them from the file's bytes) or `none`. `note` is one sentence on what is left out, or null. The
+  window shows `html` in a frame with `sandbox="allow-popups"`: no script in it runs, and a link opens in the browser.
+- `GET /api/files/versions/{name}` → `{versions: [{id, saved_at, replaced_at, bytes}], keep_days}`, the newest first:
+  copies kept when `document_create` or `file_write` wrote over the file ("File snapshots" in section 10).
+- `POST /api/files/use-version` `{name, version}` → `{ok}`: puts that version back. What it replaces is kept as a
+  version too. 404 when the version is gone, 409 when the file can't be replaced (open in another app) or no copy of it
+  as it is now can be kept (over the size limit, or snapshots are off); `detail` says which.
+
+**Finished files** (#183). The tool `document_create(name, content)` (risk write, internal, no approval) makes a file from
+Markdown, and the ending of `name` picks the kind: `.docx`, `.xlsx` (each table is a sheet; formulas are saved with their
+result, and ones that reach outside the file stay text), `.pptx` (a slide for each `##` heading, `Notes:` for the
+speaker), `.pdf` (printed by the installed Edge or Chrome without a window, in a temporary profile, scripts and network
+off) or `.html`. Pictures come from the files folder only. Returns `{saved, kind, path, bytes, slides?, note?,
+earlier_version_kept?}` or `{error}`. The file is made beside the old one and moved over it, so the old one stays whole
+when making it fails.
 
 ### Tools
 - `GET /api/tools` → `[{id, display_name, description, category, icon, auth, selection_hint, tools: [{name, description, risk}]}]`
@@ -1212,7 +1230,7 @@ When it isn't there:
 Code, never a model, checks what a call that should change something really did, right after it runs
 (`sentient/agent/outcomes.py`). Checked: tools that declare `Tool.outcome` (`"email"|"message"|"file"|"event"|"home"`)
 or `Tool.verify`, and every MCP tool that is not a look-up (its kind guessed from its name: `send_email` is `email`).
-Today that is `file_write`, `gmail_send`, `gmail_reply`, `gmail_forward`, `email_imap_send`, `email_imap_reply`,
+Today that is `file_write`, `document_create`, `gmail_send`, `gmail_reply`, `gmail_forward`, `email_imap_send`, `email_imap_reply`,
 `email_imap_forward`, `gcal_create_event`, `gcal_quick_add`,
 `slack_post_message`, `slack_reply_in_thread`, `discord_send_message`, `whatsapp_send_message`, the Home Assistant
 actions (`home_assistant_turn_on`/`turn_off`/`set_temperature`/`activate_scene`/`run_script`/`open_cover`/`close_cover`/
@@ -1222,7 +1240,7 @@ the user declined or undid, a try run's noted call and a call handed to the user
    non-empty `failed`/`errors`/`rejected`/`bounced`/`not_sent` list, looked for one level down too (an MCP result's
    `structured` part, or `content` that is JSON). Text `content` starting with "Error" or "Failed" counts as failed.
 2. Read back, where the tool declares `verify(arguments, result, ctx) -> {ok, detail?}` (sync or async, 15 s at most):
-   `file_write` reads the file (it exists and holds what was written, line endings aside), Gmail finds the sent
+   `file_write` reads the file (it exists and holds what was written, line endings aside), `document_create` opens it again, Gmail finds the sent
    message with the `SENT` label, Google Calendar finds the event and it is not cancelled. Home Assistant (#386)
    waits a moment (0.5 s), then reads each device's state again (`GET /api/states/<id>`, about once a second, for
    `integrations.home_assistant_check_s` seconds in all, default 4, 0 turns it off) until it is as asked: on or off
@@ -2669,7 +2687,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   offset=K); each part gives the next_offset to continue from.]`). The saved text is what the model reads (a text
   result as it is, any other result as compact JSON), and `K` is where the part it was shown ends, so reading on from
   `K` misses nothing (`0` after a `[Result shortened ...]`, which showed other text).
-  `file_read(name, offset=0, limit=0)` (#336) returns one part: `{name, offset, content, total?, more, next_offset?}`
+  `file_read(name, offset=0, limit=0)` (#336) also reads Excel and PowerPoint files (#183) and returns one part: `{name, offset, content, total?, more, next_offset?}`
   (`offset` and `limit` in characters; `limit: 0` means as much as fits; `total` is left out when a PDF, a document or a
   text file over 4 MB was only read as far as this part, so a part never reads a big file whole; past the end it returns `content: ""`, `more: false` and a `note`). The part is
   sized so the whole result fits the run's limit (`ToolContext.result_limit`, set by the loop to
@@ -2925,7 +2943,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   command that isn't on the never-ask list, before `execute_code` runs a script as a local process (`process` backend;
   Docker can only touch its own folder) and before `file_write` writes, Sentient copies the files they could change
   into `<home>/snapshots/<id>/`: for a command or a script, the allowed folders of section 18 (the command's own folder
-  first) and the files folder; for `file_write`, its one file. `.git`, `node_modules`, `__pycache__`, `.venv` and
+  first) and the files folder; for `file_write` and `document_create`, its one file, whatever its type (#183). `.git`, `node_modules`, `__pycache__`, `.venv` and
   similar folders and Sentient's own working folders are never looked at.
   What to copy is decided from `stat` alone, without opening a file: a file over `max_file_mb` or with a name that
   says it isn't text (images, archives, media, office files, databases...) gets no copy and a plain `note`. If the rest
@@ -2940,7 +2958,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   hours). Restore is crash-safe: it sets `restoring_at` before writing and `restored_at` only once every file is
   back; a restore cut short by a crash is cleared at start (`repair`) and can be done again. Python API:
   `async with app.snapshots.guard(roots, ctx, source=..., what=...)`, `await app.snapshots.restore(id)`,
-  `await app.snapshots.repair()`, `await app.snapshots.prune()`.
+  `await app.snapshots.repair()`, `await app.snapshots.prune()`; for one file `versions(path)`, `version_file(id, path)`
+  and `use_version(id, path)`.
 
 ### Subagents
 - Tools (plugin `subagents`):

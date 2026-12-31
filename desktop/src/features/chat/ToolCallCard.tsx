@@ -15,6 +15,7 @@ import { ShownCard } from './cards/ShownCard'
 import { TerminalCard } from './cards/TerminalCard'
 import { asHandOff, HandOffCard } from './HandOffCard'
 import { UndoCard } from './UndoCard'
+import { FileChip } from '../files/FileChip'
 import { IMAGE_FILE_RE, openOutputFile, outputPath } from './files'
 import { argsPreview, toolMeta, toolStatusLabel } from './toolMeta'
 
@@ -35,10 +36,11 @@ function GenericToolCard({
   const running = tool.status === 'running'
   const failed = tool.status === 'error'
   const denied = tool.status === 'denied'
-  const fileName = tool.status === 'awaiting_approval' && tool.name === 'file_write' && typeof tool.arguments?.name === 'string'
+  const fileName = tool.status === 'awaiting_approval' && (tool.name === 'file_write' || tool.name === 'document_create') && typeof tool.arguments?.name === 'string'
     ? tool.arguments.name.trim()
     : ''
-  const preview = fileName || argsPreview(tool.arguments)
+  // a document's text would fill the row; its name says enough
+  const preview = fileName || (tool.name === 'document_create' && typeof tool.arguments?.name === 'string' ? tool.arguments.name : argsPreview(tool.arguments))
   const hasResult = tool.result !== undefined && tool.result !== null && tool.result !== ''
   const handOff = asHandOff(tool.result)
   const label = fileName
@@ -171,8 +173,16 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
       <GenericToolCard tool={tool} approval={approval} onApprove={onApprove} problem={problem} />
       <DeviceMedia tool={tool} />
       {tool.name.startsWith('mcp_') && <McpApp tool={tool} />}
+      <MadeFile tool={tool} />
     </div>
   )
+}
+
+/** The file `document_create` or `file_write` made, to look at in one press (#183). */
+function MadeFile({ tool }: { tool: ToolCallView }) {
+  if ((tool.name !== 'document_create' && tool.name !== 'file_write') || tool.status !== 'done') return null
+  const res = asRecord<{ saved?: string }>(tool.result)
+  return res?.saved ? <FileChip name={res.saved} path={res.saved.replace(/\\/g, '/')} /> : null
 }
 
 /** `device_take_photo` / `device_capture_screen` results: show the picture and what Sentient saw. */

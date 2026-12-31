@@ -26,10 +26,11 @@ import { Alert, Badge, Button, EmptyState, JsonView, Markdown, Tooltip } from '@
 import { ActionPreview } from '@/features/chat/ActionPreview'
 import { AnswerSources } from '@/features/chat/AnswerSources'
 import { ContextGauge } from '@/features/chat/ContextMeter'
+import { openOutputFile } from '@/features/chat/files'
 import { MemorySources } from '@/features/chat/MemorySources'
 import { failedChecks, OutcomeChecks } from '@/features/chat/OutcomeChecks'
 import { useBootstrap } from '@/hooks/core'
-import { api, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
 import { useRetryRun } from '@/hooks/tasks'
 import { getBridge } from '@/lib/bridge'
 import type { AnswerSource, MemorySource, Run, Task, TaskRunResult, TryRunAction } from '@/lib/types'
@@ -495,7 +496,7 @@ export function RunResult({
                       <div className="truncate font-mono text-xs text-fg">{f.filename}</div>
                       {f.description && <div className="truncate text-2xs text-fg-subtle">{f.description}</div>}
                     </div>
-                    <Button size="xs" variant="ghost" onClick={() => open(api.files.contentUrl(f.filename))} rightIcon={<IconExternalLink size={12} />}>
+                    <Button size="xs" variant="ghost" onClick={() => void openOutputFile(f.filename, f.filename.replace(/\\/g, '/'))} rightIcon={<IconExternalLink size={12} />}>
                       Open
                     </Button>
                   </li>
