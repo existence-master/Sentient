@@ -156,6 +156,34 @@ async def test_a_cancelled_event_only_fires_a_task_that_names_it(make_app):
     assert started == ["On cancelled_event", "On any"]
 
 
+async def test_a_cancellation_the_user_made_fires_no_triggered_task(make_app):
+    """No task runs for a change the user made themselves, even one that names cancelled_event (#642)."""
+    app = await make_app(FakeProvider())
+    await app.tasks.repo.insert_task({
+        "name": "On cancel", "description": "", "priority": 1, "assignee": "ai", "enabled": True,
+        "plan": [{"tool": "files", "description": "x"}], "task_type": "triggered", "status": "active",
+        "schedule": {"type": "triggered", "source": "gcalendar", "event": "cancelled_event"},
+        "created_at": app.tasks.now_iso(), "updated_at": app.tasks.now_iso(),
+    })
+    started = []
+
+    async def start(task, **kwargs):
+        started.append(task["name"])
+        return "run"
+
+    app.tasks._start_run = start
+    own = {"id": "e1", "status": "cancelled", "own_change": True}
+    assert await app.tasks.handle_source_items(
+        {"source": "gcalendar", "event": "cancelled_event", "items": [own]}
+    ) == []
+    assert started == []
+    # Someone else's cancellation still fires it.
+    assert await app.tasks.handle_source_items(
+        {"source": "gcalendar", "event": "cancelled_event", "items": [{"id": "e2", "status": "cancelled"}]}
+    ) == ["run"]
+    assert started == ["On cancel"]
+
+
 async def test_triggered_task_matches_and_dedupes(make_app):
     refine = {
         "name": "Invoice alert", "description": "Log invoices", "priority": 1,

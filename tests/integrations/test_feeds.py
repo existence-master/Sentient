@@ -173,8 +173,9 @@ async def test_calendar_sync_token_new_updated_privacy_and_410(app, keychain):
     assert [t["event"] for t in triggers] == ["new_event", "updated_event"]
 
 
-async def test_cancelled_events_are_looked_up_and_the_users_own_are_left_out(app, keychain):
-    """Google promises only the id of a cancelled event (#574)."""
+async def test_cancelled_events_are_looked_up_and_the_users_own_are_marked(app, keychain):
+    """Google promises only the id of a cancelled event (#574). One the user cancelled or declined themselves still
+    comes through, marked ``own_change`` so the stored copy hears it without a suggestion (#642)."""
     mgr = app.integrations
     await connect_google(app, keychain, "gcalendar")
     now = datetime.now(UTC)
@@ -189,7 +190,12 @@ async def test_cancelled_events_are_looked_up_and_the_users_own_are_left_out(app
         async with app.bus.subscribe() as q:
             polled = await mgr.poll_source("gcalendar", None)
             events = source_items(drain(q))
-    assert [(i["id"], i["summary"], i["status"]) for i in polled] == [("e1", "Dentist", "cancelled"), ("e4", "", "cancelled")]
+    assert [(i["id"], i["summary"], i["status"], bool(i.get("own_change"))) for i in polled] == [
+        ("e1", "Dentist", "cancelled", False),
+        ("e4", "", "cancelled", False),
+        ("e2", "Dentist", "cancelled", True),
+        ("e3", "Dentist", "cancelled", True),
+    ]
     assert [b["event"] for b in events] == ["cancelled_event"]
 
 
@@ -291,14 +297,14 @@ async def test_calendar_feed_caps_bare_cancellation_lookups_per_check(app, keych
             s3_state = await mgr.feeds.state("gcalendar")
             emitted = [i["id"] for b in source_items(drain(q)) for i in b["items"]]
 
-    # Check 1: c1..c3 looked up (c2 is user's own -> 2 emitted), cursor stays at s1.
-    assert r1["emitted"] == 2 and s1_state["cursor"] == "s1"
+    # Check 1: c1..c3 looked up (c2 is the user's own, and still comes through marked), cursor stays at s1.
+    assert r1["emitted"] == 3 and s1_state["cursor"] == "s1"
     # Check 2: c4..c6 looked up (c1..c3 skipped with 0 extra requests), cursor still s1.
     assert r2["emitted"] == 3 and s2_state["cursor"] == "s1"
     # Check 3: c7 looked up, all done -> cursor advances to s2.
     assert r3["emitted"] == 1 and s3_state["cursor"] == "s2"
     assert lookup_hits == ["c1", "c2", "c3", "c4", "c5", "c6", "c7"]
-    assert emitted == ["c1", "c3", "c4", "c5", "c6", "c7"]
+    assert emitted == ["c1", "c2", "c3", "c4", "c5", "c6", "c7"]
 
 
 async def test_calendar_poll_caps_bare_cancellation_lookups(app, keychain, monkeypatch):

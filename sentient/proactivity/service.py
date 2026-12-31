@@ -418,6 +418,10 @@ class ProactiveEngine(Service):
             except Exception:  # the ones noted before it still have to be handled: they won't come again
                 log.exception("couldn't note %s item %s as seen", source, item.get("id"))
                 continue
+            if item.get("own_change"):
+                # The user cancelled or declined it themselves. The copy noted above is what takes the event off the
+                # upcoming list; there is nothing to say about a change they just made (#642).
+                continue
             fresh.append((item, item_ev))
         if not fresh:
             return 0

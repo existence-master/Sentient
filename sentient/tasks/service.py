@@ -1288,6 +1288,8 @@ class TaskService(Service):
         for item in data.get("items") or []:
             if not isinstance(item, dict):
                 continue
+            if item.get("own_change"):
+                continue  # the user's own change says nothing: no triggered task for it (#642)
             item_id = item.get("id")
             try:
                 run_ids += await self.handle_event(source, event, item, None if item_id is None else str(item_id))

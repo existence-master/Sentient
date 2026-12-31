@@ -322,3 +322,55 @@ async def test_upcoming_events_legacy_moved_then_cancelled_exception_does_not_hi
     assert [(e["summary"], e["start"]) for e in await pro._upcoming_events(jan11_now)] == [
         ("Standup", "2027-01-11T10:00:00+00:00")
     ]
+
+
+async def test_a_meeting_the_user_cancelled_leaves_the_upcoming_events_quietly(app, fake_tasks):
+    """The user's own cancellation takes the meeting off the upcoming list, and says nothing else (#642)."""
+    pro, llm = app.proactivity, app.fake
+    now = datetime(2027, 1, 4, 8, 0, tzinfo=UTC)
+    meeting = {
+        "id": "dentist", "summary": "Dentist", "status": "confirmed", "organizer_email": "me@example.com",
+        "start": "2027-01-04T10:00:00+00:00", "end": "2027-01-04T10:30:00+00:00",
+    }
+    own_cancel = {**meeting, "status": "cancelled", "own_change": True}
+    script_pipeline(llm, {"actionable": False})
+    assert await pro._process_batch("gcalendar", [meeting], event_type="new_event", now=now) == 1
+    assert [e["summary"] for e in await pro._upcoming_events(now)] == ["Dentist"]
+    notes = await app.notifications.list()
+    calls = len(llm.calls)
+
+    assert await pro._process_batch("gcalendar", [own_cancel], event_type="cancelled_event", now=now) == 0
+
+    assert await pro._upcoming_events(now) == []
+    assert len(llm.calls) == calls  # no model call for a change the user just made
+    assert await app.notifications.list() == notes
+    assert fake_tasks.events == []
+
+
+async def test_a_repeating_date_the_user_cancelled_leaves_its_series_alone(app):
+    """One date of a repeating meeting the user cancelled does not show, and the other dates still do (#642)."""
+    pro = app.proactivity
+    now = datetime(2027, 1, 4, 8, 0, tzinfo=UTC)
+    series = {
+        "id": "standup", "summary": "Standup", "status": "confirmed", "organizer_email": "jane@acme.com",
+        "start": "2027-01-04T10:00:00+00:00", "end": "2027-01-04T10:30:00+00:00",
+        "series_start": "2026-01-05T10:00:00+00:00", "series_end": "2026-01-05T10:30:00+00:00",
+        "recurrence": ["RRULE:FREQ=WEEKLY"],
+    }
+    # The user organized this one and cancelled the Jan 4 date: Google sends only the instance.
+    cancelled = {
+        "id": "standup_20270104T100000Z", "summary": "", "status": "cancelled", "own_change": True,
+        "recurring_event_id": "standup", "original_start": "2027-01-04T10:00:00Z",
+    }
+    app.config.proactivity.enabled = False
+    await pro._process_batch("gcalendar", [series], event_type="new_event", now=now)
+    assert [e["summary"] for e in await pro._upcoming_events(now)] == ["Standup"]
+
+    await pro._process_batch("gcalendar", [cancelled], event_type="cancelled_event", now=now)
+    assert await pro._upcoming_events(now) == []
+
+    # Next week's date is a separate occurrence and still shows.
+    jan11_now = datetime(2027, 1, 11, 8, 0, tzinfo=UTC)
+    next_week = {**series, "start": "2027-01-11T10:00:00+00:00", "end": "2027-01-11T10:30:00+00:00"}
+    await pro._process_batch("gcalendar", [next_week], event_type="updated_event", now=jan11_now)
+    assert [e["summary"] for e in await pro._upcoming_events(jan11_now)] == ["Standup"]
