@@ -4,6 +4,7 @@ averages, ``+ - * /``, percentages and references to cells of the same sheet. An
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 from collections.abc import Callable
@@ -87,7 +88,8 @@ class Sheet:
             if depth > MAX_DEPTH:
                 return False
             self._days[key] = False  # a formula that needs itself ends here
-            self._days[key] = _gives_day(value[1:], lambda ref: self.is_day(*cell(ref), depth + 1))
+            with contextlib.suppress(RecursionError):  # hundreds of brackets
+                self._days[key] = _gives_day(value[1:], lambda ref: self.is_day(*cell(ref), depth + 1))
         return self._days[key]
 
     def result(self, row: int, col: int) -> float | None:
@@ -125,8 +127,10 @@ class Sheet:
 
 
 _DAYS = {"DATE", "DATEVALUE", "EDATE", "EOMONTH", "NOW", "TODAY", "WORKDAY"}
-_LIKE_THEIRS = {"AVERAGE": 0, "IF": 1, "IFERROR": 0, "INDEX": 0, "LARGE": 0, "MAX": 0, "MAXIFS": 0, "MEDIAN": 0, "MIN": 0,
-                "MINIFS": 0, "SMALL": 0, "XLOOKUP": 2}  # the argument their result is like
+_ANY = slice(None)
+_FIRST = slice(1)
+_LIKE_THEIRS = {"AVERAGE": _ANY, "IF": slice(1, None), "IFERROR": _ANY, "INDEX": _FIRST, "LARGE": _FIRST, "MAX": _ANY, "MAXIFS": _FIRST,
+                "MEDIAN": _ANY, "MIN": _ANY, "MINIFS": _FIRST, "SMALL": _FIRST, "XLOOKUP": slice(2, 4)}  # the arguments a result is like
 _REF = r"\$?[A-Za-z]{1,3}\$?\d{1,7}"
 
 
@@ -146,7 +150,7 @@ def _split(text: str, signs: str) -> list[str]:
 
 
 def _gives_day(text: str, day_at: Callable[[str], bool]) -> bool:
-    if len(_split(text, "*/^&<>=%")) > 1:
+    if len(_split(text, "&<>=")) > 1:
         return False
     parts = ["+", *_split(text, "+-")]
     return sum(1 if sign == "+" else -1 for sign, part in zip(parts[::2], parts[1::2], strict=True) if _is_day(part.strip(), day_at)) == 1
@@ -161,9 +165,7 @@ def _is_day(part: str, day_at: Callable[[str], bool]) -> bool:
     name, inside = m[1].upper(), m[2]
     if not name:
         return _gives_day(inside, day_at)
-    arguments = _split(inside, ",;")[::2]
-    at = _LIKE_THEIRS.get(name, len(arguments))
-    return name in _DAYS or (at < len(arguments) and _gives_day(arguments[at], day_at))
+    return name in _DAYS or (name in _LIKE_THEIRS and any(_gives_day(a, day_at) for a in _split(inside, ",;")[::2][_LIKE_THEIRS[name]]))
 
 
 class _Reader:

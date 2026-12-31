@@ -173,6 +173,8 @@ async def test_old_days_and_results_too_large_for_a_cell(app):
     ("=A1", True), ("=A1+30", True), ("=30+A1", True), ("=A2-A1", False), ("=A2-A1+A1", True), ("=(A1+7)", True), ("=A1*2", False),
     ("=TODAY()-7", True), ("=TODAY()-A1", False), ("=MAX(A1:A2)", True), ("=COUNT(A1:A2)", False), ("=IF(A1>A2, 1, 0)", False),
     ("=IF(A1>A2; A1; A2)", True), ("=B1", True), ("=B2+1", False), ("=YEAR(A1)", False), ("=C9", False), ('="A1"', False), ("=((", False),
+    ("=A1+7*2", True), ("=7*2+A1", True), ("=A1*2+7", False), ("=MAX(0, A1)", True), ('=IF(A1>A2, "", A2)', True), ("=IFERROR(B2, A1)", True),
+    ("=A1&A2", False), ("=" + "(" * 480 + "A1" + ")" * 480, False),
 ])
 def test_which_formulas_give_a_day(text, day):
     cells = {(0, 0): date(2027, 4, 1), (1, 0): date(2027, 5, 1), (0, 1): "=A2+1", (1, 1): "=B1-A1", (0, 2): text, (8, 2): "=C9"}
