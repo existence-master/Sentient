@@ -42,7 +42,7 @@ import logging
 import re
 import sqlite3
 from collections.abc import Collection, Mapping
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from sentient.agent.loop import LoopResult
@@ -129,6 +129,44 @@ def _to_utc_iso(value: Any) -> str | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
+    return _iso(dt)
+
+
+_INSTANCE_SLOT_RE = re.compile(r"^.+_(\d{8})(?:T(\d{6})Z)?$")
+
+
+def _slot_from_instance_id(item_id: Any) -> str | None:
+    """Extract the original occurrence slot from a Google instance id like ``<series>_20270104T100000Z`` or ``<series>_20270104``."""
+    if not isinstance(item_id, str):
+        return None
+    m = _INSTANCE_SLOT_RE.match(item_id)
+    if not m:
+        return None
+    day, clock = m.group(1), m.group(2)
+    try:
+        if clock is None:
+            return f"date:{date.fromisoformat(f'{day[:4]}-{day[4:6]}-{day[6:8]}').isoformat()}"
+        dt = datetime.strptime(f"{day}T{clock}", "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
+        return _iso(dt)
+    except ValueError:
+        return None
+
+
+def _event_slot_key(value: Any, tz: Any = UTC) -> str | None:
+    """Canonical slot key for matching a repeating series occurrence against an exception's ``original_start``."""
+    if isinstance(value, dict):
+        value = value.get("dateTime") or value.get("date")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return f"date:{text}"
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz)
     return _iso(dt)
 
 
@@ -2016,22 +2054,49 @@ class ProactiveEngine(Service):
         return int(row["n"]) if row else 0
 
     async def _upcoming_events(self, now: datetime, hours: int = 12, limit: int = 8) -> list[dict]:
+        tz = resolve_tz(self.app.config.assistant.timezone)
         rows = await self.app.store.fetchall(
-            "SELECT item FROM proactive_seen WHERE source = 'gcalendar' AND starts_at >= ? AND starts_at <= ? ORDER BY starts_at LIMIT ?",
-            (_iso(now), _iso(now + timedelta(hours=hours)), limit),
+            "SELECT item FROM proactive_seen WHERE source = 'gcalendar' AND starts_at >= ? AND starts_at <= ? ORDER BY starts_at",
+            (_iso(now), _iso(now + timedelta(hours=hours))),
         )
-        upcoming = []
+        candidates: list[dict] = []
         for r in rows:
             with contextlib.suppress(Exception):
                 it = json.loads(r["item"])
-                if str(it.get("status", "")).lower() != "cancelled":
-                    keys = ("summary", "start", "end", "all_day", "location", "attendees", "meet_link")
-                    ev = {k: it.get(k) for k in keys if it.get(k)}
-                    if isinstance(ev.get("attendees"), list):
-                        ev["attendees"] = [
-                            (a.get("email") if isinstance(a, dict) else str(a)) for a in ev["attendees"][:6]
-                        ]
-                    upcoming.append(ev)
+                if isinstance(it, dict) and str(it.get("status", "")).lower() != "cancelled":
+                    candidates.append(it)
+        series_ids = {str(it["id"]) for it in candidates if it.get("id") and not it.get("recurring_event_id")}
+        overridden: set[tuple[str, str]] = set()
+        if series_ids:
+            exc_rows = await self.app.store.fetchall(
+                "SELECT item FROM proactive_seen WHERE source = 'gcalendar' AND item LIKE '%\"recurring_event_id\"%'"
+            )
+            for r in exc_rows:
+                with contextlib.suppress(Exception):
+                    ex = json.loads(r["item"])
+                    if not isinstance(ex, dict):
+                        continue
+                    rid = ex.get("recurring_event_id")
+                    if not rid or str(rid) not in series_ids:
+                        continue
+                    slot = _event_slot_key(ex.get("original_start"), tz) or _slot_from_instance_id(ex.get("id"))
+                    if slot is not None:
+                        overridden.add((str(rid), slot))
+        upcoming = []
+        for it in candidates:
+            if it.get("id") and not it.get("recurring_event_id"):
+                slot = _event_slot_key(it.get("start"), tz)
+                if slot is not None and (str(it["id"]), slot) in overridden:
+                    continue
+            keys = ("summary", "start", "end", "all_day", "location", "attendees", "meet_link")
+            ev = {k: it.get(k) for k in keys if it.get(k)}
+            if isinstance(ev.get("attendees"), list):
+                ev["attendees"] = [
+                    (a.get("email") if isinstance(a, dict) else str(a)) for a in ev["attendees"][:6]
+                ]
+            upcoming.append(ev)
+            if len(upcoming) >= limit:
+                break
         return upcoming
 
     async def heartbeat(self, now: datetime | None = None) -> dict | None:
