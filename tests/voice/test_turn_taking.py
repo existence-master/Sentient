@@ -424,3 +424,21 @@ def test_a_new_start_does_not_leave_the_reply_before_it_sounding(voice_client):
         _speak(ws, ms=400, tail_ms=900)
         heard = collect_until(ws, lambda m: m["type"] in ("transcript", "done"))[-1]
     assert heard["text"] == "yeah"
+
+
+@pytest.mark.parametrize("running", [True, False])
+async def test_a_new_start_forgets_only_a_reply_it_cut_off(config, isolated_home, running):
+    core = SentientApp(config, llm=FakeProvider(replies=["Hello."]), db_path=isolated_home / "voice.db", enable_background=False)
+    await core.store.open()
+
+    async def nowhere(_):
+        pass
+
+    session = VoiceSession(core.voice, nowhere, nowhere)
+    session._turn = asyncio.create_task(asyncio.sleep(30 if running else 0))
+    await asyncio.sleep(0.01)
+    session._spoken.add("Shall I send it to Priya?", 20.0, time.monotonic())
+    session.state = "listening"  # it waits for a yes while the question is still playing
+    await session.start({"type": "start", "sample_rate": 16000})
+    await core.store.close()
+    assert session._spoken.playing(time.monotonic()) is not running

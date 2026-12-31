@@ -272,12 +272,11 @@ class VoiceSession:
         self._judging = None
         for t in list(self._stop_side):
             t.cancel()
+        running = self._turn is not None and not self._turn.done()  # another cancel can clear it while this one waits
         async with self._replacing:
-            if self._turn is not None:
-                speaking = self.state == "speaking"
-                await self._cancel_turn()
-                if speaking:  # the client is told, and goes quiet
-                    self._spoken.stop(time.monotonic())
+            await self._cancel_turn()
+            if running:  # the client drops that reply; one that had ended may still be playing
+                self._spoken.stop(time.monotonic())
         self._cancel_follow_up()
         self._close_wake()
         try:
