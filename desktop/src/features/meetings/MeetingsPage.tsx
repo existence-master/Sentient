@@ -214,7 +214,7 @@ function MeetingView({ id }: { id: string }) {
     )
 
   const busy = BUSY[m.status]
-  const notes = m.status !== 'recording' && (m.summary || m.decisions.length || m.actions.length)
+  const notes = m.status !== 'recording' && !!(m.summary || m.decisions.length || m.actions.length)
   return (
     <article className="mx-auto max-w-3xl space-y-6 px-8 py-6">
       <header className="flex items-start gap-2">

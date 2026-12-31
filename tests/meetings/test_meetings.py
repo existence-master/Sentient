@@ -514,3 +514,49 @@ def test_an_odd_answer_from_the_model_is_not_an_error():
     assert notes.read_part("nonsense", "x")["actions"] == []
     got = notes.read_part({"actions": ["send the contract", 5, None], "decisions": "no"}, "send the contract", "Maya Rao")
     assert [a["what"] for a in got["actions"]] == ["send the contract"] and got["decisions"] == []
+
+
+async def _stopped(app, said: list[tuple[str, str]]) -> str:
+    mid = notes.new_id()
+    await app.store.execute(
+        "INSERT INTO meetings(id, title, named, status, started_at, ended_at, others) VALUES(?,?,?,?,?,?,?)",
+        (mid, "", 0, "stopped", "2026-01-01T10:00:00+00:00", "2026-01-01T10:05:00+00:00", 1))
+    for i, (track, text) in enumerate(said):
+        await app.store.execute("INSERT INTO meeting_lines(meeting_id, track, at_ms, end_ms, text) VALUES(?,?,?,?,?)",
+                                (mid, track, i * 5000, i * 5000 + 2000, text))
+    return mid
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ("Send the contract to Alice for review", "Send the contract to Bob for review", False),
+    ("Send 2 laptops to the office", "Send 3 laptops to the office", False),
+    ("Tell the client about the delay", "Don't tell the client about the delay", False),
+    ("Alice sends the list to Bob", "Bob sends the list to Alice", False),
+    ("Send the price list", "Send price list.", True),
+])
+def test_only_the_same_words_make_the_same_item(a, b, same):
+    assert notes.same_item(a, b) is same
+    assert len(notes._unique_decisions([a, b])) == (1 if same else 2)
+
+
+async def test_a_task_stays_linked_when_the_action_is_worded_a_little_differently(app):
+    mid = await _stopped(app, [("you", "I will send the price list to Alice.")])
+    await app.meetings._set(mid, actions=json.dumps(
+        [{"id": "a1", "what": "Send the price list to Alice", "who": "You", "due": "", "task_id": "t1"}]))
+    for what, task in (("Send price list to Alice.", "t1"), ("Send the price list to Bob", None)):
+        app.fake.json_replies[:] = [{"title": "Prices", "summary": "The price list.", "actions": [{"what": what, "who": "You"}]}]
+        await app.meetings._write_notes(mid)
+        assert [a["task_id"] for a in (await app.meetings.get(mid))["actions"]] == [task]
+
+
+async def test_search_finds_words_in_any_script(app):
+    mid = await _stopped(app, [("others", "\u6211\u4eec\u4eca\u5929\u8ba8\u8bba\u4e86\u5408\u540c\u7684\u4ef7\u683c")])
+    await _stopped(app, [("others", "The weather is nice.")])
+    assert [m["id"] for m in await app.meetings.search("\u5408\u540c")] == [mid]
+    assert await app.meetings.search("\u9884\u7b97") == []
+
+
+async def test_speech_lost_after_the_engine_ended_it_is_counted(app):
+    mid = await _stopped(app, [("you", "Hello there everybody.")])
+    await app.meetings.end(mid, missed_ms=4000)
+    assert (await app.meetings.get(mid))["missed_seconds"] == 4

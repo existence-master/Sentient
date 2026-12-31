@@ -30,6 +30,7 @@ export function RecordingBar() {
   const id = useRecorder((s) => s.id)
   const startedAt = useRecorder((s) => s.startedAt)
   const stopping = useRecorder((s) => s.stopping)
+  const problem = useRecorder((s) => s.problem)
   const navigate = useNavigate()
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
@@ -38,6 +39,11 @@ export function RecordingBar() {
     const t = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(t)
   }, [id])
+  useEffect(() => {
+    if (!problem) return
+    toast.warning('The recording ended', { description: problem })
+    useRecorder.setState({ problem: null })
+  }, [problem])
   if (!id) return null
 
   const stop = () =>
@@ -46,7 +52,7 @@ export function RecordingBar() {
       .catch((err) => toast.error("Couldn't end the recording", { description: errorMessage(err) }))
 
   return (
-    <div role="status" className="flex shrink-0 items-center gap-3 border-b border-danger/20 bg-danger/8 px-4 py-2 text-sm">
+    <div role="status" data-own-keys className="flex shrink-0 items-center gap-3 border-b border-danger/20 bg-danger/8 px-4 py-2 text-sm">
       <span className="size-2.5 shrink-0 animate-pulse rounded-full bg-danger" />
       <button type="button" className="font-medium text-fg hover:underline" onClick={() => navigate(`/meetings/${id}`)}>
         Recording a meeting

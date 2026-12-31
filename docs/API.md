@@ -4441,8 +4441,9 @@ written to disk. After the recording the `primary` model writes the notes.
   `at_ms` is where the piece starts in the meeting. At most one minute at once (413). 409 when this meeting is not being
   recorded (any more): the client turns its microphone off. A piece with the same `at_ms` as the one before it is the same
   piece sent again, and is ignored.
-- `POST /api/meetings/{id}/stop` `{missed_ms?}` → MeetingDetail. `missed_ms`: sound the client recorded and couldn't
-  deliver; it counts in `missed_seconds`. Not an error when it already ended.
+- `POST /api/meetings/{id}/stop` `{missed_ms?}` → MeetingDetail. `missed_ms`: speech the client recorded and couldn't
+  deliver; it counts in `missed_seconds`. Not an error when it already ended: `missed_ms` still counts then (the client's
+  last seconds, when the engine ended the recording).
 - `GET /api/meetings/{id}` → MeetingDetail. `PATCH` `{title}` renames it (the notes keep that name). `DELETE` →
   `{removed: true}`, also while it is recorded.
 - `POST /api/meetings/{id}/notes` → 202 MeetingDetail: write the notes again from the transcript. 409 while busy.

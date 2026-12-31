@@ -23,7 +23,6 @@ from typing import Any, Literal
 from sentient.llm.jobs import detached
 from sentient.llm.provider import PlainProviderError
 from sentient.meetings import notes
-from sentient.memory.facts import keyword_tokens
 from sentient.services import Service, cancel_tasks
 from sentient.store.db import new_id, now_iso
 from sentient.voice.base import VoiceError
@@ -276,8 +275,9 @@ class MeetingService(Service):
         """Turn the microphone off, then write down the rest and the notes in the background. ``missed_ms``: sound the
         client recorded and could not deliver."""
         rec = self.recording
-        if rec is None or rec.id != meeting_id:
-            return  # already ended: pressing Stop twice is not an error
+        if rec is None or rec.id != meeting_id:  # already ended: pressing Stop twice is not an error
+            await self._add_missed(meeting_id, missed_ms)  # the last seconds, when it ended without the client
+            return
         self.recording = None
         self.app.sensors.end(self._sensor(meeting_id))
         for track in TRACKS:
@@ -286,10 +286,14 @@ class MeetingService(Service):
         # before the first await, so Stop everything and Remove find the worker whenever they come
         self._work(meeting_id, self._finish(rec), rec.worker)
         await self._set(meeting_id, status="transcribing", ended_at=now_iso(), **({"error": error} if error else {}))
-        if missed_ms > 0:
-            await self.app.store.execute("UPDATE meetings SET missed_ms = missed_ms + ? WHERE id=?", (missed_ms, meeting_id))
+        await self._add_missed(meeting_id, missed_ms)
         rec.ended.set()  # only now: the device may hang up at once, and the rest must be on its way by then
         await self._apply_visibility()
+
+    async def _add_missed(self, meeting_id: str, ms: int) -> None:
+        if ms > 0:
+            await self.app.store.execute("UPDATE meetings SET missed_ms = missed_ms + ? WHERE id=?", (ms, meeting_id))
+            self._publish(meeting_id)
 
     def _work(self, meeting_id: str, coro: Coroutine[Any, Any, None], worker: asyncio.Task | None = None) -> None:
         task = asyncio.create_task(coro, name=f"meetings:finish:{meeting_id}", context=detached("background", requested=True))
@@ -337,22 +341,24 @@ class MeetingService(Service):
                 "The model's answer couldn't be used." if isinstance(exc, notes.UnusableAnswer) else "The model didn't answer.")
             await self._set(meeting_id, status="stopped", error=f"The notes couldn't be written. {why}")
             return
-        row = await self._row(meeting_id)
-        if row is None:  # deleted while the model wrote
-            return
-        # a task already made from an action item stays linked when the notes are written again
-        before = json.loads(row["actions"])
-        for action in found["actions"]:
-            for old in before:
-                if all(old[k] == action[k] for k in ("what", "who", "due")):
-                    action.update(id=old["id"], task_id=old["task_id"])
-                    before.remove(old)
-                    break
-        title = row["title"] if row["named"] else found["title"]
-        await self._set(
-            meeting_id, status="ready", title=title, summary=found["summary"],
-            decisions=json.dumps(found["decisions"]), actions=json.dumps(found["actions"]),
-        )
+        async with self._making_task:  # a task made right now must not lose its link to these new notes
+            row = await self._row(meeting_id)
+            if row is None:  # deleted while the model wrote
+                return
+            # a task already made from an action item stays linked when the notes are written again
+            before = json.loads(row["actions"])
+            for same in (lambda new, old: new["what"] == old["what"], lambda new, old: notes.same_item(new["what"], old["what"])):
+                for action in found["actions"]:
+                    old = None if action["task_id"] else next(
+                        (o for o in before if same(action, o) and o["who"] == action["who"] and o["due"] == action["due"]), None)
+                    if old is not None:
+                        action.update(id=old["id"], task_id=old["task_id"])
+                        before.remove(old)
+            title = row["title"] if row["named"] else found["title"]
+            await self._set(
+                meeting_id, status="ready", title=title, summary=found["summary"],
+                decisions=json.dumps(found["decisions"]), actions=json.dumps(found["actions"]),
+            )
         count = len(found["actions"])
         todo = f" {count} action item{'s' if count != 1 else ''} to look at." if count else ""
         await self.app.notify(
@@ -464,7 +470,7 @@ class MeetingService(Service):
 
     async def search(self, query: str, limit: int = 5) -> list[dict]:
         """Meetings that mention the words of ``query``, best first; the newest ones when it names nothing."""
-        tokens = keyword_tokens(query, limit=None)
+        tokens = notes.search_terms(query)
         found = []
         for row in await self.app.store.fetchall("SELECT * FROM meetings WHERE status != 'recording' ORDER BY started_at DESC"):
             meeting = self._public(dict(row))

@@ -113,6 +113,8 @@ export function VoiceMode() {
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return
+      // Space presses the button that has focus there (Stop recording)
+      if (e.target instanceof Element && e.target.closest('[data-own-keys]')) return
       if (e.code === 'Space') {
         e.preventDefault()
         if (!e.repeat) voice.pttDown()
