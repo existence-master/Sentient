@@ -4393,6 +4393,9 @@ written to disk. After the recording the `primary` model writes the notes.
   text), `summarizing` (the model writes), `ready`, or `stopped` (no notes; `error` says why in a plain sentence and the
   transcript so far is kept). `others: false`: only the microphone was recorded. `missed_seconds`: speech that could
   not be turned into text.
+  With one microphone it heard everybody, so who said a line isn't known: the lines have no speaker for the model and on
+  screen, and an action is the user's only when a line about it says
+  their name.
 - **MeetingAction** `{what, who, due, task_id}`. `who` is `"You"`, a name that was said, or empty; `due` is the day or time
   that was said, or empty. Checked in code: an action item or decision that shares fewer than half of its words with the
   transcript is dropped, and a name or date nobody said is emptied.

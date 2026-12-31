@@ -314,6 +314,25 @@ async def test_a_long_meeting_is_read_in_parts_and_loses_no_action_item(config):
     assert found["summary"] == "All of it." and [a["who"] for a in found["actions"]] == ["Priya", "Omar"]
 
 
+async def test_with_one_microphone_nobodys_promise_is_put_on_the_user(app):
+    hears(app, "I will send the price list on Friday.", "Maya, can you book the room?")
+    app.fake.json_replies.append({"title": "Prices", "summary": "Prices.", "actions": [
+        {"what": "Send the price list", "who": "You", "due": "Friday"}, {"what": "Book the room", "who": "Priya"}]})
+    mid = (await app.meetings.begin(others=False))["id"]
+    for at in (0, 3000):
+        await app.meetings.add_audio(mid, "you", at, tone(1000) + quiet(1500))
+    await app.meetings.end(mid)
+    meeting = await settled(app, mid)
+    assert [(a["what"], a["who"]) for a in meeting["actions"]] == [("Send the price list", ""), ("Book the room", "")]
+    asked = str(next(c for c in app.fake.calls if c.get("json"))["messages"])
+    assert "One microphone" in asked and "You:" not in asked and "Others:" not in asked
+    assert (await app.meetings.search("price"))[0]["said"] == "I will send the price list on Friday."
+    said = "Maya, can you book the room?"
+    book = {"actions": [{"what": "Book the room", "who": "You"}]}
+    assert notes.read_part(book, said, "Maya Rao", others=False)["actions"][0]["who"] == "You"
+    assert notes.read_part(book, "Can you book the room?", "Maya Rao", others=False)["actions"][0]["who"] == ""
+
+
 @pytest.mark.parametrize("item, said, ok", [
     ("Send the contract", "I will be sending the contract tonight", True),
     ("Buy a boat", "I will be sending the contract tonight", False),

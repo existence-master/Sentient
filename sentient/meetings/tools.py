@@ -39,14 +39,14 @@ async def meeting_search(ctx: ToolContext, query: str = "", limit: int = 5) -> d
 @tool("meeting_read", risk=Risk.read, untrusted_output=True)
 async def meeting_read(ctx: ToolContext, meeting_id: str, offset: int = 0) -> dict:
     """Read what was said in one recorded meeting. `meeting_id` is the `id` from meeting_search. "You" is the user,
-    "Others" is everyone else. A long one comes in parts: when `more` is true, call again with offset = `next_offset`."""
+    "Others" is everyone else; without them, one microphone heard everybody and who said a line isn't known. A long one comes in parts: when `more` is true, call again with offset = `next_offset`."""
     svc = _service(ctx)
     if svc is None:
         return {"error": "Looking up meetings isn't available right now."}
     meeting = await svc.get(meeting_id)
     if meeting is None or meeting["status"] == "recording":
         return {"error": "There is no such meeting. Use the `id` a meeting_search result gave."}
-    text = notes.as_text(meeting["lines"])
+    text = notes.as_text(meeting["lines"], meeting["others"])
     offset = max(0, int(offset or 0))
     end = offset + max(1000, part_budget(ctx) - 600)
     out = {"title": meeting["title"] or "Untitled meeting", "date": meeting["started_at"], "text": text[offset:end]}

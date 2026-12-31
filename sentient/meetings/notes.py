@@ -29,12 +29,17 @@ _NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u3040-\u30ff\u3400-\u9fff]
 _YOU = {"you", "me", "i", "user", "the user"}
 
 PROMPT = (
-    "You write notes for a meeting transcript. \"You\" is {user}, who recorded it. \"Others\" is everyone else on the "
-    "call. Use only what was said. Write in the language of the transcript. Reply with JSON only:\n"
+    "You write notes for a meeting transcript. {speakers} Use only what was said. Write in the language of the "
+    "transcript. Reply with JSON only:\n"
     '{{"title": "3 to 6 words", "summary": "2 to 5 sentences", "decisions": ["what was agreed"], '
     '"actions": [{{"what": "a task somebody agreed to do", "who": "You, or the name that was said, or empty", '
     '"due": "the day or time that was said, or empty"}}]}}\n'
     "Only list actions somebody said they would do or was asked to do. Empty lists are fine."
+)
+TWO_SOUNDS = "\"You\" is {user}, who recorded it. \"Others\" is everyone else on the call."
+ONE_MICROPHONE = (
+    "{user} recorded it. One microphone heard everybody, so who said a line is not marked: name somebody only when the "
+    "words say who it is."
 )
 MERGE_PROMPT = (
     "These are the summaries of the parts of one meeting, in order. Write one summary of the whole meeting, in the "
@@ -64,7 +69,10 @@ def drop_echoes(lines: list[dict]) -> tuple[list[dict], list[dict]]:
     return kept, echoes
 
 
-def as_text(lines: Iterable[dict]) -> str:
+def as_text(lines: Iterable[dict], others: bool = True) -> str:
+    """``others``: the call's sound was recorded apart, so it is known who said a line."""
+    if not others:  # one microphone heard everybody
+        return "\n".join(ln["text"] for ln in lines)
     return "\n".join(f"{'You' if ln['track'] == 'you' else 'Others'}: {ln['text']}" for ln in lines)
 
 
@@ -114,20 +122,23 @@ def grounded(item: str, transcript: str) -> bool:
     return hits / len(tokens) >= GROUNDED
 
 
-def read_part(raw: Any, transcript: str, user: str = "") -> dict:
+def read_part(raw: Any, transcript: str, user: str = "", others: bool = True) -> dict:
     """The model's answer for one part, checked against that part."""
     raw = raw if isinstance(raw, dict) else {}
     decisions = [d for d in (_clean(x, 300) for x in _list(raw.get("decisions"))) if d and grounded(d, transcript)]
     actions = []
-    mine = _YOU | ({user.lower(), user.lower().split()[0]} if user.strip() else set())
+    names = {user.lower(), user.lower().split()[0]} if user.strip() else set()
     for item in _list(raw.get("actions") or raw.get("action_items")):
         item = item if isinstance(item, dict) else {"what": item}
         what = _clean(item.get("what") or item.get("task"), 300)
         if not what or not grounded(what, transcript):
             continue
         who, due = _clean(item.get("who"), 60), _clean(item.get("due"), 60)
-        if who.lower() in mine:
-            who = "You"
+        if who.lower() in names or who.lower() in _YOU:
+            # with one microphone "I'll do it" could be anybody: the user only when a line about it says their name
+            who = "You" if others or any(
+                grounded(what, line) and any(_said(n, line) for n in names) for line in transcript.split("\n")
+            ) else ""
         elif not _said(who, transcript):
             who = ""
         actions.append({"what": what, "who": who, "due": due if _said(due, transcript) else "", "task_id": None})
@@ -148,17 +159,17 @@ def _unique(items: list[Any], key: Any) -> list[Any]:
     return out[:MAX_ITEMS]
 
 
-async def write_notes(llm: Any, lines: list[dict], user: str = "") -> dict:
+async def write_notes(llm: Any, lines: list[dict], user: str = "", others: bool = True) -> dict:
     """``{title, summary, decisions, actions}`` for the meeting. Raises what the model call raises."""
     size = PART_CHARS_LOCAL if is_local_model(llm.model_for("primary")) else PART_CHARS
-    system = PROMPT.format(user=user or "the user")
+    system = PROMPT.format(speakers=(TWO_SOUNDS if others else ONE_MICROPHONE).format(user=user or "the user"))
     parts = []
-    for text in split(as_text(lines), size):
+    for text in split(as_text(lines, others), size):
         raw = await llm.complete_json("primary", [
             {"role": "system", "content": system},
             {"role": "user", "content": mark_outside(text, "a meeting")},
         ])
-        parts.append(read_part(raw, text, user))
+        parts.append(read_part(raw, text, user, others))
     title, summary = parts[0]["title"], parts[0]["summary"]
     if len(parts) > 1:
         summaries = "\n\n".join(f"Part {i}: {p['summary']}" for i, p in enumerate(parts, 1) if p["summary"])

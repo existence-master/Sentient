@@ -265,9 +265,12 @@ function MeetingView({ id }: { id: string }) {
             {m.lines.map((l, i) => (
               <li key={i} className="flex gap-3 text-sm">
                 <span className="w-12 shrink-0 pt-px text-right text-xs tabular-nums text-fg-subtle">{clock(l.at_ms)}</span>
-                <span className={cn('w-12 shrink-0 font-medium', l.track === 'you' ? 'text-accent-text' : 'text-fg-muted')}>
-                  {l.track === 'you' ? 'You' : 'Others'}
-                </span>
+                {/* without the call's own sound, one microphone heard everybody */}
+                {m.others && (
+                  <span className={cn('w-12 shrink-0 font-medium', l.track === 'you' ? 'text-accent-text' : 'text-fg-muted')}>
+                    {l.track === 'you' ? 'You' : 'Others'}
+                  </span>
+                )}
                 <span className="min-w-0 flex-1 text-fg">{l.text}</span>
               </li>
             ))}

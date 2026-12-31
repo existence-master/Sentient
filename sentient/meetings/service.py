@@ -288,7 +288,7 @@ class MeetingService(Service):
             return
         await self._set(meeting_id, status="summarizing")
         try:
-            found = await notes.write_notes(self.app.llm, lines, self.app.config.assistant.user_name)
+            found = await notes.write_notes(self.app.llm, lines, self.app.config.assistant.user_name, bool(row["others"]))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -413,7 +413,7 @@ class MeetingService(Service):
             hits = [t for t in tokens if t in text]
             if hits or not tokens:
                 said = [ln for ln in lines if any(t in ln["text"].lower() for t in hits)]
-                found.append((len(hits), {**meeting, "said": notes.as_text(said[:6])}))
+                found.append((len(hits), {**meeting, "said": notes.as_text(said[:6], meeting["others"])}))
         found.sort(key=lambda x: -x[0])  # stable: newest first among equals
         return [m for _, m in found[:limit]]
 
