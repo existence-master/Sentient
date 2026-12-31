@@ -31,6 +31,9 @@ async def meeting_search(ctx: ToolContext, query: str = "", limit: int = 5) -> d
             "id": m["id"], "title": m["title"] or "Untitled meeting", "date": m["started_at"], "summary": m["summary"],
             "decisions": m["decisions"],
             "actions": [{k: a[k] for k in ("what", "who", "due") if a[k]} for a in m["actions"]], "said": m["said"],
+            # else the model hands every action without a name to the user
+            **({} if m["others"] else {"note": "One microphone heard everybody: who has to do an action without `who` "
+                                               "is not known. Say so instead of guessing."}),
         }
         for m in found
     ]}

@@ -484,6 +484,12 @@ async def test_with_one_microphone_nobodys_promise_is_put_on_the_user(app):
     asked = str(next(c for c in app.fake.calls if c.get("json"))["messages"])
     assert "One microphone" in asked and "You:" not in asked and "Others:" not in asked
     assert (await app.meetings.search("price"))[0]["said"] == "I will send the price list on Friday."
+    from types import SimpleNamespace
+
+    from sentient.meetings.tools import meeting_search
+    ctx = SimpleNamespace(extra={"app": app}, result_limit=4000, config=app.config)
+    [result] = (await getattr(meeting_search, "fn", meeting_search)(ctx, "price"))["meetings"]
+    assert "not known" in result["note"]
     said = "Maya, can you book the room?"
     book = {"actions": [{"what": "Book the room", "who": "You"}]}
     assert notes.read_part(book, said, "Maya Rao", others=False)["actions"][0]["who"] == "You"
