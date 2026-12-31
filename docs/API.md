@@ -4543,8 +4543,8 @@ Small pages in the chat: ones the assistant writes (`show_card`) and the pages M
   network, no forms that send, no WebRTC (`Connection-Allowlist`; Chromium has no other rule for it). `connect` and `resources` open single web addresses (`https:`, for `connect`
   also `wss:`) for an MCP App that asks for them; an address on this computer or the home network, or one that is not a
   plain host, is left out. The page posts `{sentientFrame: "ready"}` to the window, takes `{sentientPage: html}` once and
-  becomes that page. No frame can go to another address: one that tries posts `{sentientFrame:
-  "leaving"}` and is closed, unless `"stayed"` follows (a form that may not send).
+  becomes that page. No frame can go to another address. After a load, or `{sentientFrame: "leaving"}`, the window
+  asks `{sentientPing: true}` a few times and closes a frame that stops answering `{sentientFrame: "here"}`.
 - **`show_card(title, html)`** (plugin `cards`, risk `read`, internal): only in a chat in the window, at most 200,000
   characters. The call waits up to 8 seconds for the window to run the card: `{shown: true}`, `{error}` with the script
   errors (the user doesn't see that card), or `{shown: true, note}` when no window ran it. A static diagram is turned down

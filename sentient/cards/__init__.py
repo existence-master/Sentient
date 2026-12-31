@@ -25,16 +25,18 @@ _DOMAIN = re.compile(r"(https|wss)://(\*\.)?([a-z0-9-]+\.)+[a-z][a-z0-9-]*(:\d{1
 _LOCAL = re.compile(r"\.(local|localhost|internal|lan|home|arpa)(:\d+)?$", re.I)
 
 # Waits for the window to hand over the page, once. ``document.open`` keeps the page's headers. A page that goes to another
-# address is stopped, and the window closes it unless it says it stayed (a form that may not send).
+# address is stopped and leaves an empty frame, so the window asks now and then whether this one is still here.
 FRAME = """<!doctype html><meta charset="utf-8"><script>
 addEventListener('message', function take(e) {
   if (e.source !== parent || !e.data || typeof e.data.sentientPage !== 'string') return;
   removeEventListener('message', take);
   document.open(); document.write(e.data.sentientPage); document.close();
-  addEventListener('beforeunload', () => {
-    parent.postMessage({sentientFrame: 'leaving'}, '*');
-    setTimeout(() => parent.postMessage({sentientFrame: 'stayed'}, '*'), 1000);
+  addEventListener('message', (e) => {
+    if (e.source !== parent || !e.data || !e.data.sentientPing) return;
+    e.stopImmediatePropagation();
+    parent.postMessage({sentientFrame: 'here'}, '*');
   });
+  addEventListener('beforeunload', () => parent.postMessage({sentientFrame: 'leaving'}, '*'));
 });
 parent.postMessage({sentientFrame: 'ready'}, '*');
 </script>"""

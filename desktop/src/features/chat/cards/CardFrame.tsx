@@ -36,26 +36,39 @@ export function CardFrame({
   // Another origin on purpose, so "*": what is sent is the page itself, its own arguments and its own results.
   const post = (message: object) => frame.current?.contentWindow?.postMessage(message, '*')
   useImperativeHandle(ref, () => ({ post }), [])
+  const watch = useRef(() => {})
   useEffect(() => {
     let given = false
-    let leaving: ReturnType<typeof setTimeout> | undefined
+    let asking: ReturnType<typeof setInterval> | undefined
+    let missed = 0
+    // Asks for ten seconds whether the page is still there. It counts questions, not time: a hidden window's timers are slow.
+    watch.current = () => {
+      if (!given) return
+      clearInterval(asking)
+      let asked = missed = 0
+      asking = setInterval(() => {
+        if (missed >= 4) {
+          setLeft(true)
+          now.current.onLeft?.()
+        }
+        if (missed >= 4 || asked >= 10) return clearInterval(asking)
+        asked++
+        missed++
+        post({ sentientPing: true })
+      }, 1000)
+    }
     const listen = (e: MessageEvent) => {
       if (!frame.current || e.source !== frame.current.contentWindow) return
       if (e.data?.sentientFrame === 'ready') {
         if (!given) post({ sentientPage: now.current.page })
         given = true
-      } else if (e.data?.sentientFrame === 'leaving') {
-        clearTimeout(leaving)
-        leaving = setTimeout(() => {
-          setLeft(true)
-          now.current.onLeft?.()
-        }, 2500)
-      } else if (e.data?.sentientFrame === 'stayed') clearTimeout(leaving)
+      } else if (e.data?.sentientFrame === 'leaving') watch.current()
+      else if (e.data?.sentientFrame === 'here') missed = 0
       else now.current.onMessage(e.data)
     }
     window.addEventListener('message', listen)
     return () => {
-      clearTimeout(leaving)
+      clearInterval(asking)
       window.removeEventListener('message', listen)
     }
   }, [])
@@ -68,6 +81,7 @@ export function CardFrame({
       // forms may run their own code; the frame's policy still lets them send nowhere
       sandbox="allow-scripts allow-forms"
       referrerPolicy="no-referrer"
+      onLoad={() => watch.current()}
       loading={eager ? 'eager' : 'lazy'}
       style={{ height }}
       className="block w-full border-0"
