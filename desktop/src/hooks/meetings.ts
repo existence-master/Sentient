@@ -20,4 +20,4 @@ export const useRenameMeeting = () => useMeetingMutation(({ id, title }: { id: s
 export const useRemoveMeeting = () => useMeetingMutation((id: string) => api.meetings.remove(id))
 export const useWriteNotes = () => useMeetingMutation((id: string) => api.meetings.writeNotes(id))
 export const useMeetingTask = () =>
-  useMeetingMutation(({ id, index }: { id: string; index: number }) => api.meetings.makeTask(id, index))
+  useMeetingMutation(({ id, actionId }: { id: string; actionId: string }) => api.meetings.makeTask(id, actionId))

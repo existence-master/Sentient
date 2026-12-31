@@ -324,9 +324,16 @@ class SlowSTT(FakeSTT):
         return await super().transcribe(pcm16, sample_rate)
 
 
-async def test_removing_a_meeting_while_it_stops_leaves_no_text_behind(app):
+async def test_removing_a_meeting_while_it_stops_leaves_no_text_behind(app, monkeypatch):
     app.voice.use_providers(stt=SlowSTT(list(SAID)))
     mid = await record(app)
+    real = app.meetings._set
+
+    async def busy_database(*args, **fields):
+        await asyncio.sleep(0.03)
+        await real(*args, **fields)
+
+    monkeypatch.setattr(app.meetings, "_set", busy_database)
     ending = asyncio.create_task(app.meetings.end(mid))
     await asyncio.sleep(0)  # the microphone is off, the rest isn't saved yet
     assert app.meetings.recording is None

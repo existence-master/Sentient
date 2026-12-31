@@ -4391,30 +4391,34 @@ written to disk. After the recording the `primary` model writes the notes.
 - **Meeting** `{id, title, status, started_at, ended_at, minutes, others, summary, decisions: [str], actions:
   [MeetingAction], missed_seconds, error}`. `status`: `recording`, `transcribing` (the rest of the speech becomes
   text), `summarizing` (the model writes), `ready`, or `stopped` (no notes; `error` says why in a plain sentence and the
-  transcript so far is kept). `others: false`: only the microphone was recorded. `missed_seconds`: speech that could
-  not be turned into text.
+  transcript so far is kept). `others: false`: only the microphone was recorded. `missed_seconds`: sound
+  that was lost or could not be turned into text.
   With one microphone it heard everybody, so who said a line isn't known: the lines have no speaker for the model and on
-  screen, and an action has a name only when a line about it says that
-  name.
-- **MeetingAction** `{what, who, due, task_id}`. `who` is `"You"`, a name that was said, or empty; `due` is the day or time
+  screen, and an action has a name only when the line
+  that says most of it also says the name.
+- **MeetingAction** `{id, what, who, due, task_id}`. Notes written again keep the `id` of an action that is still the same. `who` is `"You"`, a name that was said, or empty; `due` is the day or time
   that was said, or empty. Checked in code: an action item or decision that shares fewer than half of its words with the
   transcript is dropped, and a name or date nobody said is emptied.
 - **MeetingDetail**: Meeting plus `lines: [{track: "you"|"others", at_ms, text}]`. Without headphones the microphone
   hears the call too; a `you` line that repeats what `others` said at that moment is removed before the notes are written.
-- `GET /api/meetings` → `{meetings: [Meeting], recording: id|null, notes_model: {model, here}}`, newest first. `here`:
-  the model that writes the notes runs on this computer.
+- `GET /api/meetings` → `{meetings: [Meeting], recording: id|null, notes_model: {model, here,
+  cloud_backups: [model]}}`, newest first. `here`: the model that writes the notes runs on this computer. `cloud_backups`:
+  the models that get the text when it fails and don't run here (empty with Local only on).
 - `POST /api/meetings` `{title?, others?: true}` → 201 MeetingDetail, recording. 409 while another one is recorded or
   Sentient is stopped.
 - `POST /api/meetings/{id}/audio?track=you|others&at_ms=` with raw 16 kHz mono PCM16 as the body → `{recording: true}`.
   `at_ms` is where the piece starts in the meeting. At most one minute at once (413). 409 when this meeting is not being
-  recorded (any more): the client turns its microphone off.
-- `POST /api/meetings/{id}/stop` → MeetingDetail. Not an error when it already ended.
+  recorded (any more): the client turns its microphone off. A piece with the same `at_ms` as the one before it is the same
+  piece sent again, and is ignored.
+- `POST /api/meetings/{id}/stop` `{missed_ms?}` → MeetingDetail. `missed_ms`: sound the client recorded and couldn't
+  deliver; it counts in `missed_seconds`. Not an error when it already ended.
 - `GET /api/meetings/{id}` → MeetingDetail. `PATCH` `{title}` renames it (the notes keep that name). `DELETE` →
   `{removed: true}`, also while it is recorded.
 - `POST /api/meetings/{id}/notes` → 202 MeetingDetail: write the notes again from the transcript. 409 while busy.
-- `POST /api/meetings/{id}/actions/{index}/task` → 201 Task. The words are other people's, so the task is treated like one
+- `POST /api/meetings/{id}/actions/{action_id}/task` → 201 Task. 404 when the notes no longer have it. The words are other people's, so the task is treated like one
   an MCP app asked for (`source: "meeting"`): never refined, its plan always waits for approval, and its runs count as
-  having read outside content. 409 when the item already has a task.
+  having read outside content. 409 when the item already has a task;
+  deleting that task frees the item again.
 - **What ends a recording:** Stop, Turn off in the microphone indicator (section 24, `"Recording a meeting"`), Stop everything
   (no notes are written then), 45 seconds without audio (the app that recorded is gone), `meetings.max_hours`, or over
   two hours of speech still waiting to become text.

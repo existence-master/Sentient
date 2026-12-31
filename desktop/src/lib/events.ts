@@ -367,7 +367,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
   offs.push(
     live.onDomain('meetings.updated', (e) => {
       void qc.invalidateQueries({ queryKey: qk.meetings })
-      meetingEnded(e.data.recording)
+      meetingEnded(e.data)
     })
   )
   offs.push(live.onDomain('folders.updated', () => void qc.invalidateQueries({ queryKey: qk.folders })))

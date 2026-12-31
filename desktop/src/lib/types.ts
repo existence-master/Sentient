@@ -3448,6 +3448,7 @@ export type MeetingTrack = 'you' | 'others'
 export type MeetingStatus = 'recording' | 'transcribing' | 'summarizing' | 'ready' | 'stopped'
 
 export interface MeetingAction {
+  id: string
   what: string
   /** "You", a name that was said, or empty. */
   who: string
@@ -3482,7 +3483,12 @@ export interface MeetingsOverview {
   meetings: Meeting[]
   recording: string | null
   /** The model that writes the notes, and whether it runs on this computer. */
-  notes_model: { model: string; here: boolean }
+  notes_model: {
+    model: string
+    here: boolean
+    /** Backup models in the cloud, which get the text when `model` fails. */
+    cloud_backups: string[]
+  }
 }
 
 export interface MeetingsUpdated {

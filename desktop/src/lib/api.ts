@@ -981,10 +981,11 @@ export const api = {
     begin: (title: string, others: boolean) => http.post<MeetingDetail>('/api/meetings', { title, others }),
     audio: (id: string, track: MeetingTrack, atMs: number, pcm: ArrayBuffer) =>
       request<{ recording: boolean }>('POST', `/api/meetings/${id}/audio`, { query: { track, at_ms: atMs }, body: pcm }),
-    stop: (id: string) => http.post<MeetingDetail>(`/api/meetings/${id}/stop`, {}),
+    /** `missedMs`: sound that was recorded and never reached the engine. */
+    stop: (id: string, missedMs = 0) => http.post<MeetingDetail>(`/api/meetings/${id}/stop`, { missed_ms: missedMs }),
     rename: (id: string, title: string) => http.patch<MeetingDetail>(`/api/meetings/${id}`, { title }),
     writeNotes: (id: string) => http.post<MeetingDetail>(`/api/meetings/${id}/notes`, {}),
-    makeTask: (id: string, index: number) => http.post<Task>(`/api/meetings/${id}/actions/${index}/task`, {}),
+    makeTask: (id: string, actionId: string) => http.post<Task>(`/api/meetings/${id}/actions/${actionId}/task`, {}),
     remove: (id: string) => http.delete<{ removed: boolean }>(`/api/meetings/${id}`)
   },
 
