@@ -150,6 +150,7 @@ CHANNEL_GUIDANCE = {
         "- No markdown, lists, tables, code, emoji or URLs. Say numbers and times the way a person would.\n"
         "- Keep it to one to three sentences unless asked for detail; offer to send details to the screen.\n"
     ),
+    "desktop": "- A ```mermaid code block is shown as a diagram. Use one when the user asks for a diagram or flowchart.\n",
     "glasses": (
         "## You are on the user's smart glasses\n"
         "- Replies are spoken or shown on a tiny display: at most two short sentences.\n"

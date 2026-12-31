@@ -1,0 +1,94 @@
+"""Cards in the chat (#190): the frame, and errors that reach the model."""
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from sentient import cards
+from sentient.app import SentientApp
+from sentient.gateway.app import create_app
+from tests.conftest import FakeProvider, tool_call
+
+
+@pytest.fixture
+async def app(config, isolated_home):
+    config.tools.approvals.mode = "off"
+    app = SentientApp(config, llm=FakeProvider(), db_path=isolated_home / "cards.db", enable_background=False)
+    await app.start()
+    yield app
+    await app.stop()
+
+
+def test_what_a_frame_may_do():
+    policy = cards.frame_headers([], [])["Content-Security-Policy"]
+    assert "sandbox allow-scripts;" in policy and "default-src 'none'" in policy and "connect-src 'none'" in policy
+    assert "http" not in policy and "allow-same-origin" not in policy
+    policy = cards.frame_headers(["wss://live.example", "https://x.example/path", "http://y.example"], ["https://cdn.example:8443", "wss://z.example"])
+    policy = policy["Content-Security-Policy"]
+    assert "connect-src wss://live.example;" in policy and "script-src 'unsafe-inline' https://cdn.example:8443;" in policy
+    assert "x.example" not in policy and "y.example" not in policy and "z.example" not in policy
+    bad = ["*", "https://*", "https://localhost", "https://127.0.0.1", "https://[::1]", "https://a.example 'unsafe-eval'", "https://pc.lan:80", 3, None]
+    assert cards.domains(bad) == [] and cards.domains("https://a.example") == [] and cards.domains(None) == []
+
+
+async def stored(app):
+    """The newest stored result of a card."""
+    row = await app.store.fetchone("SELECT content FROM messages WHERE role = 'tool' ORDER BY rowid DESC LIMIT 1")
+    return json.loads(row["content"])
+
+
+async def show(app, report):
+    """One turn with a card; ``report(call_id)`` stands in for the window."""
+    sid = await app.store.create_session(channel="desktop")
+    app.llm.replies = [[tool_call("show_card", title="Tip", html="<p>5</p>")], "Here it is."]
+    async for event in app.agent.run_turn(sid, "Show me a tip calculator card", channel="desktop"):
+        if event.type == "tool_call":
+            app.window = asyncio.create_task(report(event.call_id))
+    return "call_show_card", await stored(app)
+
+
+async def test_errors_go_back_to_the_model(app, monkeypatch):
+    async def window(errors):
+        async def report(call):
+            await asyncio.sleep(0.05)
+            await app.cards.report(app.store, call, errors)
+        return report
+
+    call, result = await show(app, await window([]))
+    assert result == {"shown": True}
+    # a button that fails later is read with the next message
+    await app.cards.report(app.store, call, ["x is not defined\n (line 3)"] * 9)
+    await app.cards.report(app.store, "another-call", ["not this one"])
+    assert (await stored(app))["errors_when_used"] == ["x is not defined (line 3)"] * 3
+
+    _, result = await show(app, await window(["Chart is not defined"]))
+    assert "Chart is not defined" in result["error"] and "doesn't see it" in result["error"]
+
+    async def nobody(call):
+        return None
+
+    monkeypatch.setattr("sentient.cards.CardReports.wait.__defaults__", (0.05,))
+    _, result = await show(app, nobody)
+    assert result == {"shown": True, "note": cards.NOT_LOOKED_AT}
+
+
+async def test_only_in_the_window(app):
+    tool = app.registry.get("show_card")
+    for ctx in (app.agent.tool_context("s", "telegram"), app.agent.tool_context(None, "desktop")):
+        assert "error" in await tool.call(ctx, {"title": "x", "html": "<p>x</p>"})
+
+
+async def test_the_routes(app, monkeypatch):
+    monkeypatch.setenv("SENTIENT_GATEWAY_TOKEN", "t")
+    api = create_app(app)
+    api.state.sentient, api.state.token = app, "t"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as client:
+        frame = await client.get("/cards/frame", params={"connect": "https://api.example", "resources": "https://cdn.example"})
+        assert frame.status_code == 200 and "https://api.example" in frame.headers["content-security-policy"]
+        assert (await client.post("/api/cards/c1/report", json={"errors": []})).status_code == 401
+        client.headers["Authorization"] = "Bearer t"
+        assert (await client.post("/api/cards/c1/report", json={"errors": ["x"]})).json() == {"ok": True}
+        assert (await client.get("/api/mcp-apps/mcp_x_y")).status_code == 404
+        assert (await client.post("/api/mcp-apps/mcp_x_y/call", json={"name": "y"})).status_code == 404

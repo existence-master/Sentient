@@ -40,6 +40,7 @@ from sentient.agent.subagents import SubagentManager
 from sentient.agent.undo import UndoBroker
 from sentient.backup import BackupService
 from sentient.browser import BrowserService
+from sentient.cards import CardReports
 from sentient.channels import ChannelService
 from sentient.config import SentientConfig, load_config, save_config
 from sentient.events import EventBus
@@ -120,6 +121,7 @@ class SentientApp:
         self.chat_rules = ChatRules(self)  # "never delete my emails" in chat -> a proposed rule (#130)
         # how wide a yes to an approval request is: this task, a while, or an Allow rule (#139)
         self.approvals.grants = GrantStore(self)
+        self.cards = CardReports()  # what the window saw when it ran a card (#190)
         self.undo = UndoBroker()  # emails, messages and posts waiting in their undo window (#142)
         self.presence = Presence(self.bus)  # is the person looking at the window? (#139)
         self.sensors = SensorRegistry(self.bus)  # live microphones and cameras, here and on devices (#170)
