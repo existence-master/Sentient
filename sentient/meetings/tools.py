@@ -28,12 +28,15 @@ async def meeting_search(ctx: ToolContext, query: str = "", limit: int = 5) -> d
         return {"meetings": [], "note": "No recorded meeting mentions that. Try another word, or an empty query."}
     return {"meetings": [
         {
-            "id": m["id"], "title": m["title"] or "Untitled meeting", "date": m["started_at"], "summary": m["summary"],
+            "id": m["id"], "title": m["title"] or "Untitled meeting", "date": m["started_at"],
+            # with one microphone a small model's summary can say who promised something, and be wrong; decisions and
+            # actions are checked in code (notes.py)
+            **({"summary": m["summary"]} if m["others"] else {}),
             "decisions": m["decisions"],
             "actions": [{k: a[k] for k in ("what", "who", "due") if a[k]} for a in m["actions"]], "said": m["said"],
             # else the model hands every action without a name to the user
             **({} if m["others"] else {"note": "One microphone heard everybody: who has to do an action without `who` "
-                                               "is not known. Say so instead of guessing."}),
+                                               "is not known. Say so instead of guessing. meeting_read has every line."}),
         }
         for m in found
     ]}

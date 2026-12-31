@@ -104,6 +104,7 @@ notifications, battery in the Devices list, and holding the button to talk to th
 | `main/voice.c` | `/ws/voice?node_token=`: streams the microphone, plays replies |
 | `main/audio.c` | I2S capture (INMP441) and playback (MAX98357A) with a ring buffer |
 | `main/camera.c` | OV3660 capture, camera power (and so the privacy LED), camera-off mode |
+| `main/capture.c` | tap to record a conversation: its own socket, start and end beeps, going on after a lost connection |
 | `main/button.c`, `main/battery.c` | debounced button polling, ADC battery percentage |
 
 ## Camera privacy: the LED and camera-off mode
