@@ -393,6 +393,20 @@ async def test_busy_lists_only_running_and_waiting_tasks(make_app):
 
 
 async def test_own_calendar_change_fires_no_triggered_task(make_app):
-    app = await make_app()
-    item = {"id": "ev-1", "status": "cancelled", "own_change": True}
-    assert await app.tasks.handle_event("gcalendar", "cancelled_event", item) == []
+    app = await make_app(FakeProvider())
+    await app.tasks.repo.insert_task({
+        "name": "On cancelled", "description": "", "priority": 1, "assignee": "ai", "enabled": True,
+        "plan": [{"tool": "files", "description": "x"}], "task_type": "triggered", "status": "active",
+        "schedule": {"type": "triggered", "source": "gcalendar", "event": "cancelled_event"},
+        "created_at": app.tasks.now_iso(), "updated_at": app.tasks.now_iso(),
+    })
+    started = []
+
+    async def start(task, **kwargs):
+        started.append(kwargs["trigger_data"]["id"])
+        return "run"
+
+    app.tasks._start_run = start
+    await app.tasks.handle_event("gcalendar", "cancelled_event", {"id": "e1", "status": "cancelled", "own_change": True})
+    await app.tasks.handle_event("gcalendar", "cancelled_event", {"id": "e2", "status": "cancelled"})
+    assert started == ["e2"]
