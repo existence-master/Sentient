@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS meetings (
     started_at   TEXT NOT NULL,
     ended_at     TEXT,
     others       INTEGER NOT NULL DEFAULT 1,         -- 0: only the microphone was recorded
+    device       TEXT,                               -- the paired device that recorded it (#171); NULL: this computer
     summary      TEXT NOT NULL DEFAULT '',
     decisions    TEXT NOT NULL DEFAULT '[]',         -- JSON list of sentences
     actions      TEXT NOT NULL DEFAULT '[]',         -- JSON list of {what, who, due, task_id}

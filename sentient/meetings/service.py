@@ -6,7 +6,7 @@ computer plays, so everyone else on the call). That gives who said it for free, 
 Audio stays in memory: it is cut at pauses, turned into text on this computer (never by a cloud service, whatever
 voice chats use) and forgotten. Only the text is saved. Nothing is recorded unless the user pressed Record for this
 meeting; the microphone shows in the title bar and the tray the whole time (section 24), and Turn off there, Stop
-everything, or a client that went away ends it.
+everything, or a client that went away ends it. Paired smart glasses can record too (socket.py, #171).
 """
 
 from __future__ import annotations
@@ -75,6 +75,8 @@ class Recording:
     waiting: int = 0  # bytes of speech not turned into text yet
     heard: float = field(default_factory=time.monotonic)
     worker: asyncio.Task | None = None
+    node_id: str | None = None  # the paired device that records it (#171)
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class MeetingService(Service):
@@ -104,6 +106,8 @@ class MeetingService(Service):
         """Stop everything: the microphone goes off, and nothing more is written down or summarized. What there is
         stays, and the user can ask for the summary later."""
         rec, self.recording = self.recording, None
+        if rec is not None:
+            rec.ended.set()
         ended = list(self._finishing)
         count = await cancel_tasks(set(self._finishing.values()))
         if rec is not None:
@@ -134,31 +138,50 @@ class MeetingService(Service):
     def _sensor(meeting_id: str) -> str:
         return f"meeting:{meeting_id}"
 
-    async def begin(self, title: str = "", *, others: bool = True) -> dict:
+    async def begin(self, title: str = "", *, others: bool = True, device: dict | None = None) -> dict:
+        """``device``: the paired device that records it (its Node); this computer when None."""
         if self.recording is not None:
             raise MeetingError("A meeting is already being recorded.", 409)
         if getattr(self.app, "stopped", False) is True:
             raise MeetingError("Sentient is stopped. Resume it first.", 409)
         meeting_id = new_id()
-        rec = self.recording = Recording(meeting_id, time.monotonic())  # before the first await: only one at a time
+        device = device or {}
+        rec = self.recording = Recording(meeting_id, time.monotonic(), node_id=device.get("node_id"))  # before the first await: only one at a time
         title = " ".join(title.split())[:120]
         try:
             await self.app.store.execute(
-                "INSERT INTO meetings(id, title, named, status, started_at, others) VALUES(?,?,?,?,?,?)",
-                (meeting_id, title, int(bool(title)), "recording", now_iso(), int(others)),
+                "INSERT INTO meetings(id, title, named, status, started_at, others, device) VALUES(?,?,?,?,?,?,?)",
+                (meeting_id, title, int(bool(title)), "recording", now_iso(), int(others), device.get("name")),
             )
         except BaseException:
             self.recording = None
             raise
         rec.worker = asyncio.create_task(self._write_down(rec), name="meetings:write", context=detached("background", requested=True))
         self.app.sensors.start(
-            self._sensor(meeting_id), "mic", device_id="desktop", device="This computer", device_kind="desktop",
-            purpose="Recording a meeting", stop=lambda: self._turn_off(meeting_id),
+            self._sensor(meeting_id), "mic", device_id=device.get("node_id") or "desktop",
+            device=device.get("name") or "This computer", device_kind=device.get("kind") or "desktop",
+            purpose="Recording a conversation" if device else "Recording a meeting", stop=lambda: self._turn_off(meeting_id),
         )
         self._publish(meeting_id)
         meeting = await self.get(meeting_id)
         assert meeting is not None
         return meeting
+
+    async def capture(self, device: dict | None) -> Recording:
+        """A device records a conversation (#171). One that lost its connection goes on with the one it was recording."""
+        rec = self.recording
+        if rec is None or rec.node_id is None or rec.node_id != (device or {}).get("node_id"):
+            await self.begin(others=False, device=device)
+            rec = self.recording
+            if rec is None:  # Stop everything came in between
+                raise MeetingError("Sentient is stopped. Resume it first.", 409)
+        rec.heard = time.monotonic()
+        return rec
+
+    async def forget_device(self, node_id: str) -> None:
+        """The user removed the device: what it is recording ends there."""
+        if self.recording is not None and self.recording.node_id == node_id:
+            await self.end(self.recording.id)
 
     async def _turn_off(self, meeting_id: str) -> bool:
         await self.end(meeting_id)
@@ -245,6 +268,7 @@ class MeetingService(Service):
         if rec is None or rec.id != meeting_id:
             return  # already ended: pressing Stop twice is not an error
         self.recording = None
+        rec.ended.set()
         self.app.sensors.end(self._sensor(meeting_id))
         for track in TRACKS:
             self._cut(rec, track)
@@ -332,7 +356,7 @@ class MeetingService(Service):
             "id": row["id"], "title": row["title"], "status": row["status"], "started_at": row["started_at"],
             "ended_at": row["ended_at"],
             "minutes": round((end - datetime.fromisoformat(row["started_at"])).total_seconds() / 60) if end else None,
-            "others": bool(row["others"]), "summary": row["summary"], "decisions": json.loads(row["decisions"]),
+            "others": bool(row["others"]), "device": row["device"], "summary": row["summary"], "decisions": json.loads(row["decisions"]),
             "actions": json.loads(row["actions"]), "missed_seconds": round(row["missed_ms"] / 1000), "error": row["error"],
         }
 
@@ -369,6 +393,7 @@ class MeetingService(Service):
         rec = self.recording
         if rec is not None and rec.id == meeting_id:
             self.recording = None
+            rec.ended.set()
             self.app.sensors.end(self._sensor(meeting_id))
             if rec.worker is not None:
                 await cancel_tasks({rec.worker})
