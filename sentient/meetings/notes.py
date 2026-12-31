@@ -10,6 +10,7 @@ so it reaches the model marked as outside content (ADR 0018).
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable
 from difflib import SequenceMatcher
@@ -17,16 +18,23 @@ from typing import Any
 
 from sentient.agent.prompt import mark_outside
 from sentient.agent.toolselect import is_local_model
-from sentient.memory.facts import keyword_tokens
+from sentient.memory.facts import STOPWORDS
+from sentient.store.db import new_id
+
+log = logging.getLogger(__name__)
 
 PART_CHARS_LOCAL = 6_000
 PART_CHARS = 24_000
-MAX_ITEMS = 30
 GROUNDED = 0.5  # the share of an item's meaningful words that must have been said
 ECHO = 0.75  # the share of words a microphone line shares with the call's sound to count as its echo
 _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)?")
 _NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u3040-\u30ff\u3400-\u9fff]")  # Thai, Lao, Burmese, Japanese, Chinese
 _YOU = {"you", "me", "i", "user", "the user"}
+# First names that are also ordinary words: "I will send it" doesn't name Will.
+_ALSO_WORDS = {
+    "april", "art", "august", "bill", "chance", "chase", "dawn", "drew", "faith", "frank", "grace", "grant", "guy", "hope",
+    "joy", "june", "mark", "max", "may", "miles", "pat", "ray", "rich", "rob", "rose", "sky", "sue", "summer", "will",
+}
 
 PROMPT = (
     "You write notes for a meeting transcript. {speakers} Use only what was said. Write in the language of the "
@@ -48,7 +56,12 @@ MERGE_PROMPT = (
 
 
 def words(text: str) -> list[str]:
-    return [w.lower() for w in _WORD.findall(text or "")]
+    return [w.lower() for w in _WORD.findall((text or "").replace("\u2019", "'"))]
+
+
+def _stems(text: str) -> list[str]:
+    """Words without what follows an apostrophe joined to them: "Maya's" and "l'\u00e9quipe" are two words each."""
+    return [part for w in words(text) for part in w.split("'")]
 
 
 def drop_echoes(lines: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -103,23 +116,50 @@ def _clean(value: Any, limit: int) -> str:
 
 def _said(value: str, transcript: str) -> bool:
     """Every word of ``value`` was said."""
-    found = words(value)
+    found = _stems(value)
     if _NO_SPACES.search(value):
         return value.replace(" ", "") in transcript.replace(" ", "")
-    return bool(found) and set(found) <= set(words(transcript))
+    return bool(found) and set(found) <= set(_stems(transcript))
+
+
+def _named(name: str, text: str) -> bool:
+    """``text`` says this person's name, not just a word that looks like it."""
+    if not _said(name, text):
+        return False
+    if name.lower() not in _ALSO_WORDS:
+        return True
+    # written like a name: spoken to ("Will, can you...") or with a capital inside a sentence
+    return any(
+        m.group()[0].isupper() and (text[m.end():m.end() + 1] == "," or (before and before[-1] not in ".!?"))
+        for m in re.finditer(rf"\b{re.escape(name)}\b", text, re.IGNORECASE)
+        for before in [text[: m.start()].rstrip()]
+    )
+
+
+def _share(item: str, transcript: str) -> float:
+    """The share of the item's meaningful words that were said."""
+    if _NO_SPACES.search(item):  # no words to compare: by character
+        chars = [c for c in item if c.isalnum()]
+        return sum(c in transcript for c in chars) / len(chars) if chars else 0.0
+    every = list(dict.fromkeys(_stems(item)))
+    tokens = [t for t in every if len(t) > 2 and t not in STOPWORDS] or every
+    if not tokens:
+        return 0.0
+    said = _stems(transcript)
+    # "sending" counts for "send": compared by how they start
+    return sum(any(w.startswith(t[:5]) if len(t) > 4 else w == t for w in said) for t in tokens) / len(tokens)
 
 
 def grounded(item: str, transcript: str) -> bool:
-    if _NO_SPACES.search(item):  # no words to compare: by character
-        chars = [c for c in item if c.isalnum()]
-        return bool(chars) and sum(c in transcript for c in chars) / len(chars) >= GROUNDED
-    tokens = keyword_tokens(item, limit=None) or words(item)
-    if not tokens:
-        return False
-    said = words(transcript)
-    # "sending" counts for "send": compared by how they start
-    hits = sum(any(w.startswith(t[:5]) if len(t) > 4 else w == t for w in said) for t in tokens)
-    return hits / len(tokens) >= GROUNDED
+    return _share(item, transcript) >= GROUNDED
+
+
+def _promised_by(what: str, names: Iterable[str], transcript: str) -> bool:
+    """One microphone: the line that says most of the action also says the name. A line about something similar
+    ("Priya, can you book the venue?" for "Book the room") is not enough."""
+    shares = [(_share(what, line), line) for line in transcript.split("\n")]
+    best = max(share for share, _ in shares)
+    return best > GROUNDED and any(share == best and any(_named(n, line) for n in names) for share, line in shares)
 
 
 def read_part(raw: Any, transcript: str, user: str = "", others: bool = True) -> dict:
@@ -136,14 +176,12 @@ def read_part(raw: Any, transcript: str, user: str = "", others: bool = True) ->
         who, due = _clean(item.get("who"), 60), _clean(item.get("due"), 60)
         user_meant = who.lower() in names or who.lower() in _YOU
         if others:
-            known = user_meant or _said(who, transcript)
-        else:  # "I'll do it" could be anybody: only when a line about it says the name
-            known = any(
-                grounded(what, line) and any(_said(n, line) for n in (names if user_meant else [who]))
-                for line in transcript.split("\n")
-            )
+            known = user_meant or _named(who, transcript)
+        else:  # "I'll do it" could be anybody: only when the line about it says the name
+            known = _promised_by(what, names if user_meant else [who], transcript)
         who = ("You" if user_meant else who) if known else ""
-        actions.append({"what": what, "who": who, "due": due if _said(due, transcript) else "", "task_id": None})
+        actions.append({"id": new_id(), "what": what, "who": who, "due": due if _said(due, transcript) else "",
+                        "task_id": None})
     return {"title": _clean(raw.get("title"), 80), "summary": _clean(raw.get("summary"), 2000),
             "decisions": decisions, "actions": actions}
 
@@ -152,38 +190,82 @@ def _list(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
-def _unique(items: list[Any], key: Any) -> list[Any]:
-    out: list[Any] = []
+def _alike(a: str, b: str) -> bool:
+    return SequenceMatcher(None, words(a), words(b), autojunk=False).ratio() > 0.85
+
+
+def _unique_decisions(items: list[str]) -> list[str]:
+    out: list[str] = []
     for item in items:
-        mine = words(key(item))
-        if not any(SequenceMatcher(None, mine, words(key(o)), autojunk=False).ratio() > 0.85 for o in out):
+        if not any(_alike(item, o) for o in out):
             out.append(item)
-    return out[:MAX_ITEMS]
+    return out
+
+
+def _unique_actions(items: list[dict]) -> list[dict]:
+    """The same action from two parts is one; the same work for another person or day is another action."""
+    out: list[dict] = []
+    for item in items:
+        for o in out:
+            if _alike(item["what"], o["what"]) and all(
+                not item[k] or not o[k] or item[k].lower() == o[k].lower() for k in ("who", "due")
+            ):
+                o.update({k: o[k] or item[k] for k in ("who", "due")})
+                break
+        else:
+            out.append(item)
+    return out
+
+
+class UnusableAnswer(ValueError):
+    """The model answered, but not with notes."""
+
+
+async def _read(llm: Any, system: str, text: str, user: str, others: bool) -> dict:
+    for _ in range(2):  # a small model sometimes gives an empty answer once
+        raw = await llm.complete_json("primary", [
+            {"role": "system", "content": system},
+            {"role": "user", "content": mark_outside(text, "a meeting")},
+        ])
+        part = read_part(raw, text, user, others)
+        if part["summary"] or part["decisions"] or part["actions"]:
+            return part
+    raise UnusableAnswer
+
+
+async def _merge(llm: Any, text: str) -> tuple[str, str]:
+    raw = await llm.complete_json("primary", [
+        {"role": "system", "content": MERGE_PROMPT},
+        {"role": "user", "content": mark_outside(text, "a meeting")},
+    ])
+    raw = raw if isinstance(raw, dict) else {}
+    if not (summary := _clean(raw.get("summary"), 2000)):
+        raise UnusableAnswer
+    return _clean(raw.get("title"), 80), summary
+
+
+async def _one_summary(llm: Any, summaries: list[str], title: str, size: int) -> tuple[str, str]:
+    """The parts' summaries as one, never more at once than the model can read. When that fails they stay as they are:
+    the decisions and action items must not be lost with it."""
+    try:
+        while len(summaries) > 1:
+            numbered = "\n".join(f"Part {i}: {s}" for i, s in enumerate(summaries, 1))
+            merged = [await _merge(llm, text) for text in split(numbered, size)]
+            title = merged[0][0] or title
+            summaries = [summary for _, summary in merged]
+    except Exception as exc:
+        log.warning("meetings: the summaries of %d parts stay apart: %s", len(summaries), type(exc).__name__)
+    return title, "\n\n".join(summaries)
 
 
 async def write_notes(llm: Any, lines: list[dict], user: str = "", others: bool = True) -> dict:
     """``{title, summary, decisions, actions}`` for the meeting. Raises what the model call raises."""
     size = PART_CHARS_LOCAL if is_local_model(llm.model_for("primary")) else PART_CHARS
     system = PROMPT.format(speakers=(TWO_SOUNDS if others else ONE_MICROPHONE).format(user=user or "the user"))
-    parts = []
-    for text in split(as_text(lines, others), size):
-        raw = await llm.complete_json("primary", [
-            {"role": "system", "content": system},
-            {"role": "user", "content": mark_outside(text, "a meeting")},
-        ])
-        parts.append(read_part(raw, text, user, others))
-    title, summary = parts[0]["title"], parts[0]["summary"]
-    if len(parts) > 1:
-        summaries = "\n\n".join(f"Part {i}: {p['summary']}" for i, p in enumerate(parts, 1) if p["summary"])
-        raw = await llm.complete_json("primary", [
-            {"role": "system", "content": MERGE_PROMPT},
-            {"role": "user", "content": mark_outside(summaries, "a meeting")},
-        ])
-        raw = raw if isinstance(raw, dict) else {}
-        title = _clean(raw.get("title"), 80) or title
-        summary = _clean(raw.get("summary"), 3000) or "\n\n".join(p["summary"] for p in parts if p["summary"])
+    parts = [await _read(llm, system, text, user, others) for text in split(as_text(lines, others), size)]
+    title, summary = await _one_summary(llm, [p["summary"] for p in parts if p["summary"]], parts[0]["title"], size)
     return {
         "title": title, "summary": summary,
-        "decisions": _unique([d for p in parts for d in p["decisions"]], lambda d: d),
-        "actions": _unique([a for p in parts for a in p["actions"]], lambda a: a["what"]),
+        "decisions": _unique_decisions([d for p in parts for d in p["decisions"]]),
+        "actions": _unique_actions([a for p in parts for a in p["actions"]]),
     }

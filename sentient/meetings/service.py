@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -74,6 +74,7 @@ class Recording:
     queue: asyncio.Queue[tuple[str, int, int, bytes] | None] = field(default_factory=asyncio.Queue)
     waiting: int = 0  # bytes of speech not turned into text yet
     heard: float = field(default_factory=time.monotonic)
+    last_at: dict[str, int] = field(default_factory=lambda: dict.fromkeys(TRACKS, -1))  # the newest piece's time
     worker: asyncio.Task | None = None
 
 
@@ -84,6 +85,7 @@ class MeetingService(Service):
         super().__init__(app)
         self.recording: Recording | None = None
         self._finishing: dict[str, asyncio.Task] = {}  # meeting id: writing down the rest, then the summary
+        self._making_task = asyncio.Lock()  # two presses on one button make one task
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -95,6 +97,7 @@ class MeetingService(Service):
         )
         await self._apply_visibility()
         self.run_every(5, self._check_recording, name="check", initial_delay=5)
+        self._loops.append(asyncio.create_task(self._unlink_deleted_tasks(), name="meetings:tasks"))
 
     async def stop(self) -> None:
         await self.halt()
@@ -148,8 +151,12 @@ class MeetingService(Service):
                 (meeting_id, title, int(bool(title)), "recording", now_iso(), int(others)),
             )
         except BaseException:
-            self.recording = None
+            if self.recording is rec:
+                self.recording = None
             raise
+        if self.recording is not rec:  # Stop everything came in between
+            await self._set(meeting_id, status="stopped", ended_at=now_iso(), error=STOPPED)
+            raise MeetingError("Sentient is stopped. Resume it first.", 409)
         rec.worker = asyncio.create_task(self._write_down(rec), name="meetings:write", context=detached("background", requested=True))
         self.app.sensors.start(
             self._sensor(meeting_id), "mic", device_id="desktop", device="This computer", device_kind="desktop",
@@ -174,6 +181,9 @@ class MeetingService(Service):
         if len(pcm) > MAX_CHUNK_BYTES:
             raise MeetingError("That is too much audio at once.", 413)
         rec.heard = time.monotonic()
+        if len(pcm) < 2 or at_ms == rec.last_at[track]:  # sent again: the answer to the first time got lost
+            return
+        rec.last_at[track] = at_ms
         # The computer's sound can pause while nothing plays, so the client's clock counts; never back in time.
         at = max(rec.clock[track], int(at_ms))
         pcm = pcm[: len(pcm) - len(pcm) % 2]
@@ -239,8 +249,9 @@ class MeetingService(Service):
         if now - rec.heard > SILENT_CLIENT_S or now - rec.started > self.app.config.meetings.max_hours * 3600:
             await self.end(rec.id)
 
-    async def end(self, meeting_id: str, *, error: str | None = None) -> None:
-        """Turn the microphone off, then write down the rest and the notes in the background."""
+    async def end(self, meeting_id: str, *, error: str | None = None, missed_ms: int = 0) -> None:
+        """Turn the microphone off, then write down the rest and the notes in the background. ``missed_ms``: sound the
+        client recorded and could not deliver."""
         rec = self.recording
         if rec is None or rec.id != meeting_id:
             return  # already ended: pressing Stop twice is not an error
@@ -249,19 +260,24 @@ class MeetingService(Service):
         for track in TRACKS:
             self._cut(rec, track)
         rec.queue.put_nowait(None)
+        # before the first await, so Stop everything and Remove find the worker whenever they come
+        self._work(meeting_id, self._finish(rec), rec.worker)
         await self._set(meeting_id, status="transcribing", ended_at=now_iso(), **({"error": error} if error else {}))
-        if getattr(self.app, "stopped", False) is True:  # Stop everything came in between
-            assert rec.worker is not None
-            await cancel_tasks({rec.worker})
-            await self._set(meeting_id, status="stopped", error=STOPPED)
-        else:
-            self._work(meeting_id, self._finish(rec))
+        if missed_ms > 0:
+            await self.app.store.execute("UPDATE meetings SET missed_ms = missed_ms + ? WHERE id=?", (missed_ms, meeting_id))
         await self._apply_visibility()
 
-    def _work(self, meeting_id: str, coro: Coroutine[Any, Any, None]) -> None:
+    def _work(self, meeting_id: str, coro: Coroutine[Any, Any, None], worker: asyncio.Task | None = None) -> None:
         task = asyncio.create_task(coro, name=f"meetings:finish:{meeting_id}", context=detached("background", requested=True))
         self._finishing[meeting_id] = task
-        task.add_done_callback(lambda t: self._finishing.pop(meeting_id, None) if self._finishing.get(meeting_id) is t else None)
+
+        def done(t: asyncio.Task) -> None:
+            if self._finishing.get(meeting_id) is t:
+                del self._finishing[meeting_id]
+            if worker is not None:  # a task cancelled before its first step never runs its own clean-up
+                worker.cancel()
+
+        task.add_done_callback(done)
 
     async def _finish(self, rec: Recording) -> None:
         assert rec.worker is not None
@@ -293,16 +309,21 @@ class MeetingService(Service):
             raise
         except Exception as exc:
             log.warning("meetings: no notes for %s: %s", meeting_id, type(exc).__name__)
-            why = str(exc) if isinstance(exc, PlainProviderError) else "The model didn't answer."
+            why = str(exc) if isinstance(exc, PlainProviderError) else (
+                "The model's answer couldn't be used." if isinstance(exc, notes.UnusableAnswer) else "The model didn't answer.")
             await self._set(meeting_id, status="stopped", error=f"The notes couldn't be written. {why}")
             return
         row = await self._row(meeting_id)
         if row is None:  # deleted while the model wrote
             return
         # a task already made from an action item stays linked when the notes are written again
-        made = {a["what"]: a["task_id"] for a in json.loads(row["actions"]) if a.get("task_id")}
+        before = json.loads(row["actions"])
         for action in found["actions"]:
-            action["task_id"] = made.get(action["what"])
+            for old in before:
+                if all(old[k] == action[k] for k in ("what", "who", "due")):
+                    action.update(id=old["id"], task_id=old["task_id"])
+                    before.remove(old)
+                    break
         title = row["title"] if row["named"] else found["title"]
         await self._set(
             meeting_id, status="ready", title=title, summary=found["summary"],
@@ -380,26 +401,41 @@ class MeetingService(Service):
         self._publish(meeting_id, removed=True)
         return True
 
-    async def make_task(self, meeting_id: str, index: int) -> dict:
+    async def make_task(self, meeting_id: str, action_id: str) -> dict:
         """A task from one action item, because the user pressed its button. The words were said by others, so it is
         planned like a task another app asked for: its plan always waits for the user, and the item counts as
         outside content in every run (sentient/tasks/mcp_tasks.py)."""
+        async with self._making_task:
+            row = await self._row(meeting_id)
+            action = next((a for a in json.loads(row["actions"]) if a["id"] == action_id), None) if row else None
+            if row is None or action is None:
+                raise MeetingError("This action item is gone. The notes were written again.", 404)
+            if action["task_id"]:
+                raise MeetingError("There is already a task for this.", 409)
+            prompt = action["what"] + (f" (due: {action['due']})" if action["due"] else "")
+            task = await self.app.tasks.create_from_meeting(prompt, row["title"], meeting_id)
+            await self._link(meeting_id, lambda a: a["id"] == action_id, task["task_id"])
+            return task
+
+    async def _link(self, meeting_id: str, which: Callable[[dict], bool], task_id: str | None) -> None:
+        """Read again just before writing: the notes may have been written anew in the meantime."""
         row = await self._row(meeting_id)
         actions = json.loads(row["actions"]) if row else []
-        if row is None or not 0 <= index < len(actions):
-            raise MeetingError("no such action item", 404)
-        action = actions[index]
-        if action.get("task_id"):
-            raise MeetingError("There is already a task for this.", 409)
-        prompt = action["what"] + (f" (due: {action['due']})" if action["due"] else "")
-        task = await self.app.tasks.create_from_meeting(prompt, row["title"], meeting_id)
-        # read again: the notes may have been written anew in the meantime
-        row = await self._row(meeting_id)
-        for item in (actions := json.loads(row["actions"]) if row else []):
-            if item["what"] == action["what"]:
-                item["task_id"] = task["task_id"]
-        await self._set(meeting_id, actions=json.dumps(actions))
-        return task
+        if any(which(a) for a in actions):
+            await self._set(meeting_id, actions=json.dumps([{**a, "task_id": task_id} if which(a) else a for a in actions]))
+
+    async def _unlink_deleted_tasks(self) -> None:
+        async with self.app.bus.subscribe() as queue:
+            while True:
+                event = await queue.get()
+                if event["type"] == "task.deleted":
+                    await self.forget_task(event["data"]["task_id"])
+
+    async def forget_task(self, task_id: str) -> None:
+        """The task is deleted: its action item can become a new one."""
+        async with self._making_task:
+            for row in await self.app.store.fetchall("SELECT id FROM meetings WHERE instr(actions, ?)", (task_id,)):
+                await self._link(row["id"], lambda a: a["task_id"] == task_id, None)
 
     async def search(self, query: str, limit: int = 5) -> list[dict]:
         """Meetings that mention the words of ``query``, best first; the newest ones when it names nothing."""
