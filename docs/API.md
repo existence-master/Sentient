@@ -2374,7 +2374,7 @@ didn't overwrite it" and `payload.user_edited: true`, and review, repair and cur
   `{filename, zip}` (`<name>.skill.zip` in base64): the skill as a file to pass on. 404 unknown skill
 - `POST /api/skills/import` with `{text, filename}` or `{zip, filename}` instead of `url` (#184) adds a skill from such a
   file, the same way: checked, made unique by name, pending until the user approves it, `source: "file"`. 400 when it isn't
-  a skill, is too large, or holds paths outside its own folder
+  a skill or is too large. Files in a zip that point outside the skill's own folder, and hidden ones, are left out
 - `POST /api/skills/import` `{url}` → `Skill & {body, lint, vetting}` (pending, `author: "community"`). `url` is a
   SKILL.md address or a GitHub file, folder or repository link (`github.com/<o>/<r>/blob|tree/<ref>/<path>` and
   `github.com/<o>/<r>` read `raw.githubusercontent.com/<o>/<r>/<ref>/<path>/SKILL.md`). Only the SKILL.md is
