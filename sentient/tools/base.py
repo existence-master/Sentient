@@ -101,6 +101,14 @@ MEMORY_TOOLS = frozenset({
     "memory_recall", "memory_search_by_source", "memory_search_history", "history_semantic_search",
     "history_time_search", "user_model_ask", "memory_forget", "meeting_search", "meeting_read",
 })
+# In a ``web_fetch`` result (#111): the site's sign-in page came back, not the page. The run then also gets these browser
+# tools, which only read: the user signs in themselves.
+SIGN_IN_KEY = "sign_in"
+# In a task run's ``ctx.extra``: the web addresses the user's own request names. ``web_fetch`` opens one of these in the
+# browser itself when it is behind a sign-in; another page the run came across only gets the hint.
+ASKED_ADDRESSES_KEY = "asked_addresses"
+SIGN_IN_PAGE_CHARS = 1_500  # a page with a password field and little else to read is a sign-in page
+SIGN_IN_TOOLS = ("browser_open", "browser_snapshot", "browser_scroll", "browser_extract", "browser_ask_user")
 MEMORY_OFF_ERROR = "This chat doesn't use what Sentient knows about the user. Answer from this chat alone."
 
 

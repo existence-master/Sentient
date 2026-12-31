@@ -1,14 +1,18 @@
 /** A question a running task asked (`ask_user`, a limit, or being stuck): pick an option or type an answer. */
-import { IconAlertTriangle, IconMessageQuestion, IconSend, IconShieldQuestion } from '@tabler/icons-react'
+import { IconAlertTriangle, IconHandStop, IconMessageQuestion, IconSend, IconShieldQuestion, IconWorldWww } from '@tabler/icons-react'
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { Button, Textarea } from '@/components/ui'
+import { useBrowserActions } from '@/features/browser/state'
 import { ActionPreview } from '@/features/chat/ActionPreview'
+import { errorMessage } from '@/lib/api'
 import type { Run, Task } from '@/lib/types'
 import { cn, relativeTime } from '@/lib/utils'
 import { useTaskOps } from '../useTaskOps'
 
 export function RunQuestion({ task, run, className }: { task: Task; run: Run; className?: string }) {
   const ops = useTaskOps()
+  const { takeOver } = useBrowserActions()
   const [text, setText] = useState('')
   const [picked, setPicked] = useState<string | null>(null)
   const q = run.pending_question
@@ -38,15 +42,17 @@ export function RunQuestion({ task, run, className }: { task: Task; run: Run; cl
     >
       <div className="flex items-start gap-3 border-b border-warning/20 px-4 py-3">
         <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/15 text-warning">
-          {stuck ? <IconAlertTriangle size={17} /> : approval ? <IconShieldQuestion size={17} /> : <IconMessageQuestion size={17} />}
+          {q.page ? <IconHandStop size={17} /> : stuck ? <IconAlertTriangle size={17} /> : approval ? <IconShieldQuestion size={17} /> : <IconMessageQuestion size={17} />}
         </span>
         <div className="min-w-0">
           <div className="text-sm font-semibold text-fg">
-            {stuck ? 'Sentient is stuck' : approval ? 'Sentient needs your OK to carry on' : 'Sentient needs your answer to carry on'}
+            {q.page ? 'Sentient needs you in the browser' : stuck ? 'Sentient is stuck' : approval ? 'Sentient needs your OK to carry on' : 'Sentient needs your answer to carry on'}
           </div>
           <div className="text-xs text-fg-muted">
             The task is paused{q.asked_at ? ` since ${relativeTime(q.asked_at)}` : ''}.{' '}
-            {stuck
+            {q.page
+              ? 'Do the step in the browser window. The task goes on when you hand the browser back or press Continue.'
+              : stuck
               ? 'Try again once you have helped, skip this step, cancel, or tell it what to do.'
               : approval
                 ? `Choose how far your OK goes.${q.expires_at ? ` It stops on its own ${relativeTime(q.expires_at)} if nobody answers.` : ''}`
@@ -59,6 +65,18 @@ export function RunQuestion({ task, run, className }: { task: Task; run: Run; cl
         {approval && q.preview && <ActionPreview preview={q.preview} />}
         {q.options.length > 0 && (
           <div className="flex flex-wrap gap-2">
+            {q.page && (
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                leftIcon={<IconWorldWww size={14} />}
+                loading={takeOver.isPending}
+                onClick={() => takeOver.mutate({ task_id: id, run_id: run.run_id }, { onError: (e) => toast.error("Couldn't open the browser", { description: errorMessage(e) }) })}
+              >
+                Open browser
+              </Button>
+            )}
             {q.options.map((o) => (
               <Button key={o} type="button" size="sm" variant="secondary" loading={sending && picked === o} disabled={sending} onClick={() => send(o)}>
                 {o}

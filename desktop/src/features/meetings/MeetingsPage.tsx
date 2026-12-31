@@ -1,5 +1,5 @@
 /** Meetings (#160): record a call on this computer, then read its summary, decisions, action items and transcript. */
-import { IconAlertTriangle, IconArrowRight, IconListCheck, IconMicrophone, IconPencil, IconPlus, IconRefresh, IconTrash, IconUsers } from '@tabler/icons-react'
+import { IconAlertTriangle, IconArrowRight, IconListCheck, IconMicrophone, IconPencil, IconPlayerStopFilled, IconPlus, IconRefresh, IconTrash, IconUsers } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
@@ -20,7 +20,7 @@ import {
   Spinner
 } from '@/components/ui'
 import { needsSpeechPack, SpeechPackCard } from '@/features/voice/SpeechPack'
-import { useMeeting, useMeetings, useMeetingTask, useRemoveMeeting, useRenameMeeting, useWriteNotes } from '@/hooks/meetings'
+import { useMeeting, useMeetings, useMeetingTask, useRemoveMeeting, useRenameMeeting, useStopMeeting, useWriteNotes } from '@/hooks/meetings'
 import { useSpeechPack } from '@/hooks/voice'
 import { ApiError, errorMessage } from '@/lib/api'
 import { modelShortName } from '@/lib/models'
@@ -190,6 +190,9 @@ function MeetingView({ id }: { id: string }) {
   const navigate = useNavigate()
   const remove = useRemoveMeeting()
   const again = useWriteNotes()
+  const stop = useStopMeeting()
+  // recorded by a device or another window: the bar with Stop is not here
+  const elsewhere = useRecorder((s) => s.id !== id)
 
   if (isLoading)
     return (
@@ -220,9 +223,19 @@ function MeetingView({ id }: { id: string }) {
           <p className="mt-0.5 text-sm text-fg-subtle">
             {formatDateTime(m.started_at)}
             {m.minutes ? ` · ${m.minutes} min` : ''}
-            {!m.others && ' · only your microphone'}
+            {m.device ? ` · recorded by ${m.device}` : !m.others && ' · only your microphone'}
           </p>
         </div>
+        {m.status === 'recording' && elsewhere && (
+          <Button
+            size="sm"
+            variant="danger"
+            loading={stop.isPending}
+            onClick={() => stop.mutate(m.id, { onError: (e) => toast.error("Couldn't end the recording", { description: errorMessage(e) }) })}
+          >
+            <IconPlayerStopFilled size={14} /> Stop
+          </Button>
+        )}
         {!busy && m.lines.length > 0 && (
           <IconButton
             label="Write the notes again"

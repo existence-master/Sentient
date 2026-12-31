@@ -969,7 +969,7 @@ task-creation prompt sets it for requests like "every morning"; a window the req
  "result": {"summary": "markdown", "links_created": [{"url": "", "description": ""}], "links_found": [...], "files_created": [{"filename": "", "description": ""}], "tools_used": ["gmail"]},
  "error": null, "retry_of": "run id this run retries|null",
  "pending_question": {"question": "Which flight should I book?", "options": ["IndiGo 07:10", "Air India 09:40"], "asked_at": "...",
-                      "kind": "question|limit|stuck", "reason": "...|null"} | null,
+                      "kind": "question|limit|stuck", "reason": "...|null", "page": {"url", "profile"}|null} | null,
  "last_activity_at": "...|null",
  "memory_sources": [MemorySource],
  "sources": [AnswerSource],
@@ -1357,12 +1357,20 @@ chat work as for any question. Checked deterministically; no model decides.
   gets `Waiting for your answer: ...` and the notification is `kind: "task"`, title `"<task name> is stuck"`, message
   `Sentient is stuck on '<task name>': <reason>. Open it to help or cancel.`, `payload: {task_id, event: "question",
   run_id, question, options, stuck: true, reason}`.
+- A step only the user can do in the browser (#111) also has `page: {url, profile}` and the options `Continue`, `Skip this step`
+  and `Cancel`. The app opens that page with `POST /api/browser/take-over` (section 12); handing the browser back answers
+  `Continue`. Its notification is titled `"<task name> needs you"`.
 - Answering (`POST .../answer`, a button, or a reply in a paired chat; case, spaces and a final `.`/`!` ignored):
   `Cancel` cancels the run (progress `Cancelled after getting stuck.`). `Try again`, `Skip this step` or any other text
   adds a note for the model (try again and differently if it fails the same way / skip that step and say so in the
   final answer / the user's own words) and the run carries on from its transcript.
 - Tools can say a step needs the user by returning `{"error": "...", "needs_user": "<plain reason>"}`.
-- The executor is told to call `ask_user` when only the user can get past a step (a login, a CAPTCHA, a code).
+- A browser page that wants the user to sign in (a password field and little else; its result has `sign_in`) always pauses the
+  run. `web_fetch` marks such a page the same way, and the run then also gets the reading browser tools to open it with. An
+  address the user's own request names is opened in the browser by `web_fetch` itself: it returns the page if they are signed
+  in there, else the run pauses.
+- The executor is told to call `browser_ask_user` (on an open page) or `ask_user` when only the user can get past a step
+  (a login, a CAPTCHA, a code).
 - Swarm workers and fixed-call runs are not watched; they have their own time limit.
 
 ### Missed runs (catch-up)
@@ -3110,7 +3118,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   - `browser_type(ref, text, submit=False)` write (`send` when submit presses Enter in a payment form, a form whose button
     sends/posts/buys, or a message box) → `{ok, typed_into, submitted, url}`. Refuses password, card, CVV, one-time-code,
     PIN, bank/ID-number and secret-key fields (type, autocomplete, name/id/label heuristics) and text containing a card
-    number, telling the model to ask the user to use Open browser.
+    number: the result has `needs_user` (see "The user's turn" below).
   - `browser_select(ref, option)` write (label, then value, then index) → `{ok, selected, in, url}`.
   - `browser_press(key)` write (`send` for Enter under the same rules as submit, and for Enter or space on a button or link under the rules of `browser_click`; friendly names like `enter`, `esc`,
     `page down`, `ctrl+a`) → `{ok, pressed, url}`.
@@ -3126,6 +3134,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     the user), `{error, step, then, page}` when a step's element isn't there or can't be told apart, or `{error, needs_user,
     step, then}` where the user has to sign in or fill in a private field. `then` says how to go on (`from_step`). Without `skill` it does nothing and, after a stop in the same chat or task run, repeats that `then`. When the user allowed the step it paused at and it was done, the engine puts the arguments of that `then` in before the call is saved and approved. An unknown
     input, or a placeholder such as `<To>`, is an error. Counts as typing for the outside-content rules (ADR 0018).
+  - `browser_ask_user(step)` read: gives the user the browser for a step only they can do on the open page (signing in, a
+    code, a CAPTCHA, card details) → `{ok, note, url, title, text}`, the page as they left it, or `{error}` ("The user's turn").
   - `browser_close()` read → `{ok, message}`: closes the whole browser, or disconnects from an attached one (it reopens
     on the next tool call).
 - Signing in is always done by the user: `POST /api/browser/open` `{url?, profile?}` closes the hidden browser and
@@ -3133,8 +3143,27 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   assistant was on). For an `attach` profile it connects and opens `url` in Sentient's tab. When the user closes that
   window, the next tool call relaunches hidden.
 - `GET /api/browser/status` → `{available, running, engine: "msedge"|"chrome"|"chromium"|null, headless, tabs: [{index, url, title, active}], error, profile, attached,
-  recording: {active, saving, steps: [text], warnings: [text], profile, max_minutes}|null}`
+  recording: {active, saving, steps: [text], warnings: [text], profile, max_minutes}|null,
+  hold: {why, site, asked, since}|null}`
   (`profile`: the open profile, `default` when closed; `engine` is `null` while attached).
+- **The user's turn (#111, #191).** While `hold` is set the user has the browser, in a visible window, and every browser tool
+  waits (up to 30 minutes, with `status` progress) until they hand it back. `asked`: Sentient asked for it, for the step in
+  `why`; false when the user took over themselves. Nothing they type in a password, card or ID field reaches the model.
+  - A tool that meets a step only the user can do (`browser_ask_user`, or a refused password or card field) gives them the
+    browser and waits when the chat is in the app or by voice. A task run pauses instead (section 4, "Stuck runs") with
+    the `page` it stopped at. A phone or messaging chat, and work nobody asked for, never opens a window: the answer says
+    where to do it.
+  - `POST /api/browser/take-over` `{task_id?, run_id?}` → status. With a run: opens the page it waits at, and the run goes on
+    when the browser is handed back. 409 when nothing is open, that run isn't waiting there any more, or
+    the user has the browser for another run or page (hand it back first).
+  - `POST /api/browser/hand-back` `{done?: true}` → status. `done: false`: the user couldn't do it; Sentient goes on
+    without the step and doesn't ask again. Closing the window, or the browser, hands it back too. Stop everything ends the wait.
+  - Cookies without an end date, where many sites keep a sign-in, are kept in memory while the engine runs and put back
+    when the profile opens again. They are never written to disk.
+- **Signed-in sites.** `GET /api/browser/sign-ins` → `{sign_ins: [{profile, site, at}]}`: sites with stored data that the user
+  opened to sign in to, was asked to sign in to, or that showed them a password or code field during their turn. Only the
+  name and addresses are saved. `DELETE /api/browser/sign-ins?profile=&site=` → same, after deleting the site's cookies and
+  stored data in that profile. 409 while the user has the browser, and for an `attach` profile.
 - **Showing a task (#166, [ADR 0038](adr/0038-tasks-shown-once-in-the-browser.md)).** The user does a task once in a visible window;
   Sentient writes down the steps and makes a skill of them.
   - `POST /api/browser/recording` `{url?, profile?}` → status with `recording.active: true` (409 like `/open`, or when one is
@@ -4416,7 +4445,7 @@ microphone) and `others` (the sound the computer plays, so everyone else on the 
 turns them into text on this computer (dictation's recognizer, never a cloud service) and forgets the sound; it is never
 written to disk. After the recording the `primary` model writes the notes.
 
-- **Meeting** `{id, title, status, started_at, ended_at, minutes, others, summary, decisions: [str], actions:
+- **Meeting** `{id, title, status, started_at, ended_at, minutes, others, device, summary, decisions: [str], actions:
   [MeetingAction], missed_seconds, error}`. `status`: `recording`, `transcribing` (the rest of the speech becomes
   text), `summarizing` (the model writes), `ready`, or `stopped` (no notes; `error` says why in a plain sentence and the
   transcript so far is kept). `others: false`: only the microphone was recorded. `missed_seconds`: sound
@@ -4427,6 +4456,9 @@ written to disk. After the recording the `primary` model writes the notes.
 - **MeetingAction** `{id, what, who, due, task_id}`. Notes written again keep the `id` of an action that is still the same. `who` is `"You"`, a name that was said, or empty; `due` is the day or time
   that was said, or empty. Checked in code: an action item or decision that shares fewer than half of its words with the
   transcript is dropped, and a name or date nobody said is emptied.
+- `device`: the paired device that recorded it (its name), null for this computer.
+- **Devices** (#171): `WS /ws/capture?node_token=` (gateway and LAN listener; protocol in `docs/NODES.md` section 6.1)
+  records one microphone, so `others` is false. Removing the device ends its recording.
 - **MeetingDetail**: Meeting plus `lines: [{track: "you"|"others", at_ms, text}]`. Without headphones the microphone
   hears the call too; a `you` line that repeats what `others` said at that moment is removed before the notes are written.
 - `GET /api/meetings` → `{meetings: [Meeting], recording: id|null, notes_model: {model, here,
@@ -4452,6 +4484,7 @@ written to disk. After the recording the `primary` model writes the notes.
   (no notes are written then), 45 seconds without audio (the app that recorded is gone), `meetings.max_hours`, or over
   two hours of speech still waiting to become text.
 - Tools (plugin `meetings`, "Your meetings"; there once a meeting was recorded): `meeting_search` and `meeting_read`,
-  both `read` and outside content, and left out of chats that don't use memory.
+  both `read` and outside content, and left out of chats that don't use memory. For a meeting with one microphone
+  `meeting_search` gives the checked decisions and actions instead of the summary, which can guess who promised what.
 - The desktop app records the computer's sound on Windows only for now; elsewhere it sends the `you` stream alone.
 - Event `meetings.updated` (section 1).

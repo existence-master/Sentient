@@ -254,8 +254,7 @@ def needs_user(kind: str) -> dict:
 def sensitive_refusal(kind: str) -> str:
     return (
         f"This looks like a {kind} field. For the user's safety you never type {kind}s or other secrets. "
-        "Ask the user to fill it in themselves: they can click 'Open browser' in Sentient to see this page "
-        "in a visible window, sign in or pay there, and then tell you to continue."
+        "Call browser_ask_user so the user can fill it in themselves."
     )
 
 

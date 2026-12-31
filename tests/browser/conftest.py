@@ -135,6 +135,8 @@ async def browser(isolated_home):
     if not installed_engines("auto"):
         pytest.skip("no Edge or Chrome installed")
     app = make_app()
+    if installed_engines("auto")[-1] == "chrome":  # a fresh Edge profile may sign in with the account Windows uses
+        app.config.browser.engine = "chrome"
     svc = BrowserService(app)
     app.browser = svc
     await svc.start()

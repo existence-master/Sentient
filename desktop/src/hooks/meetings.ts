@@ -19,5 +19,6 @@ function useMeetingMutation<A, R>(fn: (arg: A) => Promise<R>) {
 export const useRenameMeeting = () => useMeetingMutation(({ id, title }: { id: string; title: string }) => api.meetings.rename(id, title))
 export const useRemoveMeeting = () => useMeetingMutation((id: string) => api.meetings.remove(id))
 export const useWriteNotes = () => useMeetingMutation((id: string) => api.meetings.writeNotes(id))
+export const useStopMeeting = () => useMeetingMutation((id: string) => api.meetings.stop(id))
 export const useMeetingTask = () =>
   useMeetingMutation(({ id, actionId }: { id: string; actionId: string }) => api.meetings.makeTask(id, actionId))

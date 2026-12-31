@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
@@ -64,7 +65,8 @@ function fileRow(turn: AssistantTurnView): string {
 }
 
 function browserRow(turn: AssistantTurnView): string {
-  return renderToStaticMarkup(createElement(BrowserCard, { tools: [turn.tools.step], approvals: turn.approvals }))
+  const card = createElement(BrowserCard, { tools: [turn.tools.step], approvals: turn.approvals })
+  return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, card))
 }
 
 test('a waiting file write names the file and reports success on its result', () => {
