@@ -93,6 +93,7 @@ export const KNOWN: Record<string, ToolMeta> = {
   browser_extract: { running: 'Reading the page', done: 'Read the page', icon: IconListDetails, would: 'Would read the page' },
   browser_screenshot: { running: 'Taking a screenshot', done: 'Took a screenshot', icon: IconScreenshot, would: 'Would take a screenshot' },
   browser_replay: { running: 'Repeating a task you showed', done: 'Repeated a task you showed', icon: IconWorld, would: 'Would repeat a task you showed' },
+  browser_ask_user: { running: 'Waiting for you in the browser', done: 'You did a step in the browser', icon: IconWorld, would: 'Would ask you to do a step in the browser' },
   browser_close: { running: 'Closing the browser', done: 'Closed the browser', icon: IconWorld, would: 'Would close the browser' },
   device_list: { running: 'Checking your devices', done: 'Checked your devices', icon: IconDevices, would: 'Would check your devices' },
   device_take_photo: { running: 'Taking a photo', done: 'Took a photo', icon: IconCamera, would: 'Would take a photo' },

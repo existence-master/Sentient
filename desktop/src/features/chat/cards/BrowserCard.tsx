@@ -1,6 +1,6 @@
 import { IconLayoutSidebarRightExpand, IconLock, IconWorldWww } from '@tabler/icons-react'
 import { Button } from '@/components/ui'
-import { openBrowserView, useBrowserView } from '@/features/browser/state'
+import { openBrowserView, useBrowserStatus, useBrowserView } from '@/features/browser/state'
 import { api } from '@/lib/api'
 import type { ApprovalView, ToolCallView } from '@/lib/chatFold'
 import { cn, truncate } from '@/lib/utils'
@@ -44,11 +44,18 @@ function stepLabel(t: ToolCallView, approval?: ApprovalView): string {
       return `${running ? 'Pressing' : 'Pressed'} ${String(a.key ?? 'a key')}`
     case 'browser_select':
       return `${running ? 'Choosing' : 'Chose'} "${truncate(String(a.option ?? ''), 40)}"`
+    case 'browser_ask_user':
+      return running ? `Your turn: ${truncate(String(a.step ?? 'a step in the browser'), 60)}` : t.status === 'error' ? 'A step for you, not done' : `You did: ${truncate(String(a.step ?? 'a step'), 60)}`
     case 'browser_switch_tab':
       return `${running ? 'Switching' : 'Switched'} to tab ${Number(a.index ?? 0) + 1}`
     default:
       return meta[running ? 'running' : 'done']
   }
+}
+
+/** What the browser is doing right now: Sentient uses it, or it waits for you there. */
+function Working() {
+  return useBrowserStatus().data?.hold ? 'Waiting for you in the browser' : <Shimmer>Using the browser</Shimmer>
 }
 
 /** A run of consecutive browser tool calls shown as one card: latest picture, address and the steps taken. */
@@ -82,7 +89,7 @@ export function BrowserCard({ tools, approvals = [] }: { tools: ToolCallView[]; 
         )}
       >
         {frameImage ? (
-          <img src={frameImage} alt="" className="size-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]" />
+          <img src={frameImage} alt="" className="size-full object-cover object-left-top transition-transform duration-300 group-hover:scale-[1.03]" />
         ) : (
           <span className="flex size-full flex-col items-center justify-center gap-1 text-fg-subtle transition-colors group-hover:text-fg-muted">
             <span className="flex size-8 items-center justify-center rounded-full border border-border bg-surface">
@@ -101,7 +108,7 @@ export function BrowserCard({ tools, approvals = [] }: { tools: ToolCallView[]; 
       <div className="flex min-w-0 flex-1 flex-col py-0.5">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-fg">
-            {running ? <Shimmer>Using the browser</Shimmer> : used ? 'Used the browser' : 'Browser'}
+            {running ? <Working /> : used ? 'Used the browser' : 'Browser'}
           </span>
           <span className="text-2xs text-fg-faint">
             {tools.length} {tools.length === 1 ? 'step' : 'steps'}

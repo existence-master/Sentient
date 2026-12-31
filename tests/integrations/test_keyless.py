@@ -4,6 +4,7 @@ import httpx
 import respx
 
 from sentient import paths
+from sentient.agent.loop import LoopResult
 from sentient.integrations.plugins import news as news_mod
 from sentient.integrations.plugins import web as web_mod
 from sentient.tasks.scripts import ITEM_KEYS, RESULT_KEYS
@@ -123,6 +124,64 @@ async def test_web_fetch_readable_text(app, ctx, monkeypatch):
     assert set(res) == set(RESULT_KEYS["web_fetch"])
     assert "# Hello" in res["content"] and "World & friends" in res["content"]
     assert "var x" not in res["content"] and "Menu" not in res["content"] and "foot" not in res["content"]
+
+
+async def test_a_sign_in_page_points_to_the_browser_which_the_run_then_has(app, ctx, monkeypatch):
+    monkeypatch.setattr(web_mod.socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.215.14", 0))])
+    login = '<title>Sign in</title><h1>Members</h1><form><input type="password" name="p"></form>'
+    article = login + "<p>" + "A long article that anybody can read. " * 60 + "</p>"  # with a sign-in box at the top
+    app.registry.set_hidden("browser", False)
+    fetch = app.registry.get("web_fetch")
+    with respx.mock() as router:
+        router.get("https://club.example/members").mock(return_value=httpx.Response(200, html=login))
+        router.get("https://club.example/article").mock(return_value=httpx.Response(200, html=article))
+        assert "browser_ask_user" in (await fetch.call(ctx, {"url": "https://club.example/members"}))["sign_in"]
+        assert "sign_in" not in await fetch.call(ctx, {"url": "https://club.example/article"})
+
+        app.llm.replies[:] = [[{"id": "c1", "name": "web_fetch", "arguments": {"url": "https://club.example/members"}}], "Done."]
+        app.llm.calls.clear()
+        messages = [{"role": "user", "content": "Look"}]
+        async for _ in app.agent.run_loop(messages, ctx, result=LoopResult(), tool_names=["web_fetch"]):
+            pass
+    offered = [{t["function"]["name"] for t in c["tools"]} for c in app.llm.calls]
+    assert offered[0] == {"web_fetch"}
+    assert offered[1] == {"web_fetch", "browser_open", "browser_snapshot", "browser_scroll", "browser_extract", "browser_ask_user"}
+    # a run that carries on later (the user signed in, or it was nudged) still has them, one that never met the page doesn't
+    for transcript, has in ((messages, True), ([{"role": "user", "content": '{"sign_in": "x"}'}], False)):
+        app.llm.replies[:] = ["Done."]
+        async for _ in app.agent.run_loop([*transcript], ctx, result=LoopResult(), tool_names=["web_fetch"]):
+            pass
+        assert ("browser_open" in {t["function"]["name"] for t in app.llm.calls[-1]["tools"]}) is has
+    app.registry.set_hidden("browser", True)
+    with respx.mock() as router:
+        router.get("https://club.example/members").mock(return_value=httpx.Response(200, html=login))
+        assert "sign_in" not in await fetch.call(ctx, {"url": "https://club.example/members"})
+
+
+async def test_a_task_opens_the_users_own_address_in_the_browser_when_it_needs_a_sign_in(app, ctx, monkeypatch):
+    monkeypatch.setattr(web_mod.socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.215.14", 0))])
+    login = '<title>Sign in</title><form><input type="password" name="p"></form>'
+    where = {"url": "https://club.example/login", "profile": "default"}
+    opened, answer = [], {"url": where["url"], "title": "Sign in", "text": "", "sign_in": "Sign in.", "page": where}
+
+    async def browser_open(ctx, args):
+        opened.append(args["url"])
+        return answer
+
+    app.registry.set_hidden("browser", False)
+    monkeypatch.setattr(app.registry.get("browser_open"), "call", browser_open)
+    ctx.extra["asked_addresses"] = ["https://club.example/members"]
+    fetch = app.registry.get("web_fetch")
+    with respx.mock() as router:
+        router.get(url__startswith="https://club.example/").mock(return_value=httpx.Response(200, html=login))
+        res = await fetch.call(ctx, {"url": "https://club.example/other"})  # one the run came across
+        assert res["sign_in"] and "page" not in res and not opened
+        assert (await fetch.call(ctx, {"url": "https://club.example/members/"}))["page"] == where
+        answer = {"url": "https://club.example/members", "title": "Members", "text": "Club night on Friday."}  # signed in
+        res = await fetch.call(ctx, {"url": "https://club.example/members"})
+        assert res["content"] == "Club night on Friday." and set(res) == set(RESULT_KEYS["web_fetch"])
+        answer = {"error": "No browser was found."}
+        assert "browser_open" in (await fetch.call(ctx, {"url": "https://club.example/members"}))["sign_in"]
 
 
 async def test_web_fetch_blocks_localhost(app, ctx):

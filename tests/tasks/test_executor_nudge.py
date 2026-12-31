@@ -6,6 +6,7 @@ from sentient import paths
 from sentient.agent import findings
 from sentient.agent.loop import FINAL_ANSWER_NUDGE
 from sentient.tasks.executor import announces_unfinished_work
+from sentient.tasks.service import keep_addresses
 from tests.conftest import FakeProvider
 from tests.memory.helpers import add_fact
 from tests.tasks.conftest import PLAN_FILES, REFINE_ONCE, RESULT, stream_calls
@@ -18,9 +19,19 @@ def tc(tool_name: str, **arguments):
 def test_announcement_detection():
     assert announces_unfinished_work("I will now proceed to write the poem about the Pune monsoon.")
     assert announces_unfinished_work("Let's create a four-line poem that captures the season.")
+    assert announces_unfinished_work("I will now attempt to find the website again. Let me try a different approach.")
     assert not announces_unfinished_work("I saved the poem to monsoon.txt.")
     assert not announces_unfinished_work("Here is the summary of your inbox: two invoices and a meeting request.")
     assert not announces_unfinished_work("")
+
+
+def test_an_address_the_user_gave_is_always_in_the_plan():
+    plan = [{"tool": "memory", "description": "Recall the club."}, {"tool": "web", "description": "Read the chess club's website."}]
+    kept = keep_addresses(plan, "Check https://club.example/members, and tell me when the tournament is.")
+    assert kept[0] == plan[0]
+    assert kept[1]["description"] == "Read the chess club's website. Address: https://club.example/members"
+    assert keep_addresses(kept, "Check https://club.example/members/.") == kept
+    assert keep_addresses(plan, "Check the club's website") == plan and keep_addresses([], "https://a.example") == []
 
 
 async def test_run_that_only_announces_is_nudged_to_finish(make_app):
