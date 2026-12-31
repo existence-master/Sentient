@@ -4454,6 +4454,7 @@ written to disk. After the recording the `primary` model writes the notes.
   (no notes are written then), 45 seconds without audio (the app that recorded is gone), `meetings.max_hours`, or over
   two hours of speech still waiting to become text.
 - Tools (plugin `meetings`, "Your meetings"; there once a meeting was recorded): `meeting_search` and `meeting_read`,
-  both `read` and outside content, and left out of chats that don't use memory.
+  both `read` and outside content, and left out of chats that don't use memory. For a meeting with one microphone
+  `meeting_search` gives the checked decisions and actions instead of the summary, which can guess who promised what.
 - The desktop app records the computer's sound on Windows only for now; elsewhere it sends the `you` stream alone.
 - Event `meetings.updated` (section 1).
