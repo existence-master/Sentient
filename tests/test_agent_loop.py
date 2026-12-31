@@ -834,14 +834,20 @@ def test_an_event_only_explains_the_booking_it_made():
     assert note("I booked it.", [event], **declined) == ""
     # what was booked counts, not what the meeting is about
     assert note("I booked the meeting room for our hotel review.", [event], requests=["Book the room"]) == ""
-    assert "nothing was booked" in note("I booked a room at the Lake Hotel.", [event], requests=["Book a room"])
+    for claim in ("I booked a room at the Lake Hotel.", "I booked a room for you at the Lake Hotel.",
+                  "I booked a room for two nights in the Lake Hotel."):
+        assert "nothing was booked" in note(claim, [event], requests=["Book a room"])
 
 
 def test_paying_attention_and_makers_names():
     note = outcomes.unmade_purchase_note
-    for quiet in ("I paid close attention to the details.", "We paid her a short visit.", "The order was placed by your brother."):
+    for quiet in ("I paid close attention to the details.", "We paid her a short visit.", "The order was placed by your brother.", "I paid them a visit.",
+                  "I ordered the notes by topic.", "I ordered the bills by total cost.", "I ordered the steps logically.",
+                  "I ordered the chapters in sequence.", "I ordered them in reverse alphabetical order.", "I ordered the files by due date."):
         assert note(quiet, [], requests=["Order two lamps"]) == ""
-    for claim in ("I ordered two lamps by Philips.", "I bought the tickets by Friday's deadline.", "I paid for the attention it needed."):
+    for claim in ("I ordered two lamps by Philips.", "I bought the tickets by Friday's deadline.", "I paid for the attention it needed.",
+                  "I paid for a home visit.", "I ordered the lamps by phone.", "I ordered two lamps by express delivery.",
+                  "I ordered three lamps, 40 euros in total.", "I ordered the lamps by next month's deadline."):
         assert "nothing was" in note(claim, [], requests=["Order two lamps"])
 
 

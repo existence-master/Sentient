@@ -979,7 +979,7 @@ _PURCHASE_CLAIMS: list[tuple[str, re.Pattern, str]] = [
         re.I), "strong"),
     ("pay", re.compile(
         rf"\b{_PURCHASE_SUBJECT}\s+(?:{_PURCHASE_MODIFIERS}\s+){{0,2}}"
-        r"(?:paid(?!\s+(?:(?!for\b)\w+\s+){0,2}(?:attention|homage|tribute|respects|heed)\b)(?!\s+(?:\w+\s+){0,2}a\s+(?:\w+\s+)?visit\b)"
+        r"(?:paid(?!\s+(?:(?!for\b)\w+\s+){0,2}(?:attention|homage|tribute|respects|heed)\b)(?!\s+(?:(?!for\b)\w+\s+){0,2}a\s+(?:\w+\s+)?visit\b)"
         r"|completed\s+(?:the\s+)?payment)\b",
         re.I), "strong"),
     ("book", re.compile(
@@ -1061,8 +1061,12 @@ _PURCHASE_AGREEMENT = re.compile(
 )
 # "ordered" as sorting, not buying: "I ordered the tasks by priority", "I've ordered your files alphabetically"
 _ORDERED_SORTING = re.compile(
-    r"\b(?:alphabetically|chronologically|numerically|"
-    r"by\s+(?:priority|date|name|size|importance|urgency|deadline|length|age)|"
+    r"\b(?:alphabetically|chronologically|numerically|logically|sequentially|thematically|hierarchically|randomly|"
+    r"by\s+(?:the\s+|their\s+|its\s+)?(?:due\s+|start\s+|end\s+|total\s+|creation\s+|last\s+|first\s+|file\s+)?"
+    r"(?:priority|date|name|size|importance|urgency|deadline|length|age|topic|total|category|type|kind|theme|subject|title|"
+    r"author|sender|owner|project|status|price|cost|value|amount|number|rating|score|rank|relevance|popularity|frequency|"
+    r"distance|time|month|year|colou?r|country|city|location|severity|difficulty|effort|complexity)|"
+    r"in\s+(?:sequence|(?:\w+\s+){0,2}order)|"
     r"from\s+(?:the\s+)?(?:\w+est|most|least|best|a)\s+to)\b",
     re.I,
 )
@@ -1106,7 +1110,7 @@ def _purchase_claim(
                 r"\b(?:yesterday|ago|last\s+(?:week|month|year|night))\b", after, re.I
             ):
                 continue  # "your order was placed yesterday" is news about an earlier order
-            place = re.match(r"\s+(?:at|in|on|with)\s+[^,.;]*", after, re.I)
+            place = re.match(r"\s+(?:on|with)\s+[^,.;]*", after, re.I) or re.search(r"\b(?:at|in)\s+[^,.;]*", after, re.I)
             return family, match.group(0) + (place.group(0) if place else ""), cleaned
     return "", "", ""
 
