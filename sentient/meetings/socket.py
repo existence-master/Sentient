@@ -16,7 +16,7 @@ from typing import Any
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from sentient.meetings.service import BYTES_PER_MS, MAX_CHUNK_BYTES, SAMPLE_RATE, MeetingError
+from sentient.meetings.service import BYTES_PER_MS, SAMPLE_RATE, MeetingError
 from sentient.voice.socket import UNAUTHORIZED, authorize_voice_socket
 
 log = logging.getLogger(__name__)
@@ -76,18 +76,20 @@ async def serve_capture_socket(ws: WebSocket, core: Any, node: dict[str, Any] | 
                 if at is None or now - at > 5000:
                     at = max(at or 0, now - length)
                 try:
-                    if len(pcm) > MAX_CHUNK_BYTES:
-                        raise MeetingError("That is too much audio at once.", 413)
                     await service.add_audio(rec.id, "you", at, pcm)
                 except MeetingError as exc:
-                    if not rec.ended.is_set():
+                    if service.recording is rec:
                         await refuse(exc)
+                    else:  # it is ending in Sentient: the watcher tells the device
+                        await rec.ended.wait()
                     return
                 at += length
                 continue
             with contextlib.suppress(ValueError, AttributeError):
                 if json.loads(message.get("text") or "").get("type") == "stop":
-                    await service.end(rec.id)  # the watcher answers and closes
+                    # the watcher answers and closes; a device that hangs up meanwhile must not cut this short
+                    ending = asyncio.create_task(service.end(rec.id), name="meetings:end")
+                    await asyncio.shield(ending)
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:

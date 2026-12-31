@@ -268,7 +268,6 @@ class MeetingService(Service):
         if rec is None or rec.id != meeting_id:
             return  # already ended: pressing Stop twice is not an error
         self.recording = None
-        rec.ended.set()
         self.app.sensors.end(self._sensor(meeting_id))
         for track in TRACKS:
             self._cut(rec, track)
@@ -280,6 +279,7 @@ class MeetingService(Service):
             await self._set(meeting_id, status="stopped", error=STOPPED)
         else:
             self._work(meeting_id, self._finish(rec))
+        rec.ended.set()  # only now: the device may hang up at once, and the rest must be on its way by then
         await self._apply_visibility()
 
     def _work(self, meeting_id: str, coro: Coroutine[Any, Any, None]) -> None:

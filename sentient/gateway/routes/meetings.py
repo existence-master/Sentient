@@ -9,8 +9,10 @@ from sentient.gateway.deps import AUTH, get_core
 from sentient.llm.locality import runs_here
 from sentient.meetings import MeetingError
 from sentient.meetings.service import MAX_CHUNK_BYTES
+from sentient.meetings.socket import capture_socket_endpoint
 
 router = APIRouter(prefix="/api/meetings", tags=["meetings"], dependencies=AUTH)
+device_router = APIRouter()  # the socket checks its own token
 
 
 class BeginBody(BaseModel):
@@ -102,3 +104,6 @@ async def make_task(request: Request, meeting_id: str, index: int):
         return await get_core(request).meetings.make_task(meeting_id, index)
     except MeetingError as exc:
         raise _refused(exc) from exc
+
+
+device_router.add_api_websocket_route("/ws/capture", capture_socket_endpoint)
