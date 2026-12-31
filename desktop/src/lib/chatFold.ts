@@ -227,7 +227,7 @@ export function foldTranscript(rows: TranscriptMessage[]): TimelineItem[] {
   }
 
   for (const row of rows) {
-    const flagged = (row as { interjection?: boolean }).interjection === true
+    const flagged = row.interjection === true
     // A steer is persisted as a user row in the middle of the agent loop: right after a tool
     // result and before the assistant continues. Keep it inside the running turn.
     if (row.role === 'user' && turn && (flagged || prevRole === 'tool')) {

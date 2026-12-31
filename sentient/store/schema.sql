@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     incognito       INTEGER NOT NULL DEFAULT 0,   -- 1: nothing is learned from it and it is deleted when closed (#154)
     model           TEXT,                         -- the model picked for this chat; NULL follows the default (#312)
     memory_scope    TEXT,                         -- the memories this chat uses (#155); NULL: its app's, else personal
-    node_id         TEXT                          -- the paired device it was started on (#153); NULL: none
+    node_id         TEXT,                         -- the paired device it was started on (#153); NULL: none
+    rewound_from    TEXT                          -- the chat these turns were taken out of by a rewind (#188); archived
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -48,13 +49,18 @@ CREATE TABLE IF NOT EXISTS messages (
                                                   -- untrusted, rule}; NULL when it did not ask (activity timeline, #147)
     checks        TEXT,                           -- JSON list: outcome checks of a final reply's calls (#165)
     created_at    TEXT NOT NULL,
-    summarized    INTEGER NOT NULL DEFAULT 0
+    summarized    INTEGER NOT NULL DEFAULT 0,
+    copied_from   TEXT                            -- the message this is a copy of, in a forked chat (#188): never counted
+                                                  -- or learned from again
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
 -- the activity timeline (#147) reads tool calls newest first across every chat
 CREATE INDEX IF NOT EXISTS idx_messages_tool_time ON messages(created_at) WHERE role = 'tool';
 -- ... and what the user did to a chat (role 'event', e.g. trusting it again, ADR 0029)
 CREATE INDEX IF NOT EXISTS idx_messages_event_time ON messages(created_at) WHERE role = 'event';
+
+-- ... and a message's copies in forked chats (#188)
+CREATE INDEX IF NOT EXISTS idx_messages_copied ON messages(copied_from) WHERE copied_from IS NOT NULL;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     content, content='messages', content_rowid='rowid'

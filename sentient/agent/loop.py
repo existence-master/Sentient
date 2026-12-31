@@ -33,7 +33,7 @@ import mimetypes
 import re
 import time
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
@@ -766,6 +766,7 @@ class Agent:
         self._turn_tasks: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()  # tasks running a chat reply
         # session id -> chat turns not finished yet, counted until their last write (incognito cleanup waits, #154)
         self._busy: dict[str, int] = {}
+        self._holds: dict[str, asyncio.Event] = {}  # chats whose messages are being moved (#188), set when that is done
         # one at a time per chat: trusting it again and a group member's new message (ADR 0029), so a message that
         # arrives while the user trusts the chat always leaves it marked
         self._mark_locks: dict[str, asyncio.Lock] = {}
@@ -780,6 +781,24 @@ class Agent:
     def is_busy(self, session_id: str) -> bool:
         """True from the start of a chat turn until its last write (the final or stopped reply) is done."""
         return self._busy.get(session_id, 0) > 0
+
+    @contextlib.contextmanager
+    def hold(self, session_id: str) -> Iterator[bool]:
+        """While this is open no reply starts in the chat: a new one waits. False, and nothing is held, when one runs or
+        another holds it (#188)."""
+        if self.is_busy(session_id) or session_id in self._holds:
+            yield False
+            return
+        done = self._holds[session_id] = asyncio.Event()
+        try:
+            yield True
+        finally:
+            del self._holds[session_id]
+            done.set()
+
+    async def _not_held(self, session_id: str) -> None:
+        while (done := self._holds.get(session_id)) is not None:
+            await done.wait()
 
     def create_turn_task[T](self, coro: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
         """Start a detached chat task owned by Stop before its first step, through its final cleanup."""
@@ -2234,6 +2253,7 @@ class Agent:
         turn_id = new_id()
         ev = {"session_id": session_id, "turn_id": turn_id}
         attachments = attachments or []
+        await self._not_held(session_id)
         self._busy[session_id] = self._busy.get(session_id, 0) + 1
         if (current := asyncio.current_task()) is not None:
             self._session_tasks.setdefault(session_id, set()).add(current)
@@ -2487,7 +2507,7 @@ class Agent:
                     self._spawn(
                         self._extract(
                             said, memory_review.for_context(ctx), session_id, ctx.memory_scope,
-                            own=not from_app,
+                            own=not from_app, message_id=user_message_id,
                         ), "memory"
                     )
                 if self.config.chat.auto_title and session and (session.get("title") or "") == (user_text or "")[:60]:
@@ -2508,6 +2528,7 @@ class Agent:
                             "skills_viewed": result.skills_viewed,
                             "user_text": said,
                             "reply": result.text,
+                            "message_id": message_id,
                         },
                     )
 
@@ -2548,6 +2569,7 @@ class Agent:
         chat, voice, messaging apps and the Activity timeline show it as usual. No model is called."""
         started = time.perf_counter()
         ev = {"session_id": session_id, "turn_id": new_id()}
+        await self._not_held(session_id)
         self._busy[session_id] = self._busy.get(session_id, 0) + 1
         if (current := asyncio.current_task()) is not None:
             self._session_tasks.setdefault(session_id, set()).add(current)
@@ -2985,25 +3007,33 @@ class Agent:
 
     async def _extract(
         self, user_text: str, review: dict | None = None, session_id: str | None = None, scope: str | None = None,
-        *, own: bool = True,
+        *, own: bool = True, message_id: str | None = None,
     ) -> None:
         """Mine incoming text for facts; the assistant's reply is mostly restated context and produced junk memories.
         With ``review`` (the chat read outside content) a fact is held for the user's review unless the user's own
         words back all of it (#234); instruction-shaped ones are always held. New facts go in the chat's ``scope``.
         ``own=False`` when the words are not the user's at all (an MCP app's chat, #443, or an API turn, #211):
-        facts are still mined, but nothing in them counts as the user's own backing, so the review always holds."""
+        facts are still mined, but nothing in them counts as the user's own backing, so the review always holds.
+        ``message_id``: the user's message; once they took it back (#188) nothing more is saved from it."""
         assert self.memory is not None
         if len(user_text.split()) < 4:
             return
         try:
             results = await self.memory.extract_and_store(
                 user_text, self.config.assistant.user_name, own=own, session_id=session_id,
+                **({"still": lambda: self._in_chat(session_id, message_id)} if session_id and message_id else {}),
                 **({"review": review} if review else {}),
                 **({"scope": scope} if scope and scope != memory_scopes.PERSONAL else {}),
             )
             self._publish_memory(results, session_id)
         except Exception as exc:
             log.warning("background extraction failed: %s", exc)
+
+    async def _in_chat(self, session_id: str, message_id: str) -> bool:
+        """False once the user went back to before this message (#188)."""
+        return await self.store.fetchone(
+            "SELECT 1 FROM messages WHERE id = ? AND session_id = ?", (message_id, session_id)
+        ) is not None
 
     async def _auto_title(self, session_id: str, user_text: str, reply: str, *, private: bool = False) -> None:
         """``private``: the turn had no memory, so Claude Code's own account details stay out of the title (#533)."""
@@ -3028,7 +3058,8 @@ class Agent:
             log.debug("auto title failed: %s", exc)
 
     async def _flush_memory(
-        self, transcript: str, untrusted: str = "", session_id: str | None = None, scope: str | None = None
+        self, transcript: str, untrusted: str = "", session_id: str | None = None, scope: str | None = None,
+        still: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         """Let the memory package keep durable facts from turns about to be folded into a summary. In a chat that
         read outside content they are held for the user's review (ADR 0021)."""
@@ -3038,6 +3069,8 @@ class Agent:
         held = {"review": memory_review.note(untrusted, session_id=session_id)} if untrusted else {}
         if scope and scope != memory_scopes.PERSONAL:
             held["scope"] = scope  # the chat's memory scope (#155)
+        if still is not None:
+            held["still"] = still
         try:  # publishes its own memory.updated, with the chat so it can offer Undo (#234)
             await flush(transcript, self.config.assistant.user_name, session_id=session_id, **held)
         except Exception as exc:
@@ -3047,7 +3080,7 @@ class Agent:
         """The user and assistant messages of a chat that are not in its summary yet, oldest first."""
         after, params = after_watermark(upto, "created_at", "rowid")  # same-tick messages are not skipped (#236)
         return await self.store.fetchall(
-            f"SELECT rowid, id, role, name, content, created_at FROM messages WHERE session_id = ? AND {after}"
+            f"SELECT rowid, id, role, name, content, created_at, copied_from FROM messages WHERE session_id = ? AND {after}"
             " AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY created_at, rowid",
             (session_id, *params),
         )
@@ -3097,18 +3130,21 @@ class Agent:
             # Trusting a chat does not turn another app's words into the owner's statements when they are
             # compressed later. Keep their source in the transcript and hold any extracted facts for review.
             api_source = API_SOURCE if any(r["role"] == "user" and r["name"] == API_SOURCE for r in older) else ""
-            lines = []
+            lines, new = [], []
             for row in older:
                 source = f"(from {API_SOURCE}) " if row["role"] == "user" and row["name"] == API_SOURCE else ""
                 content = row["content"] or ""
                 if self.config.integrations.hide_one_time_codes:  # a summary would keep a code for good (#128)
                     content = hide_secrets(content)
                 lines.append(f"{row['role']}: {source}{content[:800]}")
+                if not row["copied_from"]:
+                    new.append(lines[-1])
             transcript = "\n".join(lines)
-            if flush:
+            if flush and new:  # copies in a fork (#188) were learned from where they were said
                 await self._flush_memory(
-                    transcript, (session or {}).get("untrusted") or api_source, session_id,
+                    "\n".join(new), (session or {}).get("untrusted") or api_source, session_id,
                     memory_scopes.of_session(self.config, session),
+                    still=lambda: self._in_chat(session_id, older[-1]["id"]),
                 )
             kept, prev = chat_summary.split((session or {}).get("context_summary"))
             with claude_code.private(private):
@@ -3124,9 +3160,12 @@ class Agent:
                 log.warning("the summary of the older part of chat %s came back empty; it is tried again later", session_id)
                 return
             await self.store.execute(
-                "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?",
+                # not when the chat was rewound to before these turns meanwhile (#188)
+                "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?"
+                " AND EXISTS (SELECT 1 FROM messages WHERE id = ? AND session_id = sessions.id)",
                 (chat_summary.join(chat_summary.merge(kept, self._instructions(session, older)), summary),
-                 next_watermark(upto, older, "created_at", "rowid"), session_id),
+                 next_watermark(upto, older, "created_at", "rowid"), session_id,
+                 older[-1]["id"]),
             )
         except ModelRefused as exc:  # #474
             log.warning("no model could summarise the older part of the chat; it is tried again later: %s", exc)

@@ -206,6 +206,8 @@ class UserModelService(Service):
         self.vec = VecTable(app.store, VEC_TABLE)
         self.clock = lambda: datetime.now(UTC)
         self._lock = asyncio.Lock()
+        self.writing = asyncio.Lock()  # held while a refresh saves what it learned: no chat is rewound meanwhile (#188)
+        self.taken_back: set[str] = set()  # user messages that left their chat by a rewind since Sentient started
         self._vectors: dict[int, list[float]] | None = None
         self._vectors_model: str | None = None  # the embedding model ``_vectors`` were read for
         self._background: set[asyncio.Task] = set()
@@ -331,7 +333,7 @@ class UserModelService(Service):
 
     async def _insert(
         self, statement: str, dimension: str, *, confidence: float, status: str, source: str, evidence: list[dict],
-        review: dict | None = None,
+        review: dict | None = None, embed: bool = True,
     ) -> dict:
         iid, ts = new_id(), now_iso()
         cur = await self.app.store.execute(
@@ -342,7 +344,8 @@ class UserModelService(Service):
                 reviews.dump(review),
             ),
         )
-        await self._embed_insight(int(cur.lastrowid), statement)
+        if embed:
+            await self._embed_insight(int(cur.lastrowid), statement)
         ins = await self._get(iid)
         assert ins is not None
         return ins
@@ -620,7 +623,8 @@ class UserModelService(Service):
             rows = await store.fetchall(
                 "SELECT m.id, m.content, m.created_at, s.untrusted FROM messages m LEFT JOIN sessions s"
                 " ON s.id = m.session_id WHERE m.role = 'user' AND m.content IS NOT NULL"
-                f" AND m.content != '' AND {after} AND COALESCE(s.incognito, 0) = 0"  # never incognito (#154)
+                f" AND m.content != '' AND m.copied_from IS NULL AND {after} AND COALESCE(s.incognito, 0) = 0"  # never incognito (#154)
+                " AND s.rewound_from IS NULL"  # nor what the user took back by going back in a chat (#188)
                 " ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?",
                 (*params, cfg.recent_messages),
             )
@@ -701,10 +705,8 @@ class UserModelService(Service):
         evidence, sections, outside = await self._gather(since)
         if not evidence:
             return counts
-        outside_refs = [evidence[a] for a in outside]
         current = await self._insights(("confirmed", "active", "disputed"), limit=40)
         aliases = {f"i{n}": ins for n, ins in enumerate(current, 1)}
-        by_id = {ins["id"]: ins for ins in current}
         name = self.user_name or "the user"
         summary = await store.get_meta("user_model.summary") or ""
         insight_lines = "\n".join(
@@ -735,7 +737,26 @@ class UserModelService(Service):
         except Exception as exc:
             log.warning("user model refresh failed: %s", exc)
             return counts
+        added: list[dict] = []
+        async with self.writing:
+            if any(e["ref"] in self.taken_back for e in evidence.values() if e["kind"] == "message"):  # the answer may repeat what they took back: read what is left instead
+                await store.set_meta("user_model.turns_since_refresh", str(cfg.refresh_after_turns))
+                log.info("user model refresh (%s): the user went back in a chat meanwhile; nothing saved", trigger)
+                return counts
+            await self._apply(raw, evidence, outside, current, aliases, summary, counts, added, now)
+        log.info("user model refresh (%s): %s", trigger, counts)
+        for ins in added:  # a model call, so not while a rewind may be waiting
+            await self._embed_insight(ins["_rid"], ins["statement"])
+        return counts
 
+    async def _apply(
+        self, raw: Any, evidence: dict[str, dict], outside: dict[str, str], current: list[dict], aliases: dict[str, dict],
+        summary: str, counts: dict, added: list[dict], now: datetime,
+    ) -> None:
+        """Save what the model answered. New insights go into ``added``; the caller embeds them."""
+        cfg, store = self.cfg, self.app.store
+        outside_refs = [evidence[a] for a in outside]
+        by_id = {ins["id"]: ins for ins in current}
         retired = await self._insights(("retired",), limit=200)
         held = await self.pending_insights()
         active_inferred = sum(1 for i in current if not protected(i))
@@ -783,8 +804,9 @@ class UserModelService(Service):
                     ins = await self._insert(
                         statement, normalize_dimension(op.get("dimension")), confidence=conf, status=PENDING,
                         source="inferred", evidence=refs,
-                        review=reviews.note(outside[first], evidence[first]["quote"]),
+                        review=reviews.note(outside[first], evidence[first]["quote"]), embed=False,
                     )
+                    added.append(ins)
                     held.append(_public(ins))
                     counts["held"] += 1
                     changed_ids.add(ins["id"])
@@ -797,8 +819,9 @@ class UserModelService(Service):
                         conf = min(conf, 0.4)
                     ins = await self._insert(
                         statement, normalize_dimension(op.get("dimension")), confidence=conf,
-                        status="active", source="inferred", evidence=refs,
+                        status="active", source="inferred", evidence=refs, embed=False,
                     )
+                    added.append(ins)
                     current.append(ins)
                     by_id[ins["id"]] = ins
                     active_inferred += 1
@@ -855,8 +878,6 @@ class UserModelService(Service):
             await store.set_meta(key, str(self._read_marks.get(kind) or ""))  # also "": a later fact is never skipped
         if summary_changed or changed_ids or counts["questions"]:
             await self._touch(summary_changed=summary_changed, changed=len(changed_ids))
-        log.info("user model refresh (%s): %s", trigger, counts)
-        return counts
 
     @staticmethod
     def _summary_from(raw: Any) -> str:

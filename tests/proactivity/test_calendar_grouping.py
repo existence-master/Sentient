@@ -437,6 +437,25 @@ async def test_a_later_cancellation_takes_its_event_out_of_the_group_without_an_
     assert {r["status"] for r in await rows(app, "status")} == {"replaced"} and True not in alerts
 
 
+async def test_own_cancellation_keeps_the_rest_of_the_group(app):  # noqa: F811
+    pro = app.proactivity
+    original = series_events(count=3, first_day=MONDAY + timedelta(days=8, hours=1))
+    for ev in original:
+        assert await pro._mark_seen("gcalendar", ev)
+    moved = moved_by_a_day(original)
+    app.fake.json_replies.append({"actionable": False})
+    await pro._process_batch("gcalendar", moved, event_type="updated_event", now=MONDAY)
+
+    await pro._process_batch(
+        "gcalendar", [{**moved[1], "status": "cancelled", "own_change": True}],
+        event_type="cancelled_event", now=MONDAY + timedelta(minutes=1),
+    )
+
+    found = await rows(app, "status, description")
+    assert [r["status"] for r in found] == ["replaced", "held"]
+    assert "2 events" in found[1]["description"]
+
+
 async def test_a_series_that_arrives_before_its_dates_still_makes_one_group(app):  # noqa: F811
     pro = app.proactivity
     dates = series_events(count=4, first_day=MONDAY + timedelta(days=8, hours=1))
