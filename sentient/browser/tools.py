@@ -11,7 +11,12 @@ import functools
 from typing import Any
 
 from sentient.browser import replay
-from sentient.browser.service import BrowserError, _friendly_playwright_error, service_from
+from sentient.browser.service import (
+    DEFAULT_PROFILE,
+    BrowserError,
+    _friendly_playwright_error,
+    service_from,
+)
 from sentient.tools.base import SIGN_IN_KEY, Risk, Tool, ToolContext, ToolPlugin, tool
 
 SAFETY = (
@@ -65,8 +70,11 @@ def btool(name: str, *, risk: Risk, risk_kind: str | None = None):
                     return {"error": "The user has the browser and hasn't handed it back. Go on without it, or say so."}
                 result = await fn(ctx, **kwargs)
                 why = result.get("needs_user") if isinstance(result, dict) else None
-                if not why and isinstance(result, dict) and result.get(SIGN_IN_KEY) and "task_id" in (ctx.extra or {}):
-                    result["page"] = service.stopped_for_user()  # a task pauses here (tasks/stuck.py)
+                if not why and isinstance(result, dict) and "task_id" in (ctx.extra or {}):  # a task can pause here (tasks/stuck.py)
+                    if result.get(SIGN_IN_KEY):
+                        result["page"] = service.stopped_for_user()
+                    elif result.get("url") and service.active_profile not in ("", DEFAULT_PROFILE):
+                        result.setdefault("profile", service.active_profile)
                 return await _users_turn(service, ctx, result, str(why)) if why else result
             except BrowserError as exc:
                 return {"error": str(exc)}

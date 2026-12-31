@@ -177,6 +177,7 @@ class Replay:
     # ------------------------------------------------------------------ steps
     async def _do(self, step: dict, number: int) -> None:
         kind, service, ctx = step["do"], self.service, self.ctx
+        await self._users_turn(number)
         if kind == "open":
             if step.get("new_tab"):
                 await service.new_tab(ctx)
@@ -198,6 +199,15 @@ class Replay:
             await {"click": self._click, "type": self._type, "choose": self._choose, "check": self._check_box,
                    "press": self._press}[kind](step, number, el)
         service.note_replay_tab()
+
+    async def _users_turn(self, number: int) -> bool:
+        """Wait while the user has the browser (#191). True when they had it: the page can be another one now."""
+        if not self.service.with_user:
+            return False
+        if not await self.service.wait_for_user(self.ctx):
+            raise _Stop({"error": f"The user has the browser and hasn't handed it back, so this stopped before step {number}.",
+                         "step": number, "then": self._go_on(number - 1)})
+        return True
 
     async def _click(self, step: dict, number: int, el: dict) -> None:
         if self._asks(safety.click_risk(el)):
@@ -266,6 +276,9 @@ class Replay:
             page = await self.service.snapshot(self.ctx)
             self._collect(page)
             el = find(self.service.snapshot_elements(), target) if target.get("role") != "text" else await self._find_text(target)
+            if await self._users_turn(number):
+                deadline = time.monotonic() + FIND_TIMEOUT_S
+                continue  # look again: what was found is from before they had it
             if el is not None and not el.get("disabled"):
                 return el
             if time.monotonic() >= deadline:

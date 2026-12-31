@@ -1197,11 +1197,15 @@ class TaskService(Service):
             await self._resolve_question_notifications(run_id, "answered", answer=text)
             return await self.cancel_run(task_id, run_id, note="Cancelled after getting stuck.")
         reason = str(pending.get("reason") or "something went wrong")
-        messages = [*(run.get("messages") or []), {"role": "user", "content": stuck.note(reason, text, pending.get("page"))}]
+        page = pending.get("page") or {}
+        said = {"role": "user", "content": stuck.note(reason, text, page)}
+        if page.get("profile"):
+            said[stuck.PROFILE_KEY] = page["profile"]  # the run goes on in the profile the user did it in
+        messages = [*(run.get("messages") or []), said]
         if not await self.repo.resume_run(run_id, messages):
             raise TaskConflict("This run is not waiting for an answer.")  # answered or cancelled meanwhile
         if pending.get("stuck") == "blocked":  # they did their step in the browser: the run may use it again (#111)
-            await self.app.browser.hand_back(resume=False)
+            await self.app.browser.hand_back(answered=(task_id, run_id))
         await self.progress(task_id, run_id, {"type": "info", "content": f"You answered: {text}"})
         await self._running_again(task_id, run)
         await self._resolve_question_notifications(run_id, "answered", answer=text)

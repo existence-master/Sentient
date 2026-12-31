@@ -470,6 +470,8 @@ async def execute_single(
             if isinstance(checkpoint, list) and checkpoint:
                 if svc.holding(run_id):  # paused before an approved call ran: it runs once the task is resumed
                     raise RunHeld()
+                if (profile := stuck.profile_in(checkpoint)) in app.config.browser.profiles:
+                    ctx.extra["browser_profile"] = profile  # the one it was using, not the task's own again (#111)
 
                 def helper_moved(_id: str, _text: str) -> None:
                     if watch.stall_s:

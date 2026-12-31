@@ -9,8 +9,8 @@ import threading
 
 import pytest
 
+from sentient.browser import replay, signins
 from sentient.browser import service as browser_service
-from sentient.browser import signins
 from sentient.browser import tools as bt
 from sentient.tasks import stuck
 from tests.browser.conftest import make_ctx
@@ -236,6 +236,88 @@ async def test_a_task_or_a_phone_chat_never_opens_a_window(desk, club):
     assert desk._active.url == page["url"]
     await desk.hand_back()
     await until(lambda: done == [("t1", "r1")])
+
+
+async def test_the_browser_goes_back_only_to_the_run_the_user_has_it_for(desk, club):
+    done = []
+
+    class Tasks:
+        async def user_step_done(self, *run):
+            done.append(run)
+
+    desk.app.tasks = Tasks()
+    first, second = {"url": f"{club}/login", "profile": "default"}, {"url": f"{club}/pay", "profile": "default"}
+    await desk.take_over(run=("a", "1"), page=first)
+    with pytest.raises(browser_service.BrowserError, match="for something else right now"):
+        await desk.take_over(run=("b", "2"), page=second)  # its page isn't the one that is open
+    await desk.take_over(run=("a", "1"), page=first)  # pressed twice
+    await desk.hand_back(answered=("b", "2"))  # the other run was answered on its card
+    assert desk.with_user and desk._active.url == first["url"]
+    await desk.hand_back()
+    await until(lambda: done == [("a", "1")])
+
+    await desk.take_over()  # they took it themselves and are on the page a run waits at
+    with pytest.raises(browser_service.BrowserError):
+        await desk.take_over(run=("b", "2"), page=second)
+    await desk.take_over(run=("c", "3"), page={"url": first["url"], "profile": ""})
+    await desk.hand_back(answered=("c", "3"))
+    assert not desk.with_user and done == [("a", "1")]  # already answered: not told again
+
+
+async def test_a_signed_out_site_stays_signed_out_after_a_restart(desk, club):
+    ctx = chat(desk)
+    await bt.browser_open.call(ctx, {"url": f"{club}/members"})
+    asking = asyncio.create_task(bt.browser_ask_user.call(ctx, {"step": "sign in"}))
+    await sign_in(desk)
+    await until(lambda: any(c["name"] == "member" for c in desk._session_cookies.get("default", [])))
+    await desk.hand_back()
+    await asyncio.wait_for(asking, 40)
+    await until(lambda: desk.signins is not None and "127.0.0.1" in str(desk.app.store.data))
+    await desk.sign_out("default", "127.0.0.1")
+    assert not any(c["name"] == "member" for c in desk._session_cookies["default"])
+    await desk._context.close()  # closed from outside: nothing is read from it again
+    await until(lambda: desk._context is None)
+    assert (await bt.browser_open.call(ctx, {"url": f"{club}/members"}))["title"] == "Sign in"
+
+
+async def test_a_replay_waits_while_the_user_has_the_browser(desk, club):
+    steps = [{"do": "open", "url": f"{club}/pay"}, {"do": "open", "url": f"{club}/login"}]
+    run = replay.Replay(desk, chat(desk), "x", {"version": 1, "steps": steps, "inputs": []}, {})
+    do, taken = run._do, asyncio.Event()
+
+    async def step(what, number):
+        if number == 2:
+            await desk.take_over()
+            taken.set()
+        await do(what, number)
+
+    run._do = step
+    going = asyncio.create_task(run.run())
+    await asyncio.wait_for(taken.wait(), 30)
+    await asyncio.sleep(0.5)
+    assert not going.done() and desk._active.url == f"{club}/pay"
+    await desk.hand_back()
+    assert (await asyncio.wait_for(going, 30))["url"] == f"{club}/login"
+
+    run._do = do
+    await desk.take_over()
+    waiting = asyncio.create_task(run.run())
+    await asyncio.sleep(0.2)
+    await desk.hand_back(False)
+    out = await asyncio.wait_for(waiting, 30)
+    assert "hasn't handed it back" in out["error"] and out["step"] == 1 and run.next_call["from_step"] == 1
+
+
+async def test_a_task_says_which_profile_it_stopped_in(desk, club):
+    desk.app.config.browser.profiles["work"] = desk.app.config.browser.profiles["default"].model_copy()
+    task = chat(desk)
+    task.extra["task_id"] = "t1"
+    await bt.browser_open.call(task, {"url": f"{club}/pay", "profile": "work"})
+    seen = await bt.browser_snapshot.call(task, {})
+    assert seen["profile"] == "work"
+    watch = stuck.Watch(None, stall_s=0, error_limit=0)
+    watch._result("browser_snapshot", {**seen, "text": "Are you a robot?"}, False)
+    assert watch.page == {"url": f"{club}/pay", "profile": "work"}
 
 
 async def test_a_picture_that_never_comes_does_not_hold_up_the_work(desk, club, monkeypatch):

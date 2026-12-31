@@ -7,6 +7,7 @@ A stuck run pauses as ``waiting_for_user`` with a plain reason and the options "
 from __future__ import annotations
 
 import asyncio
+import json
 
 from sentient.llm.events import ToolResultEvent
 from sentient.llm.provider import StreamChunk, ToolCall
@@ -254,6 +255,41 @@ async def test_a_browser_step_for_the_user_goes_on_when_they_hand_the_browser_ba
     last = stream_calls(llm)[1]["messages"][-1]
     assert "The user did it in the browser" in last["content"] and page["url"] in last["content"]
     assert await app.tasks.step_page(task_id, run["run_id"]) is None
+
+
+async def test_a_run_goes_on_in_the_profile_the_user_did_the_step_in(make_app):
+    seen = []
+
+    @tool("browser_look", risk=Risk.read)
+    async def look(ctx: ToolContext) -> dict:
+        """Look at the page."""
+        seen.append(ctx.extra.get("browser_profile"))
+        if len(seen) > 1:
+            return {"text": "Friday"}
+        return {"needs_user": "sign in to club.example", "page": {"url": "https://club.example/login", "profile": "work"}}
+
+    llm = FakeProvider(replies=[call("browser_look", 1), call("browser_look", 2), "It is on Friday."], json_replies=[dict(RESULT)])
+    app = await make_app(llm)
+    app.config.browser.profiles["work"] = app.config.browser.profiles["default"].model_copy()
+    task_id = await start_task(app, look)
+    run = (await app.tasks.get(task_id))["runs"][-1]
+    # the user has the browser for another run: answering this one leaves it with them
+    app.browser._hold = {"why": "", "site": "", "asked": False, "since": ""}
+    app.browser._hold_run = ("another", "run")
+    await answer(app, task_id, run["run_id"], "Continue")
+    assert seen == [None, "work"]
+    assert app.browser._hold_run == ("another", "run")
+    assert 'profile "work"' in str(stream_calls(llm)[1]["messages"])
+
+
+def test_the_profile_a_checkpoint_was_using():
+    def browser(**args):
+        fn = {"name": "browser_open", "arguments": json.dumps(args)}
+        return {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function", "function": fn}]}
+
+    assert stuck.profile_in([browser(url="a"), {"role": "user", "content": "hi"}]) == ""
+    assert stuck.profile_in([browser(url="a", profile="work"), browser(url="b")]) == "work"
+    assert stuck.profile_in([browser(url="a", profile="work"), {"role": "user", "content": "", "browser_profile": "home"}]) == "home"
 
 
 async def until_status(app, task_id: str, status: str) -> None:

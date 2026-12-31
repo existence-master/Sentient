@@ -22,6 +22,7 @@ from typing import Any
 
 from sentient.browser.signins import site_of
 from sentient.llm.events import ToolCallEvent, ToolResultEvent
+from sentient.llm.provider import parse_json_loose
 from sentient.tools.base import SIGN_IN_KEY
 
 TRY_AGAIN = "Try again"
@@ -30,6 +31,7 @@ CANCEL = "Cancel"
 DONE = "Continue"  # the user did the step only they can do (#111)
 OPTIONS = [TRY_AGAIN, SKIP, CANCEL]
 KINDS = ("stalled", "errors", "blocked")
+PROFILE_KEY = "browser_profile"  # on the message that answers a browser step: the profile the user did it in
 
 _HUMAN_CHECK_RE = re.compile(
     r"verify (?:that )?you(?:'re| are) (?:a )?human|are you a robot|i'?m not a robot|confirm you(?:'re| are) not a robot"
@@ -181,13 +183,31 @@ def choice(answer: str) -> str | None:
     return {TRY_AGAIN.lower(): "retry", DONE.lower(): "retry", SKIP.lower(): "skip", CANCEL.lower(): "cancel"}.get(_norm(answer))
 
 
+def profile_in(checkpoint: list[dict]) -> str:
+    """The browser profile a paused run was using: the one its page was open in, or its last browser call named. "" when
+    it named none (then it is the task's own)."""
+    for m in reversed(checkpoint):
+        if m.get(PROFILE_KEY):
+            return str(m[PROFILE_KEY])
+        for call in reversed(m.get("tool_calls") or []):
+            fn = call.get("function") or {}
+            if str(fn.get("name") or "").startswith("browser_"):
+                args = fn.get("arguments")
+                args = parse_json_loose(args) if isinstance(args, str) else args
+                if isinstance(args, dict) and args.get("profile"):
+                    return str(args["profile"]).strip()
+    return ""
+
+
 def note(reason: str, answer: str, page: dict | None = None) -> str:
     """The message the model reads when the run carries on after being stuck."""
     picked = choice(answer)
     if picked == "retry" and page:
+        other = page.get("profile") not in (None, "", "default")
+        profile = f' and profile "{page["profile"]}"' if other else ""
         return (
             f"You stopped for a step only the user can do ({reason}). The user did it in the browser, so don't ask for it "
-            f"again. Call browser_snapshot and go on from there. If no page is open, open {page['url']} with browser_open."
+            f"again. Call browser_snapshot and go on from there. If no page is open, open {page['url']} with browser_open{profile}."
         )
     if picked == "retry":
         return f"You got stuck ({reason}). The user asked you to try again. If it fails the same way, try a different way."

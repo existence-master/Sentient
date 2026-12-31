@@ -3153,7 +3153,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     the `page` it stopped at. A phone or messaging chat, and work nobody asked for, never opens a window: the answer says
     where to do it.
   - `POST /api/browser/take-over` `{task_id?, run_id?}` → status. With a run: opens the page it waits at, and the run goes on
-    when the browser is handed back. 409 when nothing is open, or that run isn't waiting there any more.
+    when the browser is handed back. 409 when nothing is open, that run isn't waiting there any more, or
+    the user has the browser for another run or page (hand it back first).
   - `POST /api/browser/hand-back` `{done?: true}` → status. `done: false`: the user couldn't do it; Sentient goes on
     without the step and doesn't ask again. Closing the window, or the browser, hands it back too. Stop everything ends the wait.
   - Cookies without an end date, where many sites keep a sign-in, are kept in memory while the engine runs and put back

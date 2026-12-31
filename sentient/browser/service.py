@@ -397,6 +397,16 @@ class BrowserService(Service):
             if not page.is_closed() and page not in self._internal_pages
         ]
 
+    @property
+    def with_user(self) -> bool:
+        """The user has the browser right now; Sentient's own steps wait."""
+        return self._hold is not None
+
+    @property
+    def active_profile(self) -> str:
+        """The profile that is open, "" when the browser is closed."""
+        return self._profile if self._context is not None else ""
+
     async def status(self) -> dict:
         running = self._context is not None
         name = self._profile if running else DEFAULT_PROFILE
@@ -920,14 +930,18 @@ class BrowserService(Service):
         ``page``: the ``{url, profile}`` that run stopped at."""
         if self.recording_active:
             raise BrowserError("You're showing Sentient a task right now. Press Done or Discard first.")
-        if self._hold is not None:
-            self._hold_run = run or self._hold_run
-            return await self.status()
         profile, url = (None, None) if self._context is not None else (self._left_at or (None, None))
-        here = {"url": self._active.url if self._active is not None else "", "profile": self._profile}
-        other = bool(page and page.get("url")) and (self._context is None or page != here)
-        if page and other:
-            profile, url = page.get("profile") or DEFAULT_PROFILE, page["url"]
+        there = (page.get("profile") or DEFAULT_PROFILE, page["url"]) if page and page.get("url") else None
+        here = (self._profile, self._active.url if self._active is not None else "") if self._context is not None else None
+        other = there is not None and there != here
+        if self._hold is not None:
+            if run is not None and run != self._hold_run:
+                if self._hold_run is not None or other:  # handing back would answer a run whose page never opened
+                    raise BrowserError("You have the browser for something else right now. Hand it back first, then open this one.")
+                self._hold_run = run
+            return await self.status()
+        if there is not None and other:
+            profile, url = there
         if self._context is None and not url:
             raise BrowserError("Sentient has no page open right now. Use Sign in to a website to open one.")
         hold = self._hold = {"why": why, "site": "", "asked": asked, "since": datetime.now(UTC).isoformat()}
@@ -951,11 +965,11 @@ class BrowserService(Service):
             await self._publish_status()
         return await self.status()
 
-    async def hand_back(self, done: bool = True, *, resume: bool = True) -> dict:
-        """The user is finished (or, with ``done`` false, could not do it): Sentient goes on. ``resume`` false: the
-        paused task run was already answered."""
-        if self._hold is not None:
-            if not resume:
+    async def hand_back(self, done: bool = True, *, answered: tuple[str, str] | None = None) -> dict:
+        """The user is finished (or, with ``done`` false, could not do it): Sentient goes on. ``answered``: only when the
+        user has the browser for this task run, which was already answered."""
+        if self._hold is not None and (answered is None or answered == self._hold_run):
+            if answered is not None:
                 self._hold_run = None
             if self._active is not None and not self._active.is_closed():
                 self._left_at = (self._profile, self._active.url)
@@ -1029,6 +1043,9 @@ class BrowserService(Service):
         if self.recording_active or self._hold is not None or self._for_user:
             raise BrowserError("The browser is open for you right now. Close its window or hand it back first.")
         async with self._lock:
+            if self._turn_task is not None and not self._turn_task.done():  # it would note the sign-in again
+                self._turn_task.cancel()
+                await asyncio.gather(self._turn_task, return_exceptions=True)
             opened = self._context is None or self._profile != profile
             if opened:
                 await self._shutdown(publish=False)
@@ -1041,6 +1058,8 @@ class BrowserService(Service):
                     await page.goto("about:blank")
             for domain in {c["domain"] for c in await context.cookies() if signins.covers(site, c["domain"])}:
                 await context.clear_cookies(domain=domain)
+            kept = self._session_cookies.get(profile, [])  # put back at the next start
+            self._session_cookies[profile] = [c for c in kept if not signins.covers(site, c["domain"])]
             page = await context.new_page()
             try:
                 cdp = await context.new_cdp_session(page)
