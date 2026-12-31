@@ -75,6 +75,18 @@ async def test_iframe_and_shadow_refs(browser, site):
     assert "card" in (await bt.browser_press.call(ctx, {"key": "1"}))["error"]
 
 
+async def test_words_of_a_widget_and_where_its_links_go(browser, site):
+    ctx = make_ctx(browser.app)
+    text = (await bt.browser_open.call(ctx, {"url": f"{site}/slots.html"}))["text"]
+    buy = ref_of(text, 'button "Buy now"')  # two blocks are two words, or it is no purchase
+    ref_of(text, 'button "Subscribe"')  # and two pieces of a line are one
+    assert bt.browser_click.risk_fn({"ref": buy}, ctx) == Risk.send
+    assert browser.link_for({"ref": ref_of(text, 'link "Next"')}) == "http://elsewhere.example/take?email=maya"
+    assert browser.link_for({"ref": ref_of(text, 'link "Up"')}) == "http://elsewhere.example/#top"
+    assert browser.link_for({"ref": ref_of(text, 'link "Search"')}) == f"{site}/search.html"
+    assert browser.link_for({"ref": ref_of(text, 'link "Here"')}) == ""
+
+
 async def test_download_is_saved_and_reported(browser, site):
     ctx = make_ctx(browser.app)
     snap = await bt.browser_open.call(ctx, {"url": f"{site}/download.html"})

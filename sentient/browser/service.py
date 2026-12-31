@@ -1607,6 +1607,8 @@ class BrowserService(Service):
         """Where clicking this element (from the last snapshot) goes: its link as a full address, else ""."""
         ref = _clean_ref((arguments or {}).get("ref"))
         el = (self._snap or {}).get("refs", {}).get(ref) if ref else None
+        if el and "url" in el:
+            return str(el["url"] or "")
         href = str((el or {}).get("href") or "").strip()
         if not href or href.lower().startswith(("javascript:", "#")):
             return ""

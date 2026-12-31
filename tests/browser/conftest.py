@@ -56,6 +56,12 @@ PAGES = {
     root.innerHTML = '<button>Shadow</button>';
     root.querySelector('button').onclick = e => e.target.textContent = 'Shadow clicked';
   </script>""",
+    "slots.html": """<!doctype html>
+  <div id="card"><span slot="a" style="display: block">Buy</span><span slot="b" style="display: block">now</span><b slot="c">Sub</b><i slot="d">scribe</i></div>
+  <iframe srcdoc="<base href='http://elsewhere.example/'><a href='take?email=maya'>Next</a><a href='#top'>Up</a>"></iframe>
+  <a href="/search.html">Search</a><a href="#here">Here</a>
+  <script>document.querySelector('#card').attachShadow({mode: 'open'}).innerHTML =
+    '<button><slot name="a"></slot><slot name="b"></slot></button><button><slot name="c"></slot><slot name="d"></slot></button>'</script>""",
     "search.html": "<!doctype html><title>Results</title><main><h1>Results page</h1><p>Search results here.</p></main>",
     "help.html": "<!doctype html><title>Help</title><main><h1>Help center</h1></main>",
     "download.html": '<!doctype html><title>Downloads</title><a href="/report.txt" download>Download report</a>',

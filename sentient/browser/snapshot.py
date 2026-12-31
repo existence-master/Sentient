@@ -63,8 +63,9 @@ function renderedChild(node) {
   if (node.nodeType !== Node.ELEMENT_NODE) return '';
   const style = getComputedStyle(node);
   if (style.display === 'none' || style.visibility !== 'visible' || style.contentVisibility === 'hidden' || style.opacity === '0') return '';
-  if (node.tagName === 'SLOT') return node.assignedNodes({flatten: true}).map(renderedChild).join('');
-  return controlText(node);
+  if (node.tagName === 'BR') return ' ';
+  const text = node.tagName === 'SLOT' ? node.assignedNodes({flatten: true}).map(renderedChild).join('') : controlText(node);
+  return /^(inline|contents|ruby)/.test(style.display) ? text : ' ' + text + ' ';  // "Buy" and "now" in two blocks are two words
 }
 function controlText(el) {
   if (!el.querySelector('slot')) return el.innerText || '';
@@ -219,7 +220,13 @@ function describe(el, ref) {
     disabled: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'),
     is_submit: (tag === 'button' && (type === '' || type === 'submit') && !!(el.form)) || (tag === 'input' && (type === 'submit' || type === 'image')),
   };
-  if (tag === 'a') { d.href = clip(el.getAttribute('href'), 100); if (el.getAttribute('target')) d.target = el.getAttribute('target'); }
+  if (tag === 'a') {
+    d.href = clip(el.getAttribute('href'), 100);
+    // where it goes, as the browser works it out: a frame or a <base> can change that. Nothing for a place on the same page.
+    const to = typeof el.href === 'string' ? el.href : '';
+    d.url = /^https?:/i.test(to) && to.split('#')[0] !== el.ownerDocument.URL.split('#')[0] ? to.slice(0, 4000) : '';
+    if (el.getAttribute('target')) d.target = el.getAttribute('target');
+  }
   if (isField && type !== 'checkbox' && type !== 'radio' && !['button', 'submit', 'reset', 'image'].includes(type)) {
     d.value = type === 'password' ? '' : clip(el.isContentEditable ? el.innerText : el.value, 60);
   }
