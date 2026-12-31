@@ -63,6 +63,7 @@ from sentient.tasks import (
     limits,
     mcp_tasks,
     scripts,
+    share,
     stuck,
     swarm,
 )
@@ -336,6 +337,10 @@ class TaskService(Service):
             raise TaskNotFound(task_id)
         return task
 
+    async def stored(self, task_id: str) -> dict:
+        """The task's row as it is saved."""
+        return await self._require(task_id)
+
     async def _set(self, task_id: str, fields: dict) -> None:
         await self.repo.update_task(task_id, {**fields, "updated_at": self.now_iso()})
 
@@ -473,6 +478,48 @@ class TaskService(Service):
         return await self._create_from_outside(
             prompt, mcp_tasks.MEETING,
             {"source": mcp_tasks.MEETING, "app": "Meeting notes", "meeting": title, "meeting_id": meeting_id})
+
+    async def check_file(self, text: str, filename: str = "") -> dict:
+        """What a task file (#184) would add, before anything is saved: ``{task, vetting, apps}``."""
+        fields = share.read_task(text, self.app.registry, self.tz_name(), self.now())
+        connected = await self.app.integrations.connected_plugins()
+        return {"task": fields, "vetting": share.vet_task(fields, filename=filename[:200]),
+                "apps": share.apps_of(fields, self.app.registry, connected)}
+
+    async def create_from_file(self, text: str, filename: str = "", *, accept_risk: bool = False) -> dict:
+        """Add the task a file describes. Its plan always waits for approval; without one it is planned first."""
+        checked = await self.check_file(text, filename)
+        if checked["vetting"]["verdict"] == "high" and not accept_risk:
+            raise TaskConflict(checked["vetting"]["summary"])
+        fields = checked["task"]
+        script = fields.pop("script")
+        ready = bool(fields["plan"] or script)
+        now = self.now_iso()
+        task: dict[str, Any] = {
+            **fields,
+            "status": "approval_pending" if ready else "planning",
+            "assignee": "ai",
+            "original_prompt": fields["description"],
+            "source": mcp_tasks.FILE,
+            "enabled": True,
+            "model": None,
+            "memory_scope": memory_scopes.chat_scope(None),
+            "original_context": {"source": mcp_tasks.FILE, "app": "A task file", "file": filename[:200]},
+            "chat_history": [],
+            "clarifying_questions": [],
+            "task_type": "script" if script else "single",
+            "script": script,
+            "created_at": now,
+            "updated_at": now,
+        }
+        if ready and checklist.applies(task):
+            task["setup"] = checklist.prefill(task, self.app.registry)
+        task_id = await self.repo.insert_task(task)
+        data = await self.publish(task_id)
+        if not ready:
+            self._spawn(self._plan_job(task_id), f"plan:{task_id}")
+        assert data is not None
+        return data
 
     async def _create_from_outside(self, prompt: str, source: str, context: dict) -> dict:
         prompt = (prompt or "").strip()

@@ -1,0 +1,21 @@
+{
+  "id": "topic-news",
+  "order": 70,
+  "category": "Keep an eye on",
+  "icon": "news",
+  "title": "News on a topic",
+  "summary": "The five things worth knowing, once a week.",
+  "prompt": "Every {day} at 9:00, search the web for news from the last 7 days about {topic} and give me the five most important points, each with a link.",
+  "blanks": [
+    {
+      "id": "topic",
+      "label": "Topic",
+      "example": "electric cars in India"
+    },
+    {
+      "id": "day",
+      "label": "Day",
+      "value": "Monday"
+    }
+  ]
+}

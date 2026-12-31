@@ -7,6 +7,7 @@ import {
   IconCalendarCog,
   IconCheck,
   IconCopy,
+  IconDownload,
   IconDots,
   IconFileDescription,
   IconFlask,
@@ -47,6 +48,7 @@ import {
   Tooltip
 } from '@/components/ui'
 import { useAway, useTask, useTasks } from '@/hooks/tasks'
+import { SaveTaskDialog } from '@/features/tasks/gallery/TaskFiles'
 import { isApiError } from '@/lib/api'
 import { modelShortName } from '@/lib/models'
 import type { Task, TaskSchedule } from '@/lib/types'
@@ -289,6 +291,7 @@ function canTryFirst(task: Task): boolean {
 function ActionBar({ task, ops, missing, layout, onClose, onShowRuns }: { task: Task; ops: Ops; missing: MissingIntegration[]; layout: 'panel' | 'page'; onClose?: () => void; onShowRuns: () => void }) {
   const navigate = useNavigate()
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [saving, setSaving] = useState(false)
   const id = task.task_id
   const kind = taskKind(task)
   const run = processingRun(task)
@@ -441,6 +444,11 @@ function ActionBar({ task, ops, missing, layout, onClose, onShowRuns }: { task: 
           <DropdownMenuItem icon={<IconCopy />} onSelect={() => void copyText(id).then((ok) => ok && toast.message('Task ID copied'))}>
             Copy task ID
           </DropdownMenuItem>
+          {task.task_type !== 'swarm' && !['planning', 'clarification_pending'].includes(task.status) && (
+            <DropdownMenuItem icon={<IconDownload />} onSelect={() => setSaving(true)}>
+              Save as a file
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           {task.status !== 'archived' && (
             <DropdownMenuItem icon={<IconArchive />} onSelect={() => void ops.archive(id)}>
@@ -452,6 +460,7 @@ function ActionBar({ task, ops, missing, layout, onClose, onShowRuns }: { task: 
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <SaveTaskDialog taskId={id} open={saving} onOpenChange={setSaving} />
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}

@@ -46,7 +46,9 @@ export const qk = {
     /** Kept outside the ['tasks'] prefix so task list updates never touch it. */
     away: ['tasks-away'] as const,
     /** Tasks by email (#159), outside the ['tasks'] prefix too. */
-    email: ['tasks-email'] as const
+    email: ['tasks-email'] as const,
+    templates: ['task-templates'] as const,
+    file: (id: string) => ['task-file', id] as const
   },
 
   integrations: {

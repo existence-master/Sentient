@@ -1,0 +1,21 @@
+{
+  "id": "price-watch",
+  "order": 50,
+  "category": "Keep an eye on",
+  "icon": "tag",
+  "title": "Wait for a lower price",
+  "summary": "Tells you when something gets cheap enough.",
+  "prompt": "Check the price on {link} every 6 hours and tell me when it is below {price}.",
+  "blanks": [
+    {
+      "id": "link",
+      "label": "Product page",
+      "example": "https://…"
+    },
+    {
+      "id": "price",
+      "label": "Price, with the currency",
+      "example": "$250"
+    }
+  ]
+}
