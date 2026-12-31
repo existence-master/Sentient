@@ -10,6 +10,7 @@
 #include "button.h"
 #include "camera.h"
 #include "caps.h"
+#include "capture.h"
 #include "cert_pin.h"
 #include "discovery.h"
 #include "esp_log.h"
@@ -43,7 +44,14 @@ static void on_button(button_event_t event) {
     switch (event) {
         case BUTTON_PRESS:
             node_client_send_event("button", "{\"action\":\"press\"}");
-            voice_press();
+            break;
+        case BUTTON_HOLD:
+            if (!capture_active()) voice_press(); // while a conversation is recorded the button only ends it
+            break;
+        case BUTTON_TAP:
+            node_client_send_event("button", "{\"action\":\"release\"}");
+            if (voice_is_speaking()) voice_interrupt(); // a tap while it talks silences it, and records nothing
+            else capture_toggle();
             break;
         case BUTTON_RELEASE:
             node_client_send_event("button", "{\"action\":\"release\"}");
@@ -153,8 +161,9 @@ void app_main(void) {
         return;
     }
     voice_init(engine.host, engine.port, s_cert_pem);
+    capture_init(engine.host, engine.port, s_cert_pem);
     button_start(on_button);
     xTaskCreate(battery_task, "battery", 3072, NULL, 3, NULL);
 
-    caps_show("Sentient", "Ready. Hold the button to talk.");
+    caps_show("Sentient", "Ready. Hold the button to talk, tap it to record a conversation.");
 }

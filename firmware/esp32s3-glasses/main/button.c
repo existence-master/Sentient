@@ -15,16 +15,21 @@ static button_cb_t s_cb;
 static void button_task(void *arg) {
     bool pressed = false;
     bool long_sent = false;
+    bool hold_sent = false;
     int64_t changed_us = 0;
     while (true) {
         bool level_low = gpio_get_level(BUTTON_GPIO) == 0; // pull-up: low means pressed
         int64_t now = esp_timer_get_time();
         if (level_low != pressed && (now - changed_us) > BUTTON_DEBOUNCE_MS * 1000) {
+            bool tapped = !level_low && !hold_sent;
             pressed = level_low;
             changed_us = now;
-            long_sent = false;
+            long_sent = hold_sent = false;
             ESP_LOGD(TAG, "button %s", pressed ? "press" : "release");
-            if (s_cb) s_cb(pressed ? BUTTON_PRESS : BUTTON_RELEASE);
+            if (s_cb) s_cb(pressed ? BUTTON_PRESS : tapped ? BUTTON_TAP : BUTTON_RELEASE);
+        } else if (pressed && !hold_sent && (now - changed_us) > BUTTON_TAP_MS * 1000) {
+            hold_sent = true;
+            if (s_cb) s_cb(BUTTON_HOLD);
         } else if (pressed && !long_sent && (now - changed_us) > BUTTON_LONG_PRESS_MS * 1000) {
             long_sent = true;
             if (s_cb) s_cb(BUTTON_LONG_PRESS);

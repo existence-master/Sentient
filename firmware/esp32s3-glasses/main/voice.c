@@ -218,6 +218,12 @@ void voice_interrupt(void) {
     send_text("{\"type\":\"interrupt\"}");
 }
 
+void voice_close(void) {
+    if (s_streaming || s_client == NULL || !esp_websocket_client_is_connected(s_client)) return;
+    send_text("{\"type\":\"stop\"}");
+    esp_websocket_client_close(s_client, pdMS_TO_TICKS(1000));
+}
+
 bool voice_is_speaking(void) {
     return s_speaking || audio_is_playing();
 }
