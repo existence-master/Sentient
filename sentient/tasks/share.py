@@ -108,6 +108,7 @@ def read_task(text: str, registry: Any, tz_name: str, now: Any) -> dict:
         raise TaskFileError("That file is too large to be a task.")
     try:
         data = json.loads(text.lstrip("\ufeff"))
+        json.dumps(data, ensure_ascii=False).encode("utf-8")  # half of a character ("\ud800") can't be stored or shown
     except (ValueError, RecursionError) as exc:
         raise TaskFileError("That isn't a task file.") from exc
     if not isinstance(data, dict) or KEY not in data:

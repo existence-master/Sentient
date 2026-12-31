@@ -2,6 +2,7 @@
 
 import base64
 import io
+import random
 import zipfile
 
 import pytest
@@ -102,6 +103,27 @@ def test_a_skill_nobody_could_open_is_not_saved(client, name, size):
     make(client, {name: b"x" * size})
     r = client.get("/api/skills/tea/file")
     assert r.status_code == 409 and "too large" in r.json()["detail"]
+
+
+def test_a_full_skill_and_one_with_other_letters_open_again(client):
+    folder = make(client, {f"{i}.bin": random.Random(i).randbytes(share.MAX_FILE_BYTES - (i == 5) * 4096) for i in range(6)})
+    out = client.get("/api/skills/tea/file").json()
+    assert len(base64.b64decode(out["zip"])) > share.MAX_BUNDLE_BYTES - 4096
+    assert len(share.read_file(None, out["zip"])) == 7
+    for f in folder.glob("*.bin"):
+        f.unlink()
+    (folder / "SKILL.md").write_bytes((folder / "SKILL.md").read_bytes() + b"\nCaf\xe9\n")
+    assert "Caf\ufffd" in client.get("/api/skills/tea/file").json()["text"]
+
+
+def test_a_broken_lzma_zip_says_so(client):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_LZMA) as z:
+        z.writestr("SKILL.md", SKILL)
+    data = bytearray(out.getvalue())
+    data[30 + len("SKILL.md") + 4] = 255  # the first of its settings
+    r = add(client, zip=base64.b64encode(data).decode())
+    assert r.status_code == 400 and r.json()["detail"] == "That file can't be read."
 
 
 def test_a_zip_that_unpacks_to_a_lot_is_stopped():

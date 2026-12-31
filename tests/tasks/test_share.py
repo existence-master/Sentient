@@ -143,8 +143,10 @@ def test_a_day_that_has_passed_is_left_out(client):
     json.dumps({**FILE, "schedule": {"type": "once", "run_at": "soon"}}), json.dumps({**FILE, "schedule": {"type": []}}),
     json.dumps({**FILE, "script": {"code": "while True: pass"}}), json.dumps({**FILE, "script": {"code": "def ("}}),
     json.dumps({**FILE, "script": {"code": CODE}, "schedule": None}), "x" * (share.MAX_BYTES + 1),
-], ids=range(19))
+    json.dumps({**FILE, "name": "\ud800"}),
+], ids=range(20))
 def test_a_file_that_cant_be_used_says_so(client, text):
+    assert client.post("/api/tasks/file/check", json={"text": text}).status_code == 400
     r = client.post("/api/tasks/file", json={"text": text})
     assert r.status_code == 400 and r.json()["detail"].endswith(".")
     assert client.get("/api/tasks").json() == []

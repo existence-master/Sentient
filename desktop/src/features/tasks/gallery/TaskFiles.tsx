@@ -11,7 +11,9 @@ import { upsertTask } from '@/hooks/tasks'
 import { api, errorMessage } from '@/lib/api'
 import { saveFile } from '@/lib/saveFile'
 import type { TaskFileCheck } from '@/lib/types'
+import { CONDITIONS, THENS, titleOf } from '../detail/scriptChoices'
 import { describeSchedule } from '../schedule'
+import { toolIdentity, useToolNames } from '../tools'
 
 const MAX_BYTES = 256 * 1024
 
@@ -178,6 +180,7 @@ export function OpenTaskDialog({ open, onOpenChange }: { open: boolean; onOpenCh
 
 function Checked({ data, accept, onAccept }: { data: TaskFileCheck; accept: boolean; onAccept: (v: boolean) => void }) {
   const { task, vetting, apps } = data
+  const { names } = useToolNames()
   const schedule = describeSchedule(task.schedule)
   const missing = apps.filter((a) => !a.connected)
   return (
@@ -194,13 +197,19 @@ function Checked({ data, accept, onAccept }: { data: TaskFileCheck; accept: bool
           <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm text-fg">
             {task.plan.map((s, i) => (
               <li key={i} className="break-words">
+                {s.tool && <span className="text-fg-subtle">{toolIdentity(s.tool, names).label}{s.description && ' · '}</span>}
                 {s.description}
               </li>
             ))}
           </ol>
         )}
         {task.script && (
-          <pre tabIndex={0} aria-label="Check script" className="mt-3 max-h-56 overflow-auto rounded-lg border border-border bg-elevated px-3 py-2 font-mono text-xs text-fg">
+          <p className="mt-3 text-sm text-fg">
+            {titleOf(CONDITIONS, task.script.condition)}. Then: {titleOf(THENS, task.script.then).toLowerCase()}.
+          </p>
+        )}
+        {task.script && (
+          <pre tabIndex={0} aria-label="Check script" className="mt-1.5 max-h-56 overflow-auto rounded-lg border border-border bg-elevated px-3 py-2 font-mono text-xs text-fg">
             {task.script.code}
           </pre>
         )}

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import io
+import lzma
 import shutil
 import zipfile
 from pathlib import Path
@@ -24,6 +25,8 @@ from sentient.skills.hub import (
 )
 from sentient.skills.vet import MAX_FETCH_BYTES, SkillImportError
 
+MAX_ZIP_BYTES = MAX_BUNDLE_BYTES + 256 * 1024  # files that don't get smaller, and the zip's own list of them
+
 
 def export_skill(folder: Path, name: str) -> dict:
     """``{filename, text}`` or ``{filename, zip}`` (base64). Dotfiles and key files stay out."""
@@ -34,11 +37,13 @@ def export_skill(folder: Path, name: str) -> dict:
             or sizes.get("SKILL.md", 0) > MAX_FETCH_BYTES):
         raise SkillImportError("This skill is too large to save as a file.")
     if list(sizes) == ["SKILL.md"]:
-        return {"filename": f"{name}.SKILL.md", "text": files[0][1].read_text(encoding="utf-8")}
+        return {"filename": f"{name}.SKILL.md", "text": files[0][1].read_text(encoding="utf-8", errors="replace")}  # as the loader reads it
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for rel, f in files:
             z.write(f, f"{name}/{rel}")
+    if len(out.getvalue()) > MAX_ZIP_BYTES:
+        raise SkillImportError("This skill is too large to save as a file.")
     return {"filename": f"{name}.skill.zip", "zip": base64.b64encode(out.getvalue()).decode("ascii")}
 
 
@@ -70,7 +75,7 @@ def _unpack(data: bytes) -> dict[str, bytes]:
                     raise SkillImportError("That file can't be read.")
                 out[rel] = content
             return out
-    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError, ValueError, zipfile.zlib.error) as exc:
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError, ValueError, zipfile.zlib.error, lzma.LZMAError) as exc:
         if isinstance(exc, SkillImportError):
             raise
         raise SkillImportError("That file can't be read.") from exc
@@ -79,7 +84,7 @@ def _unpack(data: bytes) -> dict[str, bytes]:
 def read_file(text: str | None, zipped: str | None) -> dict[str, bytes]:
     """The files of an opened skill file. Raises ``SkillImportError`` with a plain sentence."""
     if zipped:
-        if len(zipped) > MAX_BUNDLE_BYTES * 4 // 3 + 4:
+        if len(zipped) > MAX_ZIP_BYTES * 4 // 3 + 4:
             raise SkillImportError("That file is too large to be a skill.")
         try:
             data = base64.b64decode(zipped, validate=True)
