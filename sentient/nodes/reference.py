@@ -7,6 +7,8 @@ Capabilities: ``display.text``, ``display.card``, ``notify.show`` (printed), ``s
 available, else printed), ``camera.photo`` (OpenCV webcam, with ``--camera``), ``button.events``
 (press Enter) and ``battery`` (simulated). ``--camera-off`` simulates the glasses' camera-off mode (#170): the
 camera is switched off on the device, photos are refused here and Sentient is told so; type ``c`` to switch it.
+Type ``r conversation.wav`` to record a conversation (#171): the file (16 kHz mono PCM16) is sent as the microphone would
+be, in real time, and ``r`` again ends it early.
 The token is stored in ``~/.sentient-node/<name>.json``.
 Self-signed LAN certificates are accepted only when their SHA-256 fingerprint matches the one
 Sentient shows at pairing (remembered afterwards), or with ``--insecure`` for development.
@@ -25,6 +27,7 @@ import re
 import ssl
 import sys
 import threading
+import wave
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -111,6 +114,7 @@ class ReferenceNode:
         self._lines: asyncio.Queue[str] | None = None
         self._answers: set[asyncio.Task] = set()
         self._photo_stops = 0  # stop_sensor camera count: a photo asked for before the latest one is dropped
+        self._capture: asyncio.Task | None = None
         self.saved: dict[str, Any] = self._load()
 
     # ------------------------------------------------------------------ state file
@@ -315,6 +319,14 @@ class ReferenceNode:
                 await self._send(ws, {"type": "state", **self.device_state(), "camera_off": self.camera_off})
                 self.out(f"[camera] camera-off mode {'on' if self.camera_off else 'off'}")
                 continue
+            if line.lower() == "r" or line.lower().startswith("r "):
+                if self._capture is not None and not self._capture.done():
+                    self._capture.cancel()
+                elif line[2:].strip():
+                    self._capture = asyncio.create_task(self._record(line[2:].strip()))
+                else:
+                    self.out("[record] type r and a wav file")
+                continue
             if line.lower().startswith("b "):
                 with contextlib.suppress(ValueError):
                     self.battery = float(line.split()[1])
@@ -323,6 +335,44 @@ class ReferenceNode:
                 continue
             await self._send(ws, {"type": "event", "event": "button", "data": {"action": "press"}})
             self.out("[button] pressed")
+
+    async def _record(self, path: str) -> None:
+        try:
+            await self.record(path)
+        except Exception as exc:
+            self.out(f"[record] {exc or type(exc).__name__}")
+
+    async def record(self, path: str, *, speed: float = 1.0) -> str | None:
+        """Send a wav file as a conversation the device hears. Returns the meeting's id. ``speed``: for tests."""
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import ConnectionClosed
+
+        with wave.open(path) as w:
+            if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (16000, 1, 2):
+                raise ValueError("The file must be 16 kHz, mono, 16 bit.")
+            pcm = w.readframes(w.getnframes())
+        url = self.url.rsplit("/ws/node", 1)[0] + f"/ws/capture?node_token={self.saved.get('token') or ''}"
+        async with connect(url, ssl=self.ssl_context(), open_timeout=10, close_timeout=3) as ws:
+            if self.url.startswith("wss://"):
+                ssl_obj = ws.transport.get_extra_info("ssl_object")
+                self.check_pin(ssl_obj.getpeercert(binary_form=True) if ssl_obj else None)
+            first = json.loads(await asyncio.wait_for(ws.recv(), 15))
+            if first.get("type") != "recording":
+                raise ConnectionError(str(first.get("message") or first))
+            self.out("[record] recording")
+            try:
+                for i in range(0, len(pcm), 1280):  # 40 ms, as the glasses send them
+                    await ws.send(pcm[i : i + 1280])
+                    await asyncio.sleep(0.04 / speed)
+            except ConnectionClosed:
+                self.out("[record] ended in Sentient")
+                return first["id"]
+            finally:
+                with contextlib.suppress(ConnectionClosed):
+                    await ws.send(json.dumps({"type": "stop"}))
+                    await asyncio.wait_for(ws.recv(), 10)  # stopped
+            self.out("[record] done: the notes appear on the computer")
+            return first["id"]
 
     async def _keepalive(self, ws: Any) -> None:
         while True:

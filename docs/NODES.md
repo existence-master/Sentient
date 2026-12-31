@@ -16,7 +16,7 @@ is `sentient/nodes/web/app.js`.
 | LAN listener (when *Settings › Devices › Accept devices on your network* is on) | `wss://<lan-ip>:7778/ws/node` (port = `nodes.lan_port`) | glasses, phones on the same network |
 | Loopback gateway | `ws://127.0.0.1:<gateway port>/ws/node` | the desktop app, developer tools on the same PC |
 
-The LAN listener serves **only**: `WS /ws/node`, `WS /ws/voice`, `GET /node/` (web app) and
+The LAN listener serves **only**: `WS /ws/node`, `WS /ws/voice`, `WS /ws/capture`, `GET /node/` (web app) and
 `POST /api/nodes/upload`. Nothing else of the engine is reachable from the network.
 
 ### Discovery (mDNS / DNS-SD)
@@ -239,6 +239,19 @@ Open `wss://<host>:7778/ws/voice?node_token=<token>` (same TLS pinning) and foll
 - Barge-in: `{"type": "interrupt"}` when the user presses the button while the assistant speaks.
 - Hands-free: `mode: "wake"` listens for the wake word first (section 16).
 - Keep the voice socket closed while idle to save power; open it on button press (it is ready within one round trip).
+
+### 6.1 Recording a conversation (#171)
+Open `WS /ws/capture?node_token=<token>` (same certificate and pin as the node socket) when the user starts it, and only
+then. The conversation becomes a meeting in Sentient with a transcript, notes and action items (`docs/API.md` section 25).
+
+- Sentient answers `{"type": "recording", "id", "sample_rate": 16000}`. Then send the microphone as binary frames of raw
+  PCM16 mono, 40 ms each is a good size. Nothing talks back.
+- To end it send `{"type": "stop"}`. The answer is `{"type": "stopped", "id"}` and the socket closes. The same message
+  comes when it is ended in Sentient (Stop, Turn off, Stop everything, too long): **turn the microphone off** then.
+- `{"type": "error", "code": "not_recording", "message"}` and a close: something else is being recorded, or Sentient is stopped.
+- A connection that drops doesn't end it. Connect again within 45 seconds and it goes on; after that it ends by itself.
+- Show the user that it records. Sentient shows the microphone with the device's name; don't also report `mic` in `state`.
+- The reference node does this with a file: type `r conversation.wav`.
 
 ## 7. Errors and close codes
 

@@ -4388,7 +4388,7 @@ microphone) and `others` (the sound the computer plays, so everyone else on the 
 turns them into text on this computer (dictation's recognizer, never a cloud service) and forgets the sound; it is never
 written to disk. After the recording the `primary` model writes the notes.
 
-- **Meeting** `{id, title, status, started_at, ended_at, minutes, others, summary, decisions: [str], actions:
+- **Meeting** `{id, title, status, started_at, ended_at, minutes, others, device, summary, decisions: [str], actions:
   [MeetingAction], missed_seconds, error}`. `status`: `recording`, `transcribing` (the rest of the speech becomes
   text), `summarizing` (the model writes), `ready`, or `stopped` (no notes; `error` says why in a plain sentence and the
   transcript so far is kept). `others: false`: only the microphone was recorded. `missed_seconds`: speech that could
@@ -4399,6 +4399,9 @@ written to disk. After the recording the `primary` model writes the notes.
 - **MeetingAction** `{what, who, due, task_id}`. `who` is `"You"`, a name that was said, or empty; `due` is the day or time
   that was said, or empty. Checked in code: an action item or decision that shares fewer than half of its words with the
   transcript is dropped, and a name or date nobody said is emptied.
+- `device`: the paired device that recorded it (its name), null for this computer.
+- **Devices** (#171): `WS /ws/capture?node_token=` (gateway and LAN listener; protocol in `docs/NODES.md` section 6.1)
+  records one microphone, so `others` is false. Removing the device ends its recording.
 - **MeetingDetail**: Meeting plus `lines: [{track: "you"|"others", at_ms, text}]`. Without headphones the microphone
   hears the call too; a `you` line that repeats what `others` said at that moment is removed before the notes are written.
 - `GET /api/meetings` → `{meetings: [Meeting], recording: id|null, notes_model: {model, here}}`, newest first. `here`:
