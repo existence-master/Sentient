@@ -355,7 +355,8 @@ accept or loosen a rule.
   everything stored. 404 unknown chat, 422 an `upto` that isn't a message of this chat. No tool can do this.
 - `POST /api/sessions/{id}/rewind` `{message_id}` → `{ok, rewound_id, text, attachments, removed, done}` (#188): go back to
   before one of the user's messages. That message and everything after it leave the chat, so the model doesn't see them
-  any more; the chat's summary is written again from what is left. They are set aside, not deleted: Activity still shows
+  any more; the chat's summary is written again from what is left when it
+  held some of them. They are set aside, not deleted: Activity still shows
   what Sentient did there, while search, conversation summaries and learning leave them out. What was already saved to
   memory stays. `text` and `attachments` are the message, to edit and send again (empty when another app wrote
   it), `removed` counts the user's messages that went and `done` the things Sentient changed in those turns, which stay

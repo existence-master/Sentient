@@ -20,7 +20,7 @@ from typing import Any
 from sentient.agent import incognito, selections
 from sentient.agent.rule_levels import is_handed_off
 from sentient.memory import scopes as memory_scopes
-from sentient.store.db import new_id, now_iso
+from sentient.store.db import after_watermark, new_id, next_watermark, now_iso
 from sentient.tools.base import Risk
 
 COPIED = (
@@ -91,6 +91,7 @@ async def _rewind(app: Any, session_id: str, message_id: str) -> dict:
     after = (session_id, row["created_at"], row["created_at"], row["rowid"])
     gone = await store.fetchall(f"SELECT id, role, name, content, interjection FROM messages WHERE {where}", after)
     aside, now = new_id(), now_iso()
+    keep = await _summary_without(store, session, where, after)
     await store.execute(
         "INSERT INTO sessions(id, title, channel, created_at, updated_at, archived, untrusted, incognito, memory_scope,"
         " rewound_from, context_summary, context_upto) VALUES(?,?,?,?,?,1,?,?,?,?,?,?)",
@@ -104,10 +105,9 @@ async def _rewind(app: Any, session_id: str, message_id: str) -> dict:
     await store.execute(f"UPDATE messages SET session_id = ? WHERE {where}", (aside, *after))
     if app.user_model is not None:  # a refresh that read them saves nothing, also when the chat is deleted meanwhile
         app.user_model.taken_back.update(r["id"] for r in gone if r["role"] == "user")
-    # the summary may hold turns that are gone: it is written again from what is left
-    await store.execute(
-        "UPDATE sessions SET context_summary = NULL, context_upto = NULL, updated_at = ? WHERE id = ?", (now, session_id)
-    )
+    if not keep:  # it is written again from what is left
+        await store.execute("UPDATE sessions SET context_summary = NULL, context_upto = NULL WHERE id = ?", (session_id,))
+    await store.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
     await _refresh(app, session_id)
     return {
         "rewound_id": aside,
@@ -116,6 +116,14 @@ async def _rewind(app: Any, session_id: str, message_id: str) -> dict:
         "removed": sum(1 for r in gone if r["role"] == "user" and not r["interjection"]),
         "done": sum(1 for r in gone if r["role"] == "tool" and _did_something(app, r)),
     }
+
+
+async def _summary_without(store: Any, session: dict, where: str, params: tuple) -> bool:
+    """The chat's summary holds none of these messages."""
+    if not session["context_summary"] or not session["context_upto"]:
+        return False
+    later, mark = after_watermark(session["context_upto"], "created_at", "rowid")
+    return await store.fetchone(f"SELECT 1 FROM messages WHERE {where} AND NOT ({later}) LIMIT 1", (*params, *mark)) is None
 
 
 def _did_something(app: Any, row: Any) -> bool:
@@ -183,6 +191,9 @@ async def fork(app: Any, session_id: str, message_id: str | None = None) -> str:
         rows = rows[:end]
     if not rows:
         raise CantRewind("There is nothing in this chat to fork yet.")
+    last = rows[-1]
+    keep = await _summary_without(store, session, "session_id = ? AND (created_at > ? OR (created_at = ? AND rowid > ?))",
+                                  (session_id, last["created_at"], last["created_at"], last["rowid"]))
     new = await store.create_session(
         channel="desktop", title=await _fork_title(app, session["title"]), incognito=bool(session["incognito"]),
         model=session["model"], memory_scope=memory_scopes.of_session(app.config, session),
@@ -193,11 +204,20 @@ async def fork(app: Any, session_id: str, message_id: str | None = None) -> str:
     )
     if session["incognito"]:  # its files are deleted with it, so the new chat gets its own (#291, #332)
         rows = await asyncio.to_thread(_own_files, rows, session_id, new)
+    ids = {r["rowid"]: new_id() for r in rows}
     marks = ",".join("?" * (len(COPIED) + 4))
     await store.db.executemany(
         f"INSERT INTO messages(id, session_id, copied_from, summarized, {', '.join(COPIED)}) VALUES({marks})",
-        [(new_id(), new, r["copied_from"] or r["id"], 1, *(r[c] for c in COPIED)) for r in rows],
+        [(ids[r["rowid"]], new, r["copied_from"] or r["id"], 1, *(r[c] for c in COPIED)) for r in rows],
     )
+    if keep:  # its mark names the last messages it holds: here their copies
+        _sql, mark = after_watermark(session["context_upto"], "created_at", "rowid")
+        read = [ids[r["rowid"]] for r in rows if r["rowid"] in mark[2:]]
+        copies = await store.fetchall(f"SELECT rowid, created_at FROM messages WHERE id IN ({','.join('?' * len(read))})", tuple(read))
+        await store.execute(
+            "UPDATE sessions SET context_summary = ?, context_upto = ? WHERE id = ?",
+            (session["context_summary"], next_watermark(None, copies, "created_at", "rowid") or session["context_upto"], new),
+        )
     await store.db.commit()
     app.bus.publish("session.updated", {"session_id": new, "messages": True})
     return new

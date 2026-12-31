@@ -187,6 +187,42 @@ async def test_a_summary_written_meanwhile_doesnt_bring_the_turns_back(app):
     assert await texts(app, sid) == ["question 0", "answer 0"]
 
 
+async def test_a_summary_that_holds_none_of_the_later_turns_stays_and_comes_along(app, monkeypatch):
+    sid = await chat(app)
+    for i in range(8):
+        await say(app, sid, f"question {i}", f"answer {i}")
+    app.config.chat.compress_after_messages, app.config.chat.history_window = 1, 4
+    monkeypatch.setattr(app.agent, "_summary_due", lambda total: True)
+
+    async def summary(role, messages, **kwargs):
+        return "They plan a trip to Goa."
+
+    monkeypatch.setattr(app.llm, "complete_text", summary)
+    await app.agent._maybe_compress(sid, flush=False)
+    before = await app.store.get_session(sid)
+    assert "Goa" in before["context_summary"]
+
+    async def left(chat_id):
+        rows = await app.agent._unfolded(chat_id, (await app.store.get_session(chat_id))["context_upto"] or "")
+        return [r["content"] for r in rows]
+
+    waiting = await left(sid)
+    assert waiting == ["question 6", "answer 6", "question 7", "answer 7"]
+    new = await rewind.fork(app, sid)
+    assert (await app.store.get_session(new))["context_summary"] == before["context_summary"] and await left(new) == waiting
+    short = await rewind.fork(app, sid, await message(app, sid, "answer 6"))
+    assert await left(short) == waiting[:2]
+    early = await app.store.get_session(await rewind.fork(app, sid, await message(app, sid, "answer 3")))
+    assert (early["context_summary"], early["context_upto"]) == (None, None)  # it tells of more than was copied
+
+    res = await rewind.rewind(app, sid, await message(app, sid, "question 7"))
+    assert (await app.store.get_session(sid))["context_summary"] == before["context_summary"] and await left(sid) == waiting[:2]
+    await rewind.undo(app, sid, res["rewound_id"])
+    assert (await app.store.get_session(sid))["context_upto"] == before["context_upto"] and await left(sid) == waiting
+    await rewind.rewind(app, sid, await message(app, sid, "question 5"))
+    assert (await app.store.get_session(sid))["context_summary"] is None
+
+
 async def test_a_message_sent_while_the_turns_move_waits(app, monkeypatch):
     sid = await chat(app)
     first, execute, sent = await message(app, sid, "Post it"), app.store.execute, []
