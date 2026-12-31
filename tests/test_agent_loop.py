@@ -1,6 +1,12 @@
+import json
 
 from sentient.agent import outcomes
-from sentient.agent.loop import _browser_submit, action_call_history, browser_click_history
+from sentient.agent.loop import (
+    _browser_submit,
+    _submitted,
+    action_call_history,
+    browser_click_history,
+)
 from sentient.app import SentientApp
 from sentient.llm.events import ApprovalRequest, Done, TextDelta, ToolResultEvent
 from sentient.llm.provider import StreamChunk, ToolCall
@@ -814,6 +820,40 @@ def test_purchase_correction_knows_what_came_last_and_what_was_claimed():
         assert outcomes.unmade_purchase_note(quiet, [], requests=[request]) == ""
     made = [{"kind": "event", "ok": True, "declined": False, "uncertain": False, "targets": []}]
     assert outcomes.unmade_purchase_note("I booked the meeting room for your 3pm sync.", made, requests=["Set up the sync"]) == ""
+
+
+def test_an_event_only_explains_the_booking_it_made():
+    event = {"kind": "event", "ok": True, "declined": False, "uncertain": False, "targets": ["Team sync"]}
+    declined = {"browser_clicks": [_purchase_click(target='button "Book now"', ok=False, declined=True)]}
+    note = outcomes.unmade_purchase_note
+    for claim in ("I booked your flight.", "I've reserved a table for the meeting.", "I booked it."):
+        assert "you declined" in note(claim, [], history=[event], **declined)
+    assert "you declined" in note("I booked your flight.", [event], **declined)
+    for claim in ("I booked the meeting room.", "I booked the room for the team."):
+        assert note(claim, [], history=[event], requests=["Book the room"]) == ""
+    assert note("I booked it.", [event], **declined) == ""
+
+
+def test_ordering_something_for_the_user_is_an_order():
+    note = outcomes.unmade_purchase_note
+    for claim in ("I ordered you a laptop.", "I've ordered us two pizzas.", "I ordered a laptop for you."):
+        assert note(claim, [], requests=["Get a laptop"]) == "I didn't place the order, so nothing was ordered."
+    for quiet in ("I ordered you to leave.", "I ordered them not to go.", "I never ordered you around."):
+        assert note(quiet, [], requests=["Write a line"]) == ""
+
+
+async def test_a_replay_counts_only_when_it_finished():
+    """A shown task that paused before the buying step bought nothing; one that ran to its end may have (#632 review)."""
+    paused = {"paused": "Nothing was bought, sent or deleted. Step 3 of 3 is: click Place order.", "step": 3, "page": "Cart"}
+    done = {"done": True, "steps": 3, "url": "http://shop.example/", "page": "Thanks " * 50}
+    call = [{"role": "assistant", "tool_calls": [tool_call("browser_replay", skill="tickets")]}]
+    for content, ok in ((json.dumps(paused), False), (json.dumps(done), True), (json.dumps(done)[:120], True),
+                        ('{"error": "Stopped at step 2"}', False)):
+        kept = browser_click_history([*call, {"role": "tool", "tool_call_id": "call_browser_replay", "content": content}])
+        assert [c["ok"] for c in kept] == [ok], content
+        note = outcomes.unmade_purchase_note("I ordered the tickets.", [], browser_click_history=kept, requests=["Get tickets"])
+        assert ("nothing was ordered" in note) is not ok
+    assert not _submitted("browser_replay", paused) and _submitted("browser_replay", done) and _submitted("browser_click", {})
 
 
 def test_what_can_submit_a_page():

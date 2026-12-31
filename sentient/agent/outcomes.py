@@ -970,7 +970,7 @@ _PURCHASE_CLAIMS: list[tuple[str, re.Pattern, str]] = [
     # it may be reporting an earlier order the user asked about
     ("order", re.compile(
         rf"\b{_PURCHASE_SUBJECT}\s+(?:{_PURCHASE_MODIFIERS}\s+){{0,2}}"
-        r"(?:placed\s+(?:the|your|an?|this|that)\s+order|ordered(?!\s+(?:him|her|you|me|us)\b)(?!\s+them\s+to\b)"
+        r"(?:placed\s+(?:the|your|an?|this|that)\s+order|ordered(?!\s+(?:him|her|you|me|us|them)\s+(?:(?:not|both|all)\s+)*(?:to|around)\b)"
         r"(?!\s+(?:the\s+)?(?:list|results|files|items)\s+by\b)|completed\s+(?:the\s+)?(?:order|checkout))\b",
         re.I), "strong"),
     ("buy", re.compile(
@@ -1070,8 +1070,8 @@ _ORDERED_SORTING = re.compile(
 
 def _purchase_claim(
     text: str, *, tried: bool, tried_this_turn: bool, passive_allowed: bool, status_question: bool
-) -> str:
-    """The family of the first purchase claim in ``text`` ("order", "buy", "book", "pay"), or ""."""
+) -> tuple[str, str]:
+    """The family of the first purchase claim in ``text`` ("order", "buy", "book", "pay") and its sentence, or two ""."""
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", _straight_apostrophes(text or "")):
         if not sentence.strip() or sentence.strip().endswith("?"):
             continue
@@ -1105,8 +1105,29 @@ def _purchase_claim(
                 r"\b(?:yesterday|ago|last\s+(?:week|month|year|night))\b", after, re.I
             ):
                 continue  # "your order was placed yesterday" is news about an earlier order
-            return family
-    return ""
+            return family, cleaned
+    return "", ""
+
+
+# a booking only a shop, a venue or a carrier can make, and one the calendar makes
+_PAID_BOOKING = re.compile(
+    r"\b(?:flights?|hotels?|tables?|seats?|tickets?|trains?|buses|bus|cars?|tours?|trips?|stays?|accommodation|restaurant|"
+    r"cabin|berth|pass(?:es)?)\b", re.I)
+_CALENDAR_BOOKING = re.compile(r"\b(?:meetings?|conference|boardroom|appointments?|slots?|calls?|syncs?)\b", re.I)
+
+
+def _is_calendar_booking(claim: str, past: list[dict], current: list[dict]) -> bool:
+    """Whether "I booked the room" is an event Sentient made: one of this turn, or an earlier one the claim fits."""
+    if _PAID_BOOKING.search(claim):
+        return False
+
+    def made(calls: list[dict]) -> list[dict]:
+        return [call for call in calls if call.get("kind") == "event" and call.get("ok")]
+
+    earlier = made(past)
+    return bool(made(current)) or bool(earlier and _CALENDAR_BOOKING.search(claim)) or any(
+        _call_target_words(call) & _target_words(claim) for call in earlier
+    )
 
 
 def unmade_purchase_note(
@@ -1178,13 +1199,13 @@ def unmade_purchase_note(
         text or "", "purchase", _PURCHASE_WORDS, requests, user_name=user_name,
         failed=_only_failed(tried),
     )
-    family = _purchase_claim(
+    family, claim = _purchase_claim(
         own, tried=bool(tried), tried_this_turn=tried_this_turn,
         passive_allowed=passive_allowed, status_question=status_question,
     )
     if not family:
         return ""
-    if family == "book" and any(call.get("kind") == "event" and call.get("ok") for call in calls):
+    if family == "book" and _is_calendar_booking(claim, past_calls, current_calls):
         return ""  # "I booked the meeting room" is the event it made
     # a successful click, Enter press or type-submit this turn may itself have completed the order,
     # whatever its label said, unless the decisive purchase step was declined or failed after it
