@@ -6,6 +6,7 @@ import respx
 from sentient import paths
 from sentient.agent.loop import LoopResult
 from sentient.integrations.plugins import news as news_mod
+from sentient.integrations.plugins import weather as weather_mod
 from sentient.integrations.plugins import web as web_mod
 from sentient.tasks.scripts import ITEM_KEYS, RESULT_KEYS
 
@@ -71,6 +72,7 @@ async def test_open_meteo_weather(app, ctx):
                           "precipitation_probability_max": [90, 40], "precipitation_sum": [12.0, 1.0],
                           "sunrise": ["06:20", "06:20"], "sunset": ["18:35", "18:34"]}}
     with respx.mock() as router:
+        router.get("https://nominatim.openstreetmap.org/search").mock(side_effect=httpx.ConnectTimeout("down"))
         g = router.get("https://geocoding-api.open-meteo.com/v1/search").mock(return_value=httpx.Response(200, json=geo))
         f = router.get("https://api.open-meteo.com/v1/forecast").mock(return_value=httpx.Response(200, json=forecast))
         res = await app.registry.get("weather_current").call(ctx, {})
@@ -81,6 +83,44 @@ async def test_open_meteo_weather(app, ctx):
     assert res["current"]["condition"] == "Rain" and res["current"]["temperature_c"] == 26.5
     assert res["today"]["rain_chance_percent"] == 90
     assert [d["condition"] for d in week["forecast"]] == ["Rain", "Overcast"]
+
+
+async def test_weather_for_a_region(app, ctx, monkeypatch):
+    """Goa is a state: Open-Meteo's own search knows only towns and gives Genoa (#692)."""
+    monkeypatch.setattr(weather_mod, "_places", {})
+
+    def found(name: str, kind: str, lat: str, **address: str) -> list[dict]:
+        return [{"name": name, "addresstype": kind, "lat": lat, "lon": "1.0", "address": address}]
+
+    osm = {"Goa": found("Goa", "state", "15.3", state="Goa", country="India", country_code="in"),
+           "Panaji": found("Panaji", "city", "15.49", city="Panaji", state="Goa", country="India", country_code="in"),
+           "Singapore": found("Singapore", "country", "1.1", country="Singapore", country_code="sg"), "Smallville": []}
+    towns = {
+        "Goa": [{"name": "Genoa", "latitude": 44.4, "longitude": 8.9, "country": "Italy", "country_code": "IT",
+                 "feature_code": "PPLA", "population": 580097},
+                {"name": "Goa", "latitude": 13.7, "longitude": 123.5, "country": "Philippines", "country_code": "PH",
+                 "feature_code": "PPLC"}],
+        "Singapore": [{"name": "Singapore", "latitude": 1.29, "longitude": 103.85, "country": "Singapore", "country_code": "SG",
+                       "feature_code": "PPLC"}],
+        "Smallville": [{"name": "Smallville", "latitude": 1.0, "longitude": 2.0, "country": "Nowhere"}]}
+    with respx.mock() as router:
+        n = router.get("https://nominatim.openstreetmap.org/search").mock(
+            side_effect=lambda q: httpx.Response(200, json=osm[q.url.params["q"]]))
+        router.get("https://geocoding-api.open-meteo.com/v1/search").mock(
+            side_effect=lambda q: httpx.Response(200, json={"results": towns[q.url.params["name"]]}))
+        f = router.get("https://api.open-meteo.com/v1/forecast").mock(return_value=httpx.Response(200, json={}))
+        now, week = app.registry.get("weather_current"), app.registry.get("weather_forecast")
+        for args in ({"location": "Goa"}, {"location": " goa "}):
+            assert "Goa, India is a whole region" in (await week.call(ctx, args))["error"]
+        assert n.call_count == 1 and f.call_count == 0  # looked up once
+        app.config.assistant.location = "Goa"  # the user's home: there is nobody to name a town
+        home = await now.call(ctx, {})
+        assert home["location"] == "Goa, India" and "Put your town in Settings" in home["note"]
+        assert f.calls.last.request.url.params["latitude"] == "15.3"
+        assert (await now.call(ctx, {"location": "Panaji"}))["location"] == "Panaji, Goa, India"
+        city = await now.call(ctx, {"location": "Singapore"})  # a country, and a city with its name
+        assert "note" not in city and f.calls.last.request.url.params["latitude"] == "1.29"
+        assert (await now.call(ctx, {"location": "Smallville"}))["location"] == "Smallville, Nowhere"  # only the other has it
 
 
 async def test_weather_without_location_is_friendly(app, ctx):
