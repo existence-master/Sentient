@@ -41,11 +41,15 @@ async def app(config, isolated_home):
     ("Add milk to my Trello board", ["trello"]),
     ("Find the launch plan in Notion", ["notion"]),
     ("Search my email in Gmail for the ticket", ["gmail"]),  # the one they named
+    ("Check my email in Gmail and my calendar", ["gmail", *CAL]),  # the named one settles only its own need
+    ("What's the next meeting on my calendar?", CAL),
+    ("What is the address in my email from Dad?", MAIL),
     ("¿Qué hay en mi calendario mañana?", CAL),
     ("Was steht morgen in meinem Kalender?", CAL),
     ("कल मेरे कैलेंडर में क्या है?", CAL),
     # about the thing, not about theirs
     ("What is a calendar?", []),
+    ("What is the calendar?", []),
     ("What is Trello?", []),
     ("How do I add a card in Trello?", []),
     ("How can I turn off the lights when nobody is home?", []),
@@ -126,8 +130,15 @@ def test_routes(config, isolated_home, monkeypatch):
             return sid, c.get(f"/api/sessions/{sid}/connect-offer").json()
 
         sid, [app] = offered()
-        assert app == {"id": "gcalendar", "display_name": "Google Calendar", "icon": app["icon"], "connected": False}
+        assert app == {"id": "gcalendar", "display_name": "Google Calendar", "icon": app["icon"], "connected": False,
+                       "need": "calendar"}
         assert c.post("/api/integrations/nothing/never-offer").status_code == 404
         assert c.post("/api/integrations/gcalendar/never-offer").json() == {"ok": True}
         assert c.get(f"/api/sessions/{sid}/connect-offer").json() == []
         assert offered()[1] == []
+
+
+async def test_two_things_needed_are_told_as_two(app):
+    await ask(app, await app.store.create_session(channel="desktop"), "Check my calendar and my email for tomorrow")
+    system = app.llm.calls[0]["messages"][0]["content"]
+    assert "Google Calendar and Gmail or Email (IMAP) aren't connected yet" in system and "connect them" in system

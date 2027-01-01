@@ -306,6 +306,8 @@ export interface ConnectOffer {
   display_name: string
   icon: string
   connected: boolean
+  /** What it is offered for ("calendar", "email"...): another connected app with the same need stands in for it. */
+  need: string
 }
 
 /** "Make this a rule?" from something the user said in a chat (docs/API.md section 2, #130). */

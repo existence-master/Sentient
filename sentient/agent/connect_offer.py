@@ -54,7 +54,7 @@ NEEDS: dict[str, tuple[tuple[str, ...], re.Pattern[str], re.Pattern[str]]] = {
 }
 # a question about the thing itself, or how the user does it by hand: nothing of theirs is needed for the answer
 _GENERAL = re.compile(
-    r"^\W*(?:what(?:'s| is| are) (?:an? |the )?(?!on\b|in\b|my\b|next\b|new\b)[\w ]{1,40}\?*\s*$|explain\b|define\b"
+    r"^\W*(?:what(?:'s| is| are) (?!(?:an? |the )?(?:on|in|my|next|new)\b)(?:(?!\b(?:my|our)\b)[\w ]){1,40}\?*\s*$|explain\b|define\b"
     r"|how (?:do|can|should|would) (?:i|you|one|we)\b|how to\b|what does\b|which is better\b|tell me about\b(?! my))", re.I)
 _DO = (r"(?:add|append|assign|check|close|comment|copy|create|delete|find|get|list|look|make|message|move|open|pin|post|put|"
        r"read|remove|save|search|send|share|show|summari[sz]e|sync|tell|update|upload|what|which|who|write)")
@@ -83,24 +83,34 @@ def needed(text: str, catalog: list[dict], connected: set[str]) -> list[str]:
     servers = [f"{p['display_name']} {p['description']} " + " ".join(t["name"].replace("_", " ") for t in p["tools"])
                for p in usable.values() if p["id"].startswith("mcp_") and p["id"] in connected]
     out: list[str] = []
+    offered = [p for p in usable.values() if p["id"] not in connected and not p["id"].startswith("mcp_")]
+    named = _named(text, offered)
     for apps, asks, server in NEEDS.values():
+        # "in Gmail": only that one, not every app that does email. What else the message needs is still offered
+        if any(a in apps or server.search(f"{usable[a]['display_name']} {usable[a]['description']}") for a in named):
+            continue
         if asks.search(text) and not connected & set(apps) and not any(server.search(s) for s in servers):
             out += [a for a in apps if a in usable]
-    offered = [p for p in usable.values() if p["id"] not in connected and not p["id"].startswith("mcp_")]
-    named = [a for a in _named(text, offered)]
-    # "in Gmail": only that one, not every app that does email
-    return list(dict.fromkeys(named if named else out))
+    return list(dict.fromkeys([*named, *out]))
 
 
-def prompt_note(names: list[str], *, card: bool) -> str:
+def need_of(app_id: str) -> str:
+    """What an app is offered for. Two with the same need stand in for each other (Gmail and IMAP)."""
+    return next((need for need, (apps, _, _) in NEEDS.items() if app_id in apps), app_id)
+
+
+def prompt_note(names: list[list[str]], *, card: bool) -> str:
     """What the model is told. In chat apps and by voice there is no card to press. The ready sentence is for small
-    models: told only the rules, qwen3:8b made up a link of its own, or asked whether it should connect the app."""
-    apps = " or ".join(names)
-    how = "You can connect it with the button below." if card else "You can connect it in Sentient on your computer, under Integrations."
+    models: told only the rules, qwen3:8b made up a link of its own, or asked whether it should connect the app.
+    ``names``: one list for each thing the message needs, holding the apps that would each do."""
+    apps = " and ".join(" or ".join(n) for n in names)
+    isnt, it = ("isn't", "it") if len(names) == 1 else ("aren't", "them")
+    how = (f"You can connect {it} with the button{'s' if it == 'them' else ''} below." if card
+           else f"You can connect {it} in Sentient on your computer, under Integrations.")
     return (
         "## An app that isn't connected yet\n"
         f"The user's message needs {apps}, which Sentient works with but the user hasn't connected. Reply in one or two short "
-        f"sentences like this, in the user's language: \"{apps} isn't connected yet, so I can't do that for now. {how}\" "
+        f"sentences like this, in the user's language: \"{apps} {isnt} connected yet, so I can't do that for now. {how}\" "
         + ("Sentient adds the button itself: write no link. " if card else "")
         + "You can't connect it yourself, so don't offer to. Don't send the user to another app or website to look it up, and "
         "never make up what is in it. If a part of the message can be done without it, do that part."
@@ -142,8 +152,13 @@ class ConnectOffers:
         before = {a for r in rows for a in json.loads(r["content"] or "{}").get("apps", [])} | set(await self.never())
         return [i for i in ids if i not in before]
 
-    def names(self, ids: list[str]) -> list[str]:
-        return [p.display_name for i in ids if (p := self.app.integrations.plugin(i)) is not None]
+    def names(self, ids: list[str]) -> list[list[str]]:
+        """Their names, those that stand in for each other together."""
+        out: dict[str, list[str]] = {}
+        for i in ids:
+            if (p := self.app.integrations.plugin(i)) is not None:
+                out.setdefault(need_of(i), []).append(p.display_name)
+        return list(out.values())
 
     async def note(self, session_id: str, ids: list[str]) -> None:
         await self.app.store.add_message(
@@ -161,6 +176,6 @@ class ConnectOffers:
         for i in json.loads(row["content"] or "{}").get("apps", []):
             p = self.app.integrations.plugin(i)
             if p is not None and i not in never:
-                out.append({"id": i, "display_name": p.display_name, "icon": p.icon,
+                out.append({"id": i, "display_name": p.display_name, "icon": p.icon, "need": need_of(i),
                             "connected": await self.app.integrations.is_connected(i)})
         return out

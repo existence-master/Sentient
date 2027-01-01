@@ -36,7 +36,10 @@ export function ConnectOfferCard({ sessionId, rowId, onAskAgain }: { sessionId: 
   const apps = offer.data ?? []
   if (!apps.length) return null
   const live = (id: string) => integrations.data?.find((i) => i.id === id)
-  const connected = apps.find((a) => live(a.id)?.connected ?? a.connected)
+  const ready = apps.filter((a) => live(a.id)?.connected ?? a.connected)
+  const connected = ready[0]
+  // one of two email apps is enough, but a calendar doesn't help with the email the message also asked about
+  const missing = apps.filter((a) => !ready.some((r) => r.need === a.need))
 
   return (
     <motion.section
@@ -55,8 +58,10 @@ export function ConnectOfferCard({ sessionId, rowId, onAskAgain }: { sessionId: 
               </>
             ) : apps.length === 1 ? (
               `Connect ${apps[0].display_name}?`
-            ) : (
+            ) : new Set(apps.map((a) => a.need)).size === 1 ? (
               'Connect one of these?'
+            ) : (
+              'Connect these apps?'
             )}
           </div>
           <p className="mt-0.5 text-sm text-fg-muted">
@@ -65,30 +70,27 @@ export function ConnectOfferCard({ sessionId, rowId, onAskAgain }: { sessionId: 
         </div>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        {connected ? (
-          onAskAgain && (
-            <Button size="sm" variant="primary" leftIcon={<IconRefresh size={14} />} onClick={onAskAgain}>
-              Ask again
-            </Button>
-          )
-        ) : (
-          <>
-            {apps.map((a, i) => (
-              <Button
-                key={a.id}
-                size="sm"
-                variant={i === 0 ? 'primary' : 'secondary'}
-                leftIcon={<IconPlugConnected size={14} />}
-                disabled={!live(a.id)}
-                onClick={() => setConnecting(a.id)}
-              >
-                Connect {a.display_name}
-              </Button>
-            ))}
-            <Button size="sm" variant="ghost" loading={never.isPending} onClick={() => never.mutate(apps)}>
-              Don't offer this again
-            </Button>
-          </>
+        {connected && onAskAgain && (
+          <Button size="sm" variant="primary" leftIcon={<IconRefresh size={14} />} onClick={onAskAgain}>
+            Ask again
+          </Button>
+        )}
+        {missing.map((a, i) => (
+          <Button
+            key={a.id}
+            size="sm"
+            variant={i === 0 && !connected ? 'primary' : 'secondary'}
+            leftIcon={<IconPlugConnected size={14} />}
+            disabled={!live(a.id)}
+            onClick={() => setConnecting(a.id)}
+          >
+            Connect {a.display_name}
+          </Button>
+        ))}
+        {!connected && (
+          <Button size="sm" variant="ghost" loading={never.isPending} onClick={() => never.mutate(apps)}>
+            Don't offer this again
+          </Button>
         )}
       </div>
       <ConnectDialog
