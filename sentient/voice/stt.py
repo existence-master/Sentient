@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from sentient.speech.engines import cpu_threads, run_whisper, warm_up_whisper
+from sentient.speech.engines import cpu_threads, run_whisper, run_whisper_in, warm_up_whisper
 from sentient.voice.audio import pcm16_to_float, pcm16_to_wav, resample
 from sentient.voice.base import (
     LocalSpeechMissing,
@@ -242,6 +242,12 @@ class FasterWhisperSTT(STTProvider):
             return ""
         return await self._submit(self._run, audio, 1)
 
+    async def transcribe_in(self, pcm16: bytes, sample_rate: int, languages: list[str]) -> tuple[str, str | None]:
+        audio = resample(pcm16_to_float(pcm16), sample_rate, 16000)
+        if audio.size < MIN_AUDIO_S * 16000:
+            return "", None
+        return await self._submit(lambda: run_whisper_in(self._load(), audio, languages, 1))
+
     async def transcribe_file(self, path: str | Path) -> str:
         return await self._submit(self._run, str(path), 5)
 
@@ -314,14 +320,20 @@ class _CloudSTT(STTProvider):
     async def transcribe(self, pcm16: bytes, sample_rate: int) -> str:
         if len(pcm16) < MIN_AUDIO_S * sample_rate * 2:
             return ""
-        return await self._send(pcm16_to_wav(pcm16, sample_rate), "audio.wav", "audio/wav")
+        return (await self._send(pcm16_to_wav(pcm16, sample_rate), "audio.wav", "audio/wav", self.language))[0]
+
+    async def transcribe_in(self, pcm16: bytes, sample_rate: int, languages: list[str]) -> tuple[str, str | None]:
+        if len(pcm16) < MIN_AUDIO_S * sample_rate * 2:
+            return "", None
+        return await self._send(pcm16_to_wav(pcm16, sample_rate), "audio.wav", "audio/wav", None)
 
     async def transcribe_file(self, path: str | Path) -> str:
         p = Path(path)
         data = await asyncio.to_thread(p.read_bytes)
-        return await self._send(data, p.name, mime_for(p))
+        return (await self._send(data, p.name, mime_for(p), self.language))[0]
 
-    async def _send(self, data: bytes, filename: str, mime: str) -> str:
+    async def _send(self, data: bytes, filename: str, mime: str, language: str | None) -> tuple[str, str | None]:
+        """The text, and the language the service heard when it says so."""
         raise NotImplementedError
 
 
@@ -333,11 +345,13 @@ class OpenAISTT(_CloudSTT):
     default_model = "whisper-1"
     default_base = "https://api.openai.com/v1"
 
-    async def _send(self, data: bytes, filename: str, mime: str) -> str:
+    async def _send(self, data: bytes, filename: str, mime: str, language: str | None) -> tuple[str, str | None]:
         key = require_key(self.secret, self.env_var, self.label)
-        form = {"model": self.model, "response_format": "json"}
-        if self.language:
-            form["language"] = self.language
+        # only whisper-1 says which language it heard, and only in this format
+        detect = language is None and self.model == "whisper-1"
+        form = {"model": self.model, "response_format": "verbose_json" if detect else "json"}
+        if language:
+            form["language"] = language
         async with httpx.AsyncClient(timeout=60) as client:
             r = await client.post(
                 f"{self.api_base}/audio/transcriptions",
@@ -346,7 +360,8 @@ class OpenAISTT(_CloudSTT):
                 files={"file": (filename, data, mime)},
             )
         raise_for_status(r, self.label)
-        return str(r.json().get("text") or "").strip()
+        said = r.json()
+        return str(said.get("text") or "").strip(), said.get("language")
 
 
 class DeepgramSTT(_CloudSTT):
@@ -357,11 +372,11 @@ class DeepgramSTT(_CloudSTT):
     default_model = "nova-3"
     default_base = "https://api.deepgram.com/v1"
 
-    async def _send(self, data: bytes, filename: str, mime: str) -> str:
+    async def _send(self, data: bytes, filename: str, mime: str, language: str | None) -> tuple[str, str | None]:
         key = require_key(self.secret, self.env_var, self.label)
         params = {"model": self.model, "smart_format": "true", "punctuate": "true"}
-        if self.language:
-            params["language"] = self.language
+        if language:
+            params["language"] = language
         else:
             params["detect_language"] = "true"
         async with httpx.AsyncClient(timeout=60) as client:
@@ -373,7 +388,8 @@ class DeepgramSTT(_CloudSTT):
             )
         raise_for_status(r, self.label)
         try:
-            return str(r.json()["results"]["channels"][0]["alternatives"][0]["transcript"]).strip()
+            channel = r.json()["results"]["channels"][0]
+            return str(channel["alternatives"][0]["transcript"]).strip(), channel.get("detected_language")
         except (KeyError, IndexError, TypeError) as exc:
             raise VoiceError(f"Deepgram returned an unexpected response: {r.text[:200]}") from exc
 
@@ -386,11 +402,11 @@ class ElevenLabsSTT(_CloudSTT):
     default_model = "scribe_v1"
     default_base = "https://api.elevenlabs.io/v1"
 
-    async def _send(self, data: bytes, filename: str, mime: str) -> str:
+    async def _send(self, data: bytes, filename: str, mime: str, language: str | None) -> tuple[str, str | None]:
         key = require_key(self.secret, self.env_var, self.label)
         form = {"model_id": self.model}
-        if self.language:
-            form["language_code"] = self.language
+        if language:
+            form["language_code"] = language
         async with httpx.AsyncClient(timeout=60) as client:
             r = await client.post(
                 f"{self.api_base}/speech-to-text",
@@ -399,7 +415,8 @@ class ElevenLabsSTT(_CloudSTT):
                 files={"file": (filename, data, mime)},
             )
         raise_for_status(r, self.label)
-        return str(r.json().get("text") or "").strip()
+        said = r.json()
+        return str(said.get("text") or "").strip(), said.get("language_code")
 
 
 def stt_language(language: str) -> str | None:

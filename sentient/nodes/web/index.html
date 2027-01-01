@@ -93,6 +93,17 @@
         <button type="submit" aria-label="Send">&rarr;</button>
       </form>
 
+      <section id="translate" class="card">
+        <div id="translate-title" class="tasks-title">Translate a conversation</div>
+        <form id="translate-form" class="translate-form">
+          <div><label for="lang-mine">You speak</label><select id="lang-mine"></select></div>
+          <div><label for="lang-theirs">They speak</label><select id="lang-theirs"></select></div>
+          <button id="translate-start" type="submit">Start translating</button>
+        </form>
+        <ol id="captions" class="captions" aria-live="polite" hidden></ol>
+        <button id="translate-stop" type="button" hidden>Stop translating</button>
+      </section>
+
       <section id="tasks" class="card" aria-live="polite" hidden>
         <div class="tasks-title">Running tasks</div>
         <ul id="tasks-list" class="tasks-list"></ul>

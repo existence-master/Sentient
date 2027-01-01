@@ -290,7 +290,7 @@
         const hello = {
           type: "hello", protocol: 1, kind: "phone", platform: platform(), app_version: APP_VERSION,
           name: (this.pairing && this.pairing.name) || saved.name || "Phone", capabilities: capabilities(),
-          subscribe: ["tasks"], // #182 running tasks for the card on the home screen
+          subscribe: ["tasks", "captions"], // #182 running tasks, #187 what glasses are translating
         };
         if (this.pairing) hello.pair_code = this.pairing.code;
         else hello.token = saved.token;
@@ -302,6 +302,7 @@
         this.ws = null;
         clearInterval(this.pingTimer);
         renderTasks([]); // the list is unknown until the engine connects again
+        if (translation.remote) { translation.show(false); translation.remote = null; }
         $("pair-btn").disabled = false;
         if (this.halted) return;
         const secs = Math.round(this.retryMs / 1000);
@@ -344,6 +345,8 @@
         setStopped(!!msg.stopped);
       } else if (msg.type === "tasks") {
         renderTasks(msg.running);
+      } else if (msg.type === "captions") {
+        translation.onCaptions(msg);
       }
     },
 
@@ -471,6 +474,7 @@
             this.ws = null;
             this.ready = null;
             if (this.micOn) this.stopMic(false);
+            if (translation.on && !translation.remote) translation.show(false);
             setTalk("idle");
             // 4401 here means the voice socket refused the node token: either this device was
             // unpaired, or the engine does not accept device tokens on /ws/voice yet.
@@ -508,6 +512,8 @@
         case "audio": this.pendingAudio = true; break;
         case "audio_stop": player.stop(); break;
         case "audio_end": if (m.interrupted) player.stop(); break;
+        case "translating": translation.onState(m); break;
+        case "translation": translation.addLine(m); break;
         case "approval_request": showApproval(m); break;
         case "approval.ack": $("approval").hidden = true; break;
         case "error": if (!m.recoverable) toast("Voice", m.message); break;
@@ -607,6 +613,103 @@
       showBubble("you", text);
       showBubble("reply", "");
       this.ws.send(JSON.stringify({ type: "text", text }));
+    },
+  };
+
+  // ------------------------------------------------------------------ spoken translation (#187)
+  const LANGUAGES = {
+    ar: "Arabic", bn: "Bengali", zh: "Chinese", cs: "Czech", da: "Danish", nl: "Dutch", en: "English", fi: "Finnish",
+    fr: "French", de: "German", el: "Greek", he: "Hebrew", hi: "Hindi", hu: "Hungarian", id: "Indonesian", it: "Italian",
+    ja: "Japanese", ko: "Korean", mr: "Marathi", no: "Norwegian", pl: "Polish", pt: "Portuguese", ro: "Romanian",
+    ru: "Russian", es: "Spanish", sv: "Swedish", ta: "Tamil", te: "Telugu", th: "Thai", tr: "Turkish", uk: "Ukrainian",
+    vi: "Vietnamese",
+  };
+  const MAX_CAPTIONS = 30;
+
+  /** This phone's own translation (`remote` null), or the one glasses are doing (`remote` its id). */
+  const translation = {
+    on: false, remote: null,
+
+    setup() {
+      const saved = store.load();
+      const mine = saved.lang_mine || (navigator.language || "en").slice(0, 2).toLowerCase();
+      for (const id of ["lang-mine", "lang-theirs"]) {
+        for (const [code, name] of Object.entries(LANGUAGES)) $(id).add(new Option(name, code));
+      }
+      $("lang-mine").value = LANGUAGES[mine] ? mine : "en";
+      $("lang-theirs").value = saved.lang_theirs || ($("lang-mine").value === "es" ? "en" : "es");
+      $("translate-form").addEventListener("submit", (e) => { e.preventDefault(); this.start(); });
+      $("translate-stop").addEventListener("click", () => this.stop());
+    },
+
+    async start() {
+      const languages = [$("lang-mine").value, $("lang-theirs").value];
+      if (languages[0] === languages[1]) { toast("Translate", "Pick two different languages."); return; }
+      store.save({ lang_mine: languages[0], lang_theirs: languages[1] });
+      player.unlock();
+      voice.pressHeld = false; // hands-free: both people just talk
+      try {
+        if (!voice.micOn) await voice.startMic();
+        voice.ws.send(JSON.stringify({ type: "translate", languages }));
+      } catch (err) {
+        const denied = err && err.name === "NotAllowedError";
+        toast("Microphone", denied ? "Allow the microphone for this page to translate." : String(err.message || err));
+        setTalk("idle");
+      }
+    },
+
+    stop() {
+      if (this.remote) { node.send({ type: "stop_translation", id: this.remote }); return; }
+      player.stop();
+      if (voice.ws && voice.ws.readyState === 1) voice.ws.send(JSON.stringify({ type: "translate", off: true }));
+      voice.stopMic(false);
+      this.show(false);
+    },
+
+    onState(m) { this.remote = null; this.show(m.on, m.languages); },
+
+    onCaptions(m) {
+      if (this.on && !this.remote) return; // this phone translates itself
+      if (!m.on && this.remote !== m.id) return;
+      if (m.on && (!this.on || this.remote !== m.id)) { this.remote = m.id; this.show(true, m.languages, m.device); }
+      if (m.line) this.addLine(m.line);
+      if (!m.on) { this.show(false); this.remote = null; }
+    },
+
+    show(on, languages, device) {
+      if (on) $("captions").replaceChildren();
+      this.on = on;
+      const names = (languages || []).map((c) => LANGUAGES[c] || c).join(" and ");
+      $("translate-title").textContent = on ? `Translating ${names}${device ? ` on ${device}` : ""}` : "Translate a conversation";
+      $("translate-form").hidden = on;
+      $("translate-stop").hidden = !on;
+      $("captions").hidden = !$("captions").children.length;
+    },
+
+    addLine(line) {
+      const li = document.createElement("li");
+      const big = document.createElement("div");
+      big.className = "caption-big";
+      big.lang = line.to;
+      big.dir = "auto";
+      big.textContent = line.translation || line.note || "";
+      const small = document.createElement("div");
+      small.className = "muted small";
+      small.lang = line.from;
+      small.dir = "auto";
+      small.textContent = line.text;
+      li.append(big, small);
+      if (line.translation && line.note) {
+        const note = document.createElement("div");
+        note.className = "muted small";
+        note.textContent = line.note;
+        li.append(note);
+      }
+      const list = $("captions");
+      list.append(li);
+      while (list.children.length > MAX_CAPTIONS) list.firstChild.remove();
+      list.hidden = false;
+      li.scrollIntoView({ block: "nearest", behavior: "smooth" });
     },
   };
 
@@ -849,6 +952,7 @@
     window.addEventListener("online", () => { if (!node.ws && !node.halted && store.load().token) node.connect(); });
     window.addEventListener("hashchange", applyPairingCode);
     setupTalk();
+    translation.setup();
     refreshPermissions();
 
     if (applyPairingCode()) return; // a code in the link: show the pair screen with it filled in

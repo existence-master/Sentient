@@ -28,6 +28,10 @@ Interruptions:
   the previous one is still being transcribed is merged with it, and so is one
   that follows a sentence that stopped on "and" or "um".
 - While an approval is pending, a spoken "yes" / "no" answers it.
+
+Translating (#187): ``{"type": "translate", "languages": [mine, theirs]}`` or "translate to Spanish" turns the session
+into an interpreter until "stop translating". Each utterance then goes STT in one of the two languages -> the other
+language -> TTS, in order; nothing reaches the agent and nothing is saved.
 """
 
 from __future__ import annotations
@@ -46,6 +50,14 @@ from sentient.agent import preview
 from sentient.tools.sensitive import mask_in
 from sentient.voice.audio import pcm16_resample, wav_duration_s, wav_to_pcm16
 from sentient.voice.base import VoiceError
+from sentient.voice.interpreter import (
+    LANGUAGES,
+    Pair,
+    asked_to_start,
+    asked_to_stop,
+    make_pair,
+    translate,
+)
 from sentient.voice.text import SentenceSplitter
 from sentient.voice.turns import (
     Spoken,
@@ -176,6 +188,9 @@ class VoiceSession:
         self._current = 0  # the one being answered
         self._prefix = ""  # the start of a sentence whose rest is being heard now
         self._unfinished = ""  # a sentence that stopped on "and" or "um", while waiting for more
+        self.interpreting: Pair | None = None
+        self._interpret_lock = asyncio.Lock()  # one sentence at a time, in the order they were said
+        self._lines = 0
 
     # ------------------------------------------------------------------ sending
     async def send(self, obj: dict[str, Any]) -> None:
@@ -255,6 +270,18 @@ class VoiceSession:
                 return None
             if self.state == "standby":  # a device button or UI tap instead of the phrase
                 await self._on_wake(WakeHit(""), source="client")
+        elif kind == "translate":
+            if not await self._require_started():
+                return None
+            if msg.get("off"):
+                await self.stop_interpreting()
+                return None
+            asked = msg.get("languages")
+            pair = make_pair(*asked) if isinstance(asked, list) and len(asked) == 2 else None
+            if pair is None:
+                await self._error("Pick two different languages that Sentient can translate.")
+            else:
+                await self.interpret(pair)
         elif kind == "ping":
             await self.send({"type": "pong"})
         elif kind == "stop":
@@ -268,6 +295,7 @@ class VoiceSession:
         await self.send({"type": "error", "message": message, "recoverable": recoverable, "session_id": self.session_id})
 
     async def start(self, msg: dict[str, Any]) -> None:
+        await self.stop_interpreting()
         self._current = self._next_request()  # what was said in the conversation before is not a request in this one
         self._judging = None
         for t in list(self._stop_side):
@@ -395,7 +423,11 @@ class VoiceSession:
             await self._standby_audio(pcm16, events)
             return
         # not while an approval waits: that is an answer to the question, and what follows it should still be heard
-        if self.service.config.barge_in and self.vad.in_speech and not self._approvals and self._can_be_heard():
+        # and not while translating: nobody is interrupting, the other person just answers
+        if (
+            self.service.config.barge_in and self.vad.in_speech and not self._approvals and self.interpreting is None
+            and self._can_be_heard()
+        ):  # fmt: skip
             self._over_reply = True  # also a sound that began before the reply: it may be a noise
             self._look_who_is_talking()
         for ev in events:
@@ -473,7 +505,7 @@ class VoiceSession:
 
     def _arm_follow_up(self) -> None:
         self._cancel_follow_up()
-        if self.closed:
+        if self.closed or self.interpreting is not None:  # no wake word between two people's sentences
             return
         self._follow_up = asyncio.get_running_loop().create_task(
             self._follow_up_timer(), name=f"voice-follow-up:{self.session_id}"
@@ -525,6 +557,9 @@ class VoiceSession:
     # ------------------------------------------------------------------ turn control
     async def _on_utterance(self, pcm: bytes, *, wait_ms: int = 0, deliberate: bool = False) -> None:
         """``wait_ms``: the silence that ended it. ``deliberate``: push to talk, so it is meant for Sentient."""
+        if self.interpreting is not None:
+            self._spawn(self._interpret_one(pcm, self._speech_at), cancel_on_stop=True)
+            return
         prefix = ""
         earlier = self._judging
         if (
@@ -691,6 +726,7 @@ class VoiceSession:
     async def stop_turn(self) -> bool:
         """Stop everything: cancel the reply being heard or spoken and go back to listening."""
         active = (self._turn is not None and not self._turn.done()) or self.state in {"transcribing", "thinking", "speaking"}
+        await self.stop_interpreting()
         # a spoken answer to an approval can start a new turn once transcribed: cancel it first
         answering = [t for t in self._stop_side if not t.done()]
         for t in answering:
@@ -710,6 +746,7 @@ class VoiceSession:
         self._spoken.stop(time.monotonic())
         active = self._turn is not None and not self._turn.done()
         if not active:
+            self._muted = self._muted or self.interpreting is not None  # the rest of this translation stays a caption
             if self.state != "standby":
                 await self.set_state("listening")
             return
@@ -764,6 +801,10 @@ class VoiceSession:
                 await self._wait_for_the_rest(text)
                 stt = {"stt_ms": metrics["stt_ms"]} if "stt_ms" in metrics else {}
                 await self.send({"type": "transcript", "text": text, "final": True, "session_id": self.session_id, **stt})
+            pair = asked_to_start(text, self.app.config.assistant.language)
+            if pair is not None:
+                await self.interpret(pair, aloud=True)
+                return
             await self._run_turn(text, started)
         except asyncio.CancelledError:
             raise
@@ -771,6 +812,101 @@ class VoiceSession:
             log.exception("voice turn failed")
             await self._error(str(exc), recoverable=False)
             await self.set_state("listening")
+
+    # ------------------------------------------------------------------ spoken translation (#187)
+    async def interpret(self, pair: Pair, *, aloud: bool = False) -> None:
+        """From now on, say what is said in one of the two languages in the other one. ``aloud``: it was asked for by
+        voice, so say that it started too."""
+        self.interpreting = pair
+        self._cancel_follow_up()
+        await self._translating()
+        if aloud:
+            mine, theirs = pair.names()
+            self._muted = False
+            await self._say(f"Translating between {mine} and {theirs}. Say stop translating to end.", "en")
+        await self.set_state("listening")
+
+    async def stop_interpreting(self) -> bool:
+        if self.interpreting is None:
+            return False
+        self.interpreting = None
+        await self._translating()
+        if self.state == "listening" and self.mode == "wake":
+            self._arm_follow_up()
+        return True
+
+    async def _translating(self, line: dict[str, Any] | None = None) -> None:
+        """Tell the client, and the phone that shows the captions: a new sentence, or that it began or ended."""
+        pair = self.interpreting
+        if line is not None:
+            await self.send({"type": "translation", "session_id": self.session_id, **line})
+        else:
+            codes = [pair.mine, pair.theirs] if pair else []
+            await self.send({"type": "translating", "session_id": self.session_id, "on": pair is not None, "languages": codes})
+        self.service.publish_caption(self, line)
+
+    async def _interpret_one(self, pcm: bytes, began: float) -> None:
+        async with self._interpret_lock:
+            pair, started = self.interpreting, time.perf_counter()
+            if pair is None or self.closed:
+                return
+            await self.set_state("transcribing")
+            try:
+                text, source = await self.service.transcribe_in(pcm, self.sample_rate, pair)
+                playing = self._spoken.words(began, time.monotonic(), whole=True)
+                rest = without_echo(text, playing)
+                stop = asked_to_stop(text) or asked_to_stop(rest)  # first: Sentient has just said these words itself
+                if not stop and (not has_words(text) or is_echo(words(text), playing)):  # a noise, or its own voice
+                    return
+                text = rest
+                if stop:
+                    await self.stop_interpreting()
+                    self._muted = False
+                    await self._say("I stopped translating.", "en")
+                    return
+                target = pair.other(source)
+                await self.set_state("thinking")
+                try:
+                    said = await translate(self.app.llm, text, source, target)
+                except Exception as exc:
+                    log.warning("translation failed: %s", exc)
+                    said = ""
+                if self.interpreting != pair:
+                    return
+                self._lines += 1
+                line: dict[str, Any] = {"id": self._lines, "from": source, "to": target, "text": text, "translation": said}
+                if not said:
+                    line["note"] = "This couldn't be translated. Say it again."
+                elif await self.service.voice_for(target) is None:
+                    line["note"] = f"No voice here speaks {LANGUAGES[target][0]}, so the translation is only shown."
+                line["ms"] = _ms(started)
+                await self._translating(line)
+                self._muted = False
+                if "note" not in line:
+                    await self._say(said, target)
+            except VoiceError as exc:
+                await self._error(str(exc))
+            finally:
+                await self.set_state("listening")
+
+    async def _say(self, text: str, code: str) -> None:
+        """Say ``text`` in a voice that speaks ``code``; quietly nothing when there is none."""
+        voice = await self.service.voice_for(code)
+        if voice is None:
+            return
+        splitter, sent = SentenceSplitter(), 0
+        for sentence in [*splitter.feed(text), *splitter.flush()]:
+            if self._muted or self.closed:
+                break
+            wav = await self.service.synthesize(sentence, voice)
+            if self._muted:
+                break
+            await self.set_state("speaking")
+            await self._deliver_audio({"type": "audio", "format": "wav", "sentence_index": sent, "text": sentence,
+                                       "language": code, "session_id": self.session_id}, wav)
+            sent += 1
+        if sent:
+            await self.send({"type": "audio_end", "session_id": self.session_id, "sentences": sent})
 
     async def _wait_for_the_rest(self, text: str) -> None:
         """The sentence stopped on "and" or "um". More speech in time becomes one utterance with it (``_on_utterance``
@@ -943,6 +1079,7 @@ class VoiceSession:
             self._muted = True
             if self._speaker is not None and not self._speaker.done():
                 self._speaker.cancel()
+        await self.stop_interpreting()
         self._cancel_follow_up()
         # what the user just asked over a reply is still answered and saved, like a request that got one step further
         asked = self._judging.task if self._judging is not None and not cancel_turn and not self._approvals else None
