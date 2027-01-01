@@ -115,6 +115,7 @@ class NodeConnection:
     mic_for: str = ""
     camera_for: str = ""
     subscribe: frozenset[str] = frozenset()  # extra messages the device asked for in hello (#182)
+    captions: asyncio.Task | None = None  # the last caption on its way (#187): the next one waits for it
     latest_tasks: dict | None = None  # the newest running-tasks list sent to this device
     photos: set[str] = field(default_factory=set)  # camera.photo invokes in flight (each shown as its own use)
     last_seen_write: float = 0.0
@@ -185,8 +186,9 @@ def _normalize_result(msg: dict) -> dict:
 
 
 STOP_STATE_SEND_S = 2.0  # deadline per device for a stop_state message
-SUBSCRIPTIONS = ("tasks",)  # what a device may ask for in hello's "subscribe" (#182); nothing is sent unasked
+SUBSCRIPTIONS = ("tasks", "captions")  # what a device may ask for in hello's "subscribe" (#182, #187); nothing is sent unasked
 TASKS_COALESCE_S = 0.5  # task events closer together than this go out as one `tasks` message
+CAPTION_SEND_S = 5.0  # deadline per device for one caption
 TASKS_SEND_S = 5.0  # deadline per device for a `tasks` message, so a device that stops reading drops stale lists
 TASKS_RETRY_S = 2.0  # one more read this long after the running tasks couldn't be read
 TASK_EVENTS = ("task.updated", "task.run_progress", "task.run_finished", "task.deleted")
@@ -774,6 +776,21 @@ class NodeService(Service):
             if conn.latest_tasks is not message:
                 return  # a newer list is already on its way
 
+    def push_captions(self, message: dict, *, skip: str = "") -> None:
+        """A line of a spoken translation (#187) for every device that shows captions, in order. ``skip``: the device
+        that translates, which gets them in its own voice session."""
+        for conn in list(self._conns.values()):
+            if "captions" in conn.subscribe and conn.node_id != skip:
+                before = conn.captions
+                conn.captions = asyncio.get_running_loop().create_task(
+                    self._send_caption(conn, message, before), name="nodes:captions")
+
+    async def _send_caption(self, conn: NodeConnection, message: dict, before: asyncio.Task | None) -> None:
+        if before is not None:
+            await asyncio.wait({before})
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(conn.send(message), CAPTION_SEND_S)
+
     async def _safe_send(self, conn: NodeConnection, obj: dict) -> None:
         with contextlib.suppress(Exception):
             await conn.send(obj)
@@ -859,6 +876,8 @@ class NodeService(Service):
                 await self.app.resume(source="device")
             if self.app.stopped == was:  # nothing changed, so no broadcast went out: answer this device
                 await self._safe_send(conn, {"type": "stop_state", **self.app.stop_state})
+        elif kind == "stop_translation":  # from the captions on the phone, for glasses nobody can press
+            await self.app.voice.stop_interpreting(str(msg.get("id") or ""))
         elif kind == "hello":
             caps = _clean_caps(msg.get("capabilities"))
             if caps != conn.capabilities:

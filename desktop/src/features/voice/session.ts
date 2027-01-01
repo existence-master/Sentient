@@ -43,6 +43,8 @@ export interface VoiceTurn {
   cancelled?: boolean
   interrupted?: boolean
   error?: string
+  /** Something to know about a translation (#187), such as that no voice speaks the language. */
+  note?: string
   /** How long the answer took (assistant). */
   metrics?: VoiceAudioMetrics
 }
@@ -126,6 +128,8 @@ class VoiceController {
   private stopping = false
   private loudMs = 0
   private duckUntil = 0
+  /** The engine is interpreting (#187): what is heard is translated, not asked. */
+  private translating = false
 
   private get s() {
     return useVoiceStore.getState()
@@ -356,6 +360,7 @@ class VoiceController {
     }
     switch (msg.type) {
       case 'ready':
+        this.translating = false
         this.set({ phase: 'live', sessionId: msg.session_id, engine: { stt: msg.stt, tts: msg.tts } })
         window.clearInterval(this.ping)
         this.ping = window.setInterval(() => this.send({ type: 'ping' }), PING_MS)
@@ -367,6 +372,18 @@ class VoiceController {
         this.player.stop()
         if (this.s.followUpUntil) this.set({ followUpUntil: null })
         this.pushTurn({ role: 'user', text: msg.text, done: true })
+        break
+      case 'translating': {
+        this.translating = msg.on
+        const names = new Intl.DisplayNames(['en'], { type: 'language' })
+        const between = msg.languages.map((code) => names.of(code) ?? code).join(' and ')
+        this.set({ followUpUntil: null })
+        this.pushTurn({ role: 'assistant', text: msg.on ? `Translating between ${between}. Say “stop translating” to end. Nothing said meanwhile is saved.` : 'I stopped translating.', done: true })
+        break
+      }
+      case 'translation':
+        this.pushTurn({ role: 'user', text: msg.text, done: true })
+        this.pushTurn({ role: 'assistant', text: msg.translation, note: msg.note, done: true })
         break
       case 'text_delta':
         this.patchAssistant((t) => ({ text: t.text + msg.text }))
@@ -406,7 +423,7 @@ class VoiceController {
             this.set({ metrics: msg.metrics })
             this.patchLastAssistant({ metrics: msg.metrics })
           }
-          if (this.s.wakeMode) {
+          if (this.s.wakeMode && !this.translating) {
             const ms = followUpMs()
             this.set({ followUpUntil: Date.now() + ms, followUpMs: ms })
           }
@@ -443,10 +460,10 @@ class VoiceController {
   }
 
   // ------------------------------------------------------------------ transcript helpers
-  private pushTurn(t: Pick<VoiceTurn, 'role' | 'text' | 'done'>): void {
+  private pushTurn(t: Pick<VoiceTurn, 'role' | 'text' | 'done' | 'note'>): void {
     const turns = this.s.turns.map((x) => (x.role === 'assistant' && !x.done ? { ...x, done: true } : x))
     // drop empty cancelled assistant placeholders
-    const cleaned = turns.filter((x) => !(x.role === 'assistant' && !x.text && !x.tools.length && !x.spoken.length && !x.approvals.length))
+    const cleaned = turns.filter((x) => !(x.role === 'assistant' && !x.text && !x.tools.length && !x.spoken.length && !x.approvals.length && !x.note))
     this.set({ turns: [...cleaned, { id: uid(), spoken: [], tools: [], approvals: [], ...t }] })
   }
 

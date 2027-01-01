@@ -55,6 +55,9 @@ go back.
   download the speech pack first (setup offers it, or Settings → Voice). It turns your voice into text on your own
   computer and then works without internet. You can also pick a cloud speech service there; what you say in voice
   chats is then sent to it.
+- **Translate:** in voice mode or on your glasses, say "Translate to Spanish", then just talk, both of you. On your
+  phone, press **Start translating**. Each sentence is shown in the other language, and spoken when a voice you
+  have speaks it. Small models on your computer make mistakes, so check what matters, such as medicines.
 
 ## 4. Connect your apps
 

@@ -101,6 +101,7 @@ function AssistantTurn({ turn, speaking }: { turn: VoiceTurn; speaking: boolean 
           </span>
         )
       )}
+      {turn.note && <p className="text-xs text-fg-subtle">{turn.note}</p>}
       {turn.approvals.map((a) => (
         <SpokenApproval key={a.approvalId} approval={a} />
       ))}
