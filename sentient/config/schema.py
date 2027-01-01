@@ -688,7 +688,9 @@ class IntegrationsConfig(BaseModel):
         0, ge=0, le=65535, description="Loopback port for OAuth callbacks (0 = pick a free port)."
     )
     search_provider: Literal["duckduckgo", "youcom", "brave", "google_cse", "searxng"] = Field(
-        "duckduckgo", description="Web search backend. DuckDuckGo and You.com need no key."
+        "duckduckgo",
+        description="Who web searches go to. DuckDuckGo and You.com need no key. When DuckDuckGo has no answer, Brave, "
+        "Mojeek, Startpage and Bing are asked, one at a time.",
     )
     searxng_url: str = Field("", description="Base URL of a SearXNG instance when search_provider is searxng.")
     weather_provider: Literal["open_meteo", "accuweather"] = Field(

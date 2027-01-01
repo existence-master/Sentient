@@ -1,4 +1,4 @@
-"""Internet search. Keyless default: DuckDuckGo (ddgs). Alternatives: You.com (keyless or keyed), Brave, Google CSE,
+"""Internet search. Keyless default: DuckDuckGo, then a few others when it has no answer (ddgs). Alternatives: You.com (keyless or keyed), Brave, Google CSE,
 SearXNG."""
 
 from __future__ import annotations
@@ -23,20 +23,35 @@ def google_cse_url(base_url: str, params: dict) -> httpx.URL:
     return httpx.URL(base_url or GOOGLE_CSE_URL).copy_merge_params(params)
 
 
-def _ddg_sync(query: str, n: int, region: str) -> list[dict]:
+# Who a search without a key goes to: the next one only when those before it had no answer (#656). Named here because
+# ddgs asks up to eleven when it may choose. docs/PRIVACY.md lists the same names.
+KEYLESS = {"duckduckgo": "DuckDuckGo", "brave": "Brave", "mojeek": "Mojeek", "startpage": "Startpage", "bing": "Bing"}
+
+
+def _keyless_sync(query: str, n: int, region: str) -> tuple[str, list[dict]]:
     from ddgs import DDGS
 
-    try:
-        rows = DDGS().text(query, region=region, safesearch="moderate", max_results=n) or []
-    except Exception as exc:  # ddgs raises when nothing is found or a backend is rate limited
-        if "no results" in str(exc).lower():
-            return []
-        raise IntegrationError(f"DuckDuckGo search failed: {exc}") from exc
-    return [{"title": r.get("title"), "url": r.get("href") or r.get("url"), "snippet": r.get("body")} for r in rows]
+    reached = False
+    for engine in KEYLESS:
+        try:
+            found = DDGS().text(query, region=region, safesearch="moderate", max_results=n, backend=engine) or []
+        except Exception as exc:  # ddgs raises when nothing is found too
+            reached = reached or "no results" in str(exc).lower()
+            log.info("search with %s gave nothing: %s", engine, type(exc).__name__)
+            continue
+        reached = True
+        rows = [{"title": r.get("title"), "url": r.get("href") or r.get("url"), "snippet": r.get("body")} for r in found]
+        rows = [r for r in rows if str(r["url"]).startswith(("http://", "https://"))]  # an engine's own pages have short links
+        if rows:
+            return engine, rows
+    if not reached:
+        raise IntegrationError("The web search didn't answer. Check the internet connection, or try again in a minute.")
+    return "duckduckgo", []
 
 
-async def ddg_search(query: str, n: int, region: str = "wt-wt") -> list[dict]:
-    return await asyncio.to_thread(_ddg_sync, query, n, region)
+async def keyless_search(query: str, n: int, region: str = "wt-wt") -> tuple[str, list[dict]]:
+    """``(who answered, results)``."""
+    return await asyncio.to_thread(_keyless_sync, query, n, region)
 
 
 async def brave_search(key: str, query: str, n: int) -> list[dict]:
@@ -101,7 +116,7 @@ def _failure(provider: str, exc: Exception) -> str:
     name = PROVIDER_NAMES[provider]
     said = f"{name[0].upper()}{name[1:]} " + (f"answered with an error ({status})." if status else "didn't answer.")
     if provider == "google_cse":
-        said += " Google is ending this search service on January 1, 2027; pick another one in Settings > Integrations."
+        said += " Google ended this search service on January 1, 2027; pick another one in Settings > Integrations."
     return said
 
 
@@ -121,13 +136,13 @@ async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict
             if c and c.get("api_key"):
                 results = await brave_search(c["api_key"], query, n)
             else:
-                note = "Brave Search isn't connected; used DuckDuckGo instead."
+                note = "Brave Search isn't connected."
         elif provider == "google_cse":
             c = await mgr.get_credentials("google_cse") if await mgr.is_connected("google_cse") else None
             if c and c.get("api_key") and c.get("cx"):
                 results = await google_cse_search(c["api_key"], c["cx"], query, n, c.get("base_url", ""))
             else:
-                note = "Google Custom Search isn't connected; used DuckDuckGo instead."
+                note = "Google Custom Search isn't connected."
         elif provider == "youcom":
             c = await mgr.get_credentials("youcom") if await mgr.is_connected("youcom") else None
             results = await youcom_search((c or {}).get("api_key") or None, query, n)
@@ -135,16 +150,18 @@ async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict
             if cfg.searxng_url:
                 results = await searxng_search(cfg.searxng_url, query, n)
             else:
-                note = "No SearXNG URL is set; used DuckDuckGo instead."
+                note = "No SearXNG URL is set."
     except (httpx.HTTPError, IntegrationError, ValueError, AttributeError, TypeError, KeyError) as exc:
         # the last four: an answer that isn't JSON, or not in the shape we expect
         note = _failure(provider, exc)
         if provider == "searxng":  # someone who runs their own search didn't agree to send it anywhere else
             raise IntegrationError(note) from None
-        note += " Used DuckDuckGo instead."
     if results is None:
-        provider = "duckduckgo"
-        results = await ddg_search(query, n)
+        provider, results = await keyless_search(query, n)
+        if note:
+            note += f" Used {KEYLESS[provider]} instead."
+        elif provider != "duckduckgo":
+            note = f"DuckDuckGo had no answer, so this is from {KEYLESS[provider]}."
     out: dict = {"query": query, "provider": provider, "results": results}
     if note:
         out["note"] = note
@@ -158,7 +175,7 @@ class SearchPlugin(IntegrationPlugin):
     display_name = "Internet Search"
     description = (
         "Searches the web for real-time, factual information on any topic. Works out of the box with "
-        "DuckDuckGo and needs no account or key. You can switch to You.com (also works without a key), Brave "
+        "DuckDuckGo (or Brave, Mojeek, Startpage or Bing when it has no answer) and needs no account or key. You can switch to You.com (also works without a key), Brave "
         "Search, Google Custom Search or your own SearXNG server in Settings."
     )
     category = "knowledge"
