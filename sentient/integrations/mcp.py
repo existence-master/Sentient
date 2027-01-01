@@ -146,6 +146,9 @@ class _ServerErrLog:
 
     def _emit(self, line: str, *, truncated: bool = False) -> None:
         line = self._redact(line.rstrip("\r\n"))
+        if truncated:  # the line was cut while reading, perhaps in the middle of a value: its first part goes too
+            cut = max((n for v in self._values for n in range(1, len(v)) if line.endswith(v[:n])), default=0)
+            line = line[:len(line) - cut]
         if not line.strip():
             return
         if truncated or len(line) > MAX_SERVER_LOG_LINE:
@@ -174,7 +177,7 @@ class _ServerErrLog:
                         continue
                     if len(raw) > limit and not raw.endswith(b"\n"):
                         discarding = True
-                        self._emit(raw.decode("utf-8", "replace"), truncated=True)
+                        self._emit(raw.decode("utf-8", "ignore"), truncated=True)  # half a character at the cut
                     else:
                         self._emit(raw.decode("utf-8", "replace"))
         except (OSError, ValueError):  # the pipe went away with the server; nothing left to drain

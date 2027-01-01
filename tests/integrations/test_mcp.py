@@ -114,6 +114,17 @@ async def test_mcp_server_stderr_is_logged_without_its_key(app, keychain, caplog
     await app.integrations.mcp.remove("leaky")
 
 
+def test_a_key_cut_by_the_read_limit_leaves_nothing(caplog):
+    """#614: a line with many four-byte characters reaches the read limit before the character limit."""
+    key = "sk-" + "k3y" * 42
+    with caplog.at_level(logging.INFO, logger="sentient.integrations.mcp"):
+        errlog = _ServerErrLog("leaky", {"KEY": key}).start()
+        errlog.stream.write("\U0001f600" * 1990 + key + " more\nnext line\n")
+        errlog.close()
+    assert "[truncated]" in caplog.text and "next line" in caplog.text
+    assert "sk-" not in caplog.text
+
+
 def test_server_errlog_clips_to_the_connection_budget(caplog, monkeypatch):
     """#614: the last logged line is clipped so one connection never passes the total cap."""
     monkeypatch.setattr(mcp_module, "MAX_SERVER_LOG_TOTAL", 2500)
