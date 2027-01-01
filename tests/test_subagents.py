@@ -247,8 +247,17 @@ async def test_subagent_stops_on_repeated_calls_and_on_its_token_limit(config, i
     s = await start(config, isolated_home, llm, "loop")
     try:
         res = await s.subagents.delegate("Read my notes", tools=["file_read"])
-        assert res["status"] == "error" and "file_read ran 3 times with the same details" in res["error"]
-        assert len(llm.seen) == 3
+        assert res["status"] == "error" and "file_read ran 4 times with the same details" in res["error"]
+        assert len(llm.seen) == 4  # told once to report what it has, then stopped
+    finally:
+        await s.stop()
+
+    llm = RecordingProvider(replies=[*(read("notes.txt", i) for i in range(3)), "The notes are empty."])
+    s = await start(config, isolated_home, llm, "report")
+    try:
+        res = await s.subagents.delegate("Read my notes", tools=["file_read"])
+        assert res["status"] == "completed" and res["summary"] == "The notes are empty."
+        assert llm.seen[-1][-1].startswith("file_read keeps giving the same result")
     finally:
         await s.stop()
 

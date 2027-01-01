@@ -54,7 +54,14 @@ log = logging.getLogger(__name__)
 
 MAX_EVENTS = 200
 PLUGIN_ID = "subagents"
+RESEARCH_TOOLS = ("web_search", "web_fetch")
 INTERRUPTED_EVENT = "subagent_interrupted"
+# read right before the reply: a small model otherwise answers the goal by itself, with made-up prices
+WORKING_NOTE = ("Nothing is known yet. Say in one or two sentences what is being looked into and that the answer will be "
+                "posted here. Give no plan, prices or suggestions now.")
+# a helper going round in circles has usually found something, and a stop would lose it
+REPORT_NOW = ("{name} keeps giving the same result, so don't call it like that again. Write your report now from what you "
+              "have found, and say plainly what you could not find out.")
 UpdateFn = Callable[[str, str], Any]  # (subagent_id, message)
 
 SUBAGENT_SYSTEM = """You are a subagent of {assistant}, the personal assistant of {user}. The main assistant gave you one goal. \
@@ -379,7 +386,8 @@ class SubagentManager(Service):
                                        background=background, on_update=on_update, run_id=run_id, **limits)
         job = _Job(goal=goal, context=context or "", session_id=session_id, background=bool(background), parts=parts, **limits)
         out = await self._launch(new_id(), job, parent_call_id=parent_call_id, run_id=run_id, on_update=on_update)
-        return {**out, "parts": parts}
+        note = {"note": WORKING_NOTE} if out.get("status") == "running" else {}
+        return {**out, "parts": parts, **note}
 
     def _start_task(self, sub_id: str, job: _Job, on_update: UpdateFn | None) -> asyncio.Task:
         task = asyncio.create_task(
@@ -575,6 +583,8 @@ class SubagentManager(Service):
             selected = None
         if selected is None:
             return [t.name for t in usable]
+        if part:  # most parts are something to find out, and a small model is offered few tools
+            selected = [*selected, *(n for n in RESEARCH_TOOLS if n not in selected)]
         return [n for n in selected if n in usable_names]
 
     def _system_prompt(self, *, private: bool = False) -> str:
@@ -680,7 +690,7 @@ class SubagentManager(Service):
                         job.messages, ctx, result=result, role=cfg.role, model=model, tool_names=names,
                         max_rounds=cfg.max_rounds - job.steps,
                         use_approvals=False, policy=self.policy(job.session_id), source="subagent",
-                        budget=budget,
+                        budget=budget, repeat_hint=REPORT_NOW,
                     ):
                         if isinstance(event, TextDelta):
                             narration += event.text

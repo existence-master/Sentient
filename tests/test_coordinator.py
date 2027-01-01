@@ -80,6 +80,13 @@ def test_what_a_small_model_says_about_tools_is_left_out():
     assert coordinator.without_tool_names("Explain how delegate_task works") == "Explain how delegate_task works"
 
 
+def test_adding_up_is_no_part():
+    """It needs what the others find, so it would only guess."""
+    parts = ["Find transport from Pune to Goa", "Find a place to stay", "Calculate the total estimated cost for the trip, including transport and stay"]
+    assert parts_of({"parts": parts, "afterwards": "Write the plan"}) == parts[:2]
+    assert len(parts_of({"parts": ["Calculate the total rainfall in Pune", "Find the driest month"]})) == 2
+
+
 async def test_a_part_cant_be_made_into_a_task(config, isolated_home):
     app = await start(config, isolated_home, FakeProvider())
     try:
@@ -170,7 +177,8 @@ async def test_stopping_one_helper_and_stopping_all(config, isolated_home):
         one = next(s for s in await app.subagents.list_for_session(sid) if s["goal"] == PARTS[1])
         await app.subagents.cancel(one["subagent_id"])
         boss = next(s for s in await ended(app, sid) if s["kind"] == "coordinator")
-        assert boss["status"] == "completed" and boss["summary"] == "Take the train."
+        assert boss["status"] == "completed" and boss["summary"] == (
+            f"Take the train.\n\n**Not finished, so not in this answer or only in part:**\n- {PARTS[1]}")
         assert "THIS PART FAILED: it was stopped" in llm.text_calls[-1]["messages"][1]["content"]
 
         before = len(await app.store.recent_messages(sid, 50))

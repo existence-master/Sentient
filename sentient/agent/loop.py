@@ -1091,6 +1091,7 @@ class Agent:
         stop: Callable[[], bool] | None = None,
         budget: Budget | None = None,
         repeat_nudge: bool = False,
+        repeat_hint: str = "",
         fallback: bool = False,
         interrupt: Callable[[], bool] | None = None,
         skill_tools: bool = False,
@@ -1115,6 +1116,7 @@ class Agent:
 
         Loop breaker (``tools.repeated_call_limit``): when the same tool with the same arguments gets
         the same result that many times, the loop ends with ``result.stopped_by_repeat`` (and ``error``).
+        With ``repeat_hint`` (helpers) the model is told that once first, with the tool's ``{name}`` filled in.
         With ``repeat_nudge`` (chat) the model is first told once to try something else, and a stop ends
         the turn with a plain reply instead of an error. Yields everything except ``Done``.
 
@@ -1469,9 +1471,9 @@ class Agent:
                 return
             looping = self._repeated(plans, repeats, repeat_limit)
             if looping is not None:
-                if repeat_nudge and not repeat_nudged:  # chat: one nudge, consistent with the other small-model nudges
+                if (repeat_nudge or repeat_hint) and not repeat_nudged:  # one nudge, like the other small-model nudges
                     repeat_nudged = True
-                    messages.append({"role": "user", "content": REPEAT_NUDGE.format(name=looping[0])})
+                    messages.append({"role": "user", "content": (repeat_hint or REPEAT_NUDGE).format(name=looping[0])})
                     continue
                 result.stopped_by_repeat = repeat_message(*looping)
                 result.messages = messages
