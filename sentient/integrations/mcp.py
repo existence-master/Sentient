@@ -108,8 +108,17 @@ class _ServerErrLog:
 
     def __init__(self, name: str, env: dict) -> None:
         self.name = name
-        self._values = sorted({str(v) for v in env.values() if len(str(v)) >= MIN_REDACTED_VALUE},
-                              key=len, reverse=True)
+        # stderr is read a line at a time, so a saved value that ends in a newline or spans several
+        # lines (a pasted key, a PEM block) would never match whole. Hide the stripped value and
+        # each of its non-empty lines instead, longest first so a short piece cannot break a longer
+        # one before it is replaced.
+        pieces = set()
+        for value in env.values():
+            text = str(value)
+            for piece in [text.strip(), *(line.strip() for line in text.splitlines())]:
+                if len(piece) >= MIN_REDACTED_VALUE:
+                    pieces.add(piece)
+        self._values = sorted(pieces, key=len, reverse=True)
         self._read_fd, write_fd = os.pipe()
         self.stream = os.fdopen(write_fd, "w", encoding="utf-8", errors="replace")
         self._thread = threading.Thread(target=self._pump, name=f"mcp-errlog:{name}", daemon=True)
@@ -141,11 +150,13 @@ class _ServerErrLog:
             return
         if truncated or len(line) > MAX_SERVER_LOG_LINE:
             line = line[:MAX_SERVER_LOG_LINE] + "… [truncated]"
-        if self._written >= MAX_SERVER_LOG_TOTAL:
+        remaining = MAX_SERVER_LOG_TOTAL - self._written
+        if remaining <= 0:
             if not self._capped:
                 self._capped = True
                 log.info("mcp server %s: further output is not logged (limit reached)", self.name)
             return
+        line = line[:remaining]  # the last line is clipped so the total never passes the cap
         self._written += len(line)
         log.info("mcp server %s: %s", self.name, line)
 
