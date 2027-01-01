@@ -8,9 +8,10 @@ documented shapes.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import litellm
@@ -188,26 +189,43 @@ def test_a_chatgpt_plan_that_cant_be_reached():
     assert waiting_helps(ResponsesError("Usage limit reached.", 429), "chatgpt/gpt-test")[0] is None
 
 
-async def test_a_local_model_that_stops_in_the_middle_of_a_reply():
-    """A real connection and the real LiteLLM: Ollama is closed while it writes."""
-    async def serve(reader, writer):
-        await reader.readuntil(b"\r\n\r\n")
-        line = json.dumps({"model": "m", "message": {"role": "assistant", "content": "I will"}, "done": False}) + "\n"
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n"
-                     + f"{len(line):x}\r\n{line}\r\n".encode())
-        await writer.drain()
-        await asyncio.sleep(0.2)
-        writer.transport.abort()
+class _Closing(BaseHTTPRequestHandler):
+    """Ollama, closed while it writes a reply."""
 
-    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path != "/api/chat":  # LiteLLM also asks about the model
+            self.send_error(404)
+            return
+        line = json.dumps({"model": "m", "message": {"role": "assistant", "content": "I will"}, "done": False}) + "\n"
+        self.send_response(200)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        self.wfile.write(f"{len(line):x}\r\n{line}\r\n".encode())
+        self.wfile.flush()
+        self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+async def test_a_local_model_that_stops_in_the_middle_of_a_reply():
+    """A real connection and the real LiteLLM. The server has its own thread: LiteLLM's other question blocks ours."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Closing)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     llm = provider("ollama_chat/m")
-    llm.config.models.providers["ollama_chat"] = ProviderConfig(
-        api_base=f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
+    llm.config.models.providers["ollama_chat"] = ProviderConfig(api_base=f"http://127.0.0.1:{server.server_port}")
     got = []
-    async with server:
+    try:
         with pytest.raises(ProviderError) as cut:
             async for c in llm.stream("primary", [{"role": "user", "content": "hi"}]):
                 got.append(c.text)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert str(cut.value) == "Sentient couldn't reach Ollama. Make sure it's running, then try again."
     assert "".join(got) == "I will" and (cut.value.wait, cut.value.waits_for) == ("away", "Ollama")
 
 

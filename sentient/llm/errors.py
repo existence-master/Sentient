@@ -45,7 +45,9 @@ UNREACHABLE_HINTS = ("cannot connect to host", "all connection attempts failed",
 
 # a connection that broke off in the middle (LiteLLM wraps these, and much else, in APIConnectionError)
 CUT_OFF_HINTS = (*UNREACHABLE_HINTS, "server disconnected", "connection reset", "connection aborted", "peer closed connection",
-                 "incomplete chunked read", "connection error", "network is unreachable", "forcibly closed")
+                 "incomplete chunked read", "connection error", "network is unreachable", "forcibly closed",
+                 "payload is not completed", "not enough data to satisfy")
+CONNECTION_KINDS = {"APIConnectionError", "MidStreamFallbackError"}  # the second: in the middle of a reply, with a 503
 
 CLAUDE_CODE_AWAY = re.compile(
     r"unable to connect|connection error|fetch failed|ConnectionRefused|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN", re.I)
@@ -102,7 +104,7 @@ def _cut_off(exc: BaseException | None) -> bool:
             return False
         if isinstance(exc, httpx.TransportError | ConnectionError):
             return True
-        if type(exc).__name__ == "APIConnectionError" and any(h in str(exc).lower() for h in CUT_OFF_HINTS):
+        if type(exc).__name__ in CONNECTION_KINDS and any(h in str(exc).lower() for h in CUT_OFF_HINTS):
             return True
         exc = exc.__cause__ or exc.__context__
     return False
@@ -143,7 +145,7 @@ def _known(exc: BaseException, model: str) -> tuple[str | None, Wait]:
         return f"{label} is getting too many requests right now. Wait a minute and try again, or {pick}.", "busy"
     if status == 408 or kind == "Timeout":
         return f"{label} took too long to answer. Try again in a moment, or {pick}.", "busy"
-    if any(h in m for h in UNREACHABLE_HINTS):
+    if any(h in m for h in UNREACHABLE_HINTS) or (kind in CONNECTION_KINDS and any(h in m for h in CUT_OFF_HINTS)):
         if prefix in LOCAL:
             return f"Sentient couldn't reach {label}. Make sure it's running, then try again.", "away"
         return f"Sentient couldn't reach {label}. Check your internet connection and try again.", "away"
