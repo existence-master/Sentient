@@ -55,10 +55,10 @@ ONE_OF_ITS_COPIES = (
 
 
 def _chat_snippet(excerpt: str) -> str:
-    # FTS5 counts tokens, so even a ten-token excerpt can exceed the preview. Leave room for the first match.
+    # FTS5 counts tokens. Keep the first match in the command palette's 90-character preview.
     match = excerpt.find("\x01")
     text = excerpt.replace("\x01", "")
-    if len(text) > 240 and match > 40:
+    if len(text) > 90 and match > 40:
         text = "..." + text[match - 40:]
     return text[:240]
 

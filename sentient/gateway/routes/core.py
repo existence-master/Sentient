@@ -322,8 +322,8 @@ async def create_session(
 @router.get("/api/sessions/search", dependencies=_auth)
 async def search_sessions(request: Request, q: str, limit: int = 30):
     s = get_core(request)
-    # Keep FTS operators in the user's text literal. The * outside the quotes enables prefix matching.
-    terms = [f'"{word}"*' for word in re.findall(r"\w+", q)]
+    # FTS5 splits on underscores too. Quote each word literally, then apply * to each prefix.
+    terms = [f'"{word}"*' for word in re.findall(r"[^\W_]+", q)]
     if not terms:
         return []
     rows = await s.store.search_messages(" ".join(terms), limit=limit, chat_only=True)

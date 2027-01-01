@@ -65,7 +65,7 @@ def test_chat_search_matches_each_prefix_and_shows_the_passage(client):
     private = client.portal.call(functools.partial(store.create_session, incognito=True))
     client.portal.call(store.add_message, private, "user", "courtyard deposit")
 
-    for query in ("court dep", "courtyard deposit"):
+    for query in ("court dep", "courtyard deposit", "court_dep", "courtyard_deposit"):
         hits = client.get("/api/sessions/search", params={"q": query}).json()
         assert [hit["message_id"] for hit in hits] == [mid]
         assert "courtyard deposit" in hits[0]["snippet"]
@@ -82,15 +82,17 @@ def test_chat_search_treats_fts_operators_as_words_and_ignores_punctuation(clien
     assert [hit["message_id"] for hit in hits] == [mid]
 
 
-def test_chat_search_counts_only_visible_hits_toward_the_limit(client):
+@pytest.mark.parametrize("padding", [100, 300])
+def test_chat_search_counts_only_visible_hits_toward_the_limit(client, padding):
     store = client.app.state.sentient.store
     sid = client.portal.call(store.create_session)
     client.portal.call(store.add_message, sid, "tool", "deposit")
-    mid = client.portal.call(store.add_message, sid, "assistant", "x" * 300 + " The deposit is due.")
+    text = "Earlier notes. " * 40 + "x" * padding + " The deposit is due."
+    mid = client.portal.call(store.add_message, sid, "assistant", text)
 
     hits = client.get("/api/sessions/search", params={"q": "dep", "limit": 1}).json()
     assert [hit["message_id"] for hit in hits] == [mid]
-    assert "deposit" in hits[0]["snippet"]
+    assert "deposit" in hits[0]["snippet"][:89]  # The command palette reserves the last character for an ellipsis.
     assert len(hits[0]["snippet"]) <= 240
 
 
