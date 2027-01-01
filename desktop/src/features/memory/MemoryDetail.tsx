@@ -224,7 +224,7 @@ function ActUntil({ memory, now, onChange }: { memory: MemoryWithHistory; now: n
     <>
       {!memory.act_until ? 'Any time' : over ? `Over since ${formatDateTime(memory.act_until)}` : `Until ${formatDateTime(memory.act_until)}`}
       <div className="mt-1 text-xs text-fg-subtle">
-        {over ? 'Chats can still recall it, but suggestions and tasks leave it out.' : 'Suggestions and tasks can use it.'}
+        {over ? 'Chats can still recall it, but suggestions and tasks don’t use it on their own.' : 'Suggestions and tasks can use it.'}
       </div>
       <div className="mt-1.5 flex gap-3">
         <button type="button" className={link} onClick={() => setDraft(toLocalInput(memory.act_until))}>

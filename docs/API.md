@@ -2123,8 +2123,9 @@ every model refuses says so the same way: "Memories not saved from your chats", 
   `act_until`: a model says whether it is an event or a deadline and on which day, and code checks that day against the
   memory's own words and reads the time from them (none written: the end of that day). Things that start and go on (a new
   job), repeat, or name no exact day ("in two weeks") get none, and neither do files and imports. After that time the
-  memory is still listed and recalled in chats, with "over since ..." next to it, but suggestions, check-ins, task runs'
-  own look-ups and MEMORY.md leave it out. This is checked in code. A check-in also gets the memories that are over within
+  memory is still listed and recalled in chats, with "over since ..." next to it, but suggestions, check-ins, the
+  memories a task run starts with and MEMORY.md leave it out. This is checked in code. A run that looks it up itself
+  (`memory_recall`) gets it with that note. A check-in also gets the memories that are over within
   24 hours. It is separate from `expires_at`, which deletes a short-term memory; that is moved to at least a day after
   `act_until`. `memory.updated` has `reason: "act_until"` when the user sets it.
 - `DELETE /api/memories/{id}` → `{deleted: true, cleanup_pending?: true}` (404 if missing), with everything derived
