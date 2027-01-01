@@ -37,9 +37,12 @@ const fitCss = (css: string): string => css.replace(/:\s*100[sdl]?vh(?=\s*(?:[;}
 
 /** Only in styles: the words and the script of a card stay as the assistant wrote them. */
 function fitHeights(html: string): string {
-  return html
-    .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_, open: string, css: string, close: string) => open + fitCss(css) + close)
-    .replace(/(<[a-z][^<>]*?\sstyle\s*=\s*)("[^"]*"|'[^']*')/gi, (_, tag: string, v: string) => tag + v[0] + fitCss(v.slice(1, -1)) + v[0])
+  // a script comes first, so it is passed over whole, with any html it writes
+  const parts = /<script\b[\s\S]*?(?:<\/script\s*>|$)|(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)|(<[a-z][^<>]*?\sstyle\s*=\s*)("[^"]*"|'[^']*')/gi
+  return html.replace(parts, (all: string, open?: string, css?: string, close?: string, tag?: string, v?: string) => {
+    if (open) return open + fitCss(css ?? '') + close
+    return tag && v ? tag + v[0] + fitCss(v.slice(1, -1)) + v[0] : all
+  })
 }
 
 export function cardPage(html: string, look: string): string {

@@ -4547,8 +4547,9 @@ Small pages in the chat: ones the assistant writes (`show_card`) and the pages M
   asks `{sentientPing: true}` a few times and closes a frame that stops answering `{sentientFrame: "here"}`.
 - **`show_card(title, html)`** (plugin `cards`, risk `read`, internal): only in a chat in the window, at most 200,000
   characters. The call waits up to 8 seconds for the window to run the card: `{shown: true}`, `{error}` with the script
-  errors (the user doesn't see that card), or `{shown: true, note}` when no window ran it. A static diagram is turned down
-  with an example of a `mermaid` block.
+  errors (the user doesn't see that card), or `{shown: true, note}` when no window ran it. A card with
+  nothing to use in it is turned down with an example of a `mermaid` block when its title says it is a diagram
+  ("flowchart", "diagram", "mind map", "org chart", "gantt") or it uses Mermaid itself; any other drawing is shown.
 - `POST /api/cards/{call_id}/report` `{session_id?, errors: [str]}` → `{ok: true}`. `session_id` is the chat, left out only
   while a new chat has none: two chats can have a call with the same id. The window sends it once when the card has run.
   Errors that come later, from a button for example, go into the stored result as `errors_when_used`, so the model sees
@@ -4566,7 +4567,7 @@ Small pages in the chat: ones the assistant writes (`show_card`) and the pages M
   million characters), copied when the chat is continued in a new one, and forgotten with it. 404 when it wasn't kept; the page then gets the stored result.
 - `POST /api/mcp-apps/{tool_name}/call` `{name, arguments}` → the MCP result. `name` is the server's own name of a tool.
   Only tools of the same server with the risk `read`; 403 for the rest, for tools that are off or set to never, and for
-  tools Sentient asks about first (an "ask" rule, or approvals mode "always").
+  tools Sentient asks about first (an "ask" rule, or approvals mode "always" without an "allow" rule on the tool).
 - The window answers `ui/initialize`, `ping`, `tools/call`, `ui/open-link` (the user sees the whole address and agrees
   first) and `ui/request-display-mode` (always `inline`), and sends the tool's input, result and changes of the look. It
   refuses everything else, `ui/message` too: a page can't write in the chat.

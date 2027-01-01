@@ -91,5 +91,6 @@ test('full height becomes as high as needed, in styles only', () => {
   assert.equal(body('<style>.a{height:100vh}.b{height:calc(100vh - 20px)}</style>'), '<style>.a{height:auto}.b{height:calc(320px - 20px)}</style>')
   const quiz = '<p>What is 100vh?</p><button data-answer="100vh">height: 100vh;</button><code>&lt;p style="height:100vh"&gt;</code>'
   assert.equal(body(quiz), quiz)
-  assert.equal(body('<script>const a = "100vh"</script>'), '<script>const a = "100vh"</script>')
+  for (const script of ['const a = "100vh"', `const b = '<div style="height:100vh"></div>'`, `const c = '<style>p{height:100vh}<\\/style>'`])
+    assert.equal(body(`<script>${script}</script><p style="height:100vh">`), `<script>${script}</script><p style="height:auto">`)
 })
