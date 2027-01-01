@@ -73,6 +73,7 @@ def test_parts_however_the_model_wrote_them():
     assert parts_of({"parts": ["a  b", "a b", "", "c"]}) == ["a b", "c"]
     assert parts_of([{"goal": "a"}, {"title": "b"}, 3]) == ["a", "b", "3"]
     assert parts_of({"tasks": [str(n) for n in range(9)]}) == ["0", "1", "2", "3", "4"]
+    assert parts_of({"parts": ["Find " + "a" * 394 + " plus sources"]}) == ["Find " + "a" * 394]  # cut at a space
     assert parts_of("nothing") == [] and parts_of({"parts": "one"}) == []
 
 
@@ -229,8 +230,12 @@ async def test_stopping_one_helper_and_stopping_all(config, isolated_home):
         before = len(await app.store.recent_messages(sid, 50))
         second = await app.subagents.coordinate("Plan it again", session_id=sid, background=True)
         await until(held)
+        await app.store.execute("UPDATE subagents SET tool_calls = 7, files_created = ? WHERE parent_call_id = ? AND goal = ?",
+                                ('["report.txt"]', second["subagent_id"], PARTS[0]))
         await app.subagents.cancel(second["subagent_id"])
         subs = await ended(app, sid)
+        boss = next(s for s in subs if s["subagent_id"] == second["subagent_id"])
+        assert boss["tool_calls"] == 7 and boss["files_created"] == ["report.txt"]  # what was done before it was stopped
         again = [s for s in subs if s["subagent_id"] == second["subagent_id"] or s["parent_call_id"] == second["subagent_id"]]
         assert sorted(s["status"] for s in again) == ["cancelled", "cancelled", "completed"]
         assert len(await app.store.recent_messages(sid, 50)) == before  # nothing is said about work the user stopped

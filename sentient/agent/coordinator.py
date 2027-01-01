@@ -68,7 +68,7 @@ def parts_of(data: Any, most: int = MAX_PARTS) -> list[str]:
     for item in data if isinstance(data, list) else []:
         if isinstance(item, dict):
             item = next((item[k] for k in ("goal", "part", "task", "description", "title") if item.get(k)), "")
-        text = without_tool_names(" ".join(str(item or "").split()))[:MAX_PART_CHARS]
+        text = without_tool_names(" ".join(str(item or "").split()))[:MAX_PART_CHARS].strip()  # as its helper keeps it
         if text:
             parts.setdefault(text)
     found = list(parts)

@@ -765,20 +765,27 @@ class SubagentManager(Service):
 
         async def helpers() -> dict[str, Any]:
             rows = await self.app.store.fetchall("SELECT * FROM subagents WHERE parent_call_id = ? ORDER BY rowid", (sub_id,))
+            job.tool_calls = sum(r["tool_calls"] or 0 for r in rows)
+            job.files = [f for r in rows for f in _loads(r["files_created"], [])]
             return {r["goal"]: r for r in rows}
 
+        async def stopped() -> None:
+            await asyncio.gather(*working, return_exceptions=True)  # each saves what it did first
+            await helpers()
+            await self._finish(sub_id, job, "cancelled", None, result)
+
+        working: list[asyncio.Task] = []
         try:
             await note(f"Working on {len(job.parts)} parts at the same time")
             before = await helpers()
-            await asyncio.gather(*(work(part, before.get(part)) for part in job.parts))
+            working = [asyncio.create_task(work(part, before.get(part))) for part in job.parts]
+            await asyncio.gather(*working)
             rows = await helpers()
             results = [
                 {"goal": p, "status": rows[p]["status"], "summary": rows[p]["summary"], "error": rows[p]["error"]}
                 if p in rows else {"goal": p, "status": "error", "summary": "", "error": "It could not be started."}
                 for p in job.parts
             ]
-            job.tool_calls = sum(r["tool_calls"] or 0 for r in rows.values())
-            job.files = [f for r in rows.values() for f in _loads(r["files_created"], [])]
             if any(r["status"] == "completed" for r in results):
                 await note("Putting the results together")
                 with claude_code.private(not job.memory_allowed):
@@ -789,7 +796,7 @@ class SubagentManager(Service):
         except asyncio.CancelledError:
             if self.closing:  # it stays 'running', like its helpers: the next start offers to carry on (#577)
                 raise
-            await asyncio.shield(self._finish(sub_id, job, "cancelled", None, result))
+            await asyncio.shield(stopped())
             raise
         except Exception as exc:
             log.exception("coordinator %s failed", sub_id)
