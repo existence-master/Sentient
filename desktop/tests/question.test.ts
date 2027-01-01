@@ -23,3 +23,12 @@ test('numbers go out as numbers and empty fields stay out', () => {
   assert.deepEqual(toAnswer(fields, { ...startValues(fields), seat: 'out', people: '3' }), { seat: 'out', people: 3, quiet: false, extras: [] })
   assert.equal(toAnswer(fields, { people: 'two' }).people, 'two')
 })
+
+test('a default moment is shown in this computer’s time, and goes back as the same moment', () => {
+  const when = [f('when', 'text', { required: true, format: 'date-time', default: '2027-01-01T12:30:00Z' })]
+  const start = startValues(when)
+  assert.match(String(start.when), /^\d{4}-\d\d-\d\dT\d\d:\d\d$/)
+  assert.equal(toAnswer(when, start).when, '2027-01-01T12:30:00.000Z')
+  const broken = startValues([{ ...when[0], default: 'soon' }])
+  assert.equal(missing(when, broken), true)
+})

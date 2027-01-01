@@ -150,7 +150,7 @@ class ServerConn:
     review: dict | None = None  # the safety check of those tools (#146)
     pages: dict[str, str] = field(default_factory=dict)  # tool name -> the ui:// page that shows its results (#190)
     app_tools: dict[str, JsonSchemaTool] = field(default_factory=dict)  # what those pages may call, by the server's name
-    calls: list[Asking] = field(default_factory=list)  # the tool calls running now, for a question from it (#579)
+    calls: list[Asking | None] = field(default_factory=list)  # the tool calls running now, for a question from it (#579)
 
 
 def _risk_for(tool: Any) -> Risk:
@@ -934,7 +934,8 @@ class MCPManager:
             headers = {str(k): str(v) for k, v in (load_json(headers_secret(name)) or {}).items()}
             async with (
                 httpx2.AsyncClient(
-                    timeout=httpx2.Timeout(30.0, read=300.0), headers=headers, auth=auth,
+                    # an older server asks the user on the open response of a call (#579), and waits there for the answer
+                    timeout=httpx2.Timeout(30.0, read=300.0 + ANSWER_S), headers=headers, auth=auth,
                     transport=self.http_transport, event_hooks={"response": [on_response]},
                 ) as http,
                 Client(streamable_http_client(url, http_client=http), read_timeout_seconds=timeout,
@@ -1163,6 +1164,7 @@ class MCPManager:
             raise PermissionError("You told Sentient never to use this tool.")
         if self.app.approvals.needs_approval(tool, None, risk=Risk.read):  # an "ask" rule, or Sentient asks for everything
             raise PermissionError("Sentient asks you before it uses this tool. Ask Sentient to do this instead.")
+        conn.calls.append(None)  # a question of its own has nobody to go to, and isn't the chat's other call's
         try:
             result = await conn.client.call_tool(
                 mcp_name, arguments, read_timeout_seconds=float(self.app.config.integrations.mcp_timeout_s))
@@ -1170,6 +1172,8 @@ class MCPManager:
             if _looks_disconnected(exc):
                 conn.broken.set()
             return {"content": [{"type": "text", "text": _err(exc)}], "isError": True}
+        finally:
+            conn.calls.remove(None)
         return result.model_dump(mode="json", by_alias=True, exclude_none=True)
 
     def _caller(self, conn: ServerConn, mcp_name: str, page: bool = False):

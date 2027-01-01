@@ -1,6 +1,7 @@
 """A question an MCP server asks in the middle of a tool call reaches the user (#579), on both protocols."""
 
 import asyncio
+import copy
 import json
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from sentient.app import SentientApp
 from sentient.integrations import mcp_ask
 from sentient.integrations.mcp_ask import BadAnswer, NotAskable, checked_answer, form_fields
+from sentient.tools.base import Risk
 from tests.conftest import FakeProvider, tool_call
 
 SERVER = Path(__file__).with_name("mcp_asking_server.py")
@@ -169,6 +171,27 @@ async def test_stopping_the_reply_forgets_the_question(app):
     assert app.integrations.mcp.servers["Tables"].calls == []
 
 
+async def test_a_question_from_an_apps_page_is_not_shown_in_the_chat(app):
+    """A page's own look-up asks while the chat's call runs: the chat must not get the page's question."""
+    mcp = app.integrations.mcp
+    conn = mcp.servers["Tables"]
+    look_up = copy.copy(app.registry.get("mcp_tables_book"))
+    look_up.risk, look_up.risk_fn = Risk.read, None
+    page = []
+
+    async def answer(q):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(mcp, "_app_conn", lambda name: conn)
+            mp.setitem(conn.app_tools, "book", look_up)
+            page.append(await asyncio.wait_for(mcp.app_call("mcp_tables_book", "book", {"day": "Monday"}), 20))
+        assert mcp.questions.answer(q["question_id"], "accept", {"seating": "inside"})
+
+    questions, result = await _chat(app, answer)
+    assert [q["status"] for q in questions] == ["waiting", "answered"]
+    assert '"cancel"' in json.dumps(page[0]).replace("\\", "")
+    assert json.loads(result["content"])["answer"] == {"seating": "inside"} and conn.calls == []
+
+
 def test_fields_of_every_kind():
     fields = form_fields({"properties": {
         "when": {"type": "string", "format": "date"}, "people": {"type": "integer", "minimum": 1, "maximum": 8, "default": 2},
@@ -180,15 +203,27 @@ def test_fields_of_every_kind():
     good = {"when": "2027-02-01", "people": 3, "quiet": False, "extras": ["wine"]}
     assert checked_answer(fields, {**good, "price": None}) == good
     for bad in ({"when": ""}, {"people": 9}, {"people": 1.5}, {"people": True}, {"quiet": "no"}, {"extras": ["cake", "wine"]},
-                {"extras": ["beer"]}, {"price": float("inf")}):
+                {"extras": ["beer"]}, {"price": float("inf")}, {"price": float("nan")}, {"price": 10**309}, {"people": -(10**309)},
+                {"extras": [{}]}):
         with pytest.raises(BadAnswer):
             checked_answer(fields, {**good, **bad})
+
+
+def test_odd_values_are_an_answer_problem_not_a_crash():
+    fields = form_fields({"properties": {
+        "seating": {"type": "string", "enum": ["inside", "terrace"], "default": ["inside"]},
+        "people": {"type": "integer", "maximum": 10**400, "default": 10**309}}})
+    assert all("default" not in f and "max" not in f for f in fields)
+    for bad in ({}, ["inside"], 3):
+        with pytest.raises(BadAnswer, match="Pick one"):
+            checked_answer(fields, {"seating": bad or {"a": 1}})
 
 
 @pytest.mark.parametrize("name, spec, message", [
     ("apiKey", {"type": "string"}, ""), ("code", {"type": "string", "title": "Verification code"}, ""),
     ("value", {"type": "string"}, "What is your password?"), ("x", {"type": "string", "description": "Card number"}, ""),
-    ("place", {"type": "object"}, ""),
+    ("place", {"type": "object"}, ""), ("value", {"type": "integer"}, "What is your verification code?"),
+    ("value", {"type": "number"}, "Type your PIN code"),
 ])
 def test_forms_that_are_not_shown(name, spec, message):
     with pytest.raises(NotAskable):

@@ -4,13 +4,22 @@ import type { QuestionField } from '../../lib/types.ts'
 export type FieldValue = string | boolean | string[]
 export type FormValues = Record<string, FieldValue>
 
+/** A moment as a date and time field wants it: this computer's own time, without a zone. '' when it isn't one. */
+function localTime(value: string): string {
+  const at = new Date(value)
+  if (Number.isNaN(at.getTime())) return ''
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${String(at.getFullYear()).padStart(4, '0')}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`
+}
+
 export function startValues(fields: QuestionField[]): FormValues {
   const out: FormValues = {}
   for (const f of fields) {
     if (f.kind === 'boolean') out[f.name] = f.default === true
     else if (f.kind === 'choices') out[f.name] = Array.isArray(f.default) ? f.default : []
     else if (f.kind === 'choice' && f.required && f.options?.length === 1) out[f.name] = f.options[0].value
-    else out[f.name] = f.default === undefined ? '' : String(f.default)
+    else if (f.default === undefined) out[f.name] = ''
+    else out[f.name] = f.format === 'date-time' ? localTime(String(f.default)) : String(f.default)
   }
   return out
 }

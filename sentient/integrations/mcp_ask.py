@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import math
 import re
 import time
 from collections.abc import Awaitable
@@ -30,6 +29,7 @@ from sentient.tools.base import ToolContext, current_call
 ANSWER_S = 600.0  # how long a question waits
 MAX_FIELDS = 12
 MAX_TEXT = 4000
+MAX_NUMBER = 2**53 - 1  # what the window can count to
 _LABEL, _HELP, _OPTIONS = 120, 400, 100
 
 _SECRET = re.compile(
@@ -107,15 +107,20 @@ def form_fields(schema: Any, message: str = "") -> list[dict]:
                 raise NotAskable("it offers too many choices")
             row["options"] = options
         for key, value in (("min", low), ("max", high)):
-            if isinstance(value, int | float) and not isinstance(value, bool):
+            if _is_number(value):
                 row[key] = value
         if spec.get("default") is not None:
             with contextlib.suppress(BadAnswer):  # a default that doesn't fit its own field is left out
                 row["default"] = _value(row, spec["default"])
         out.append(row)
-    if any(f["kind"] == "text" for f in out) and _SECRET.search(message):  # "Your password?" over a field named "value"
+    if any(f["kind"] in {"text", "number", "integer"} for f in out) and _SECRET.search(message):  # "Your password?" over a field named "value"
         raise NotAskable(SECRET_ASKED)
     return out
+
+
+def _is_number(value: Any) -> bool:
+    """One that a number field can hold exactly: JSON allows ones with hundreds of digits."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and -MAX_NUMBER <= value <= MAX_NUMBER
 
 
 def _value(row: dict, value: Any) -> Any:
@@ -128,15 +133,14 @@ def _value(row: dict, value: Any) -> Any:
         return value
     if kind in {"number", "integer"}:
         whole = kind == "integer"
-        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or (
-                whole and int(value) != value):
+        if not _is_number(value) or (whole and int(value) != value):
             raise BadAnswer(f"“{label}” needs a {'whole ' if whole else ''}number.")
         if (low is not None and value < low) or (high is not None and value > high):
             raise BadAnswer(f"“{label}” must be {_between(low, high)}.")
         return int(value) if whole else value
     allowed = {o["value"] for o in row.get("options") or []}
     if kind == "choice":
-        if value not in allowed:
+        if not isinstance(value, str) or value not in allowed:
             raise BadAnswer(f"Pick one of the choices for “{label}”.")
         return value
     if kind == "choices":
