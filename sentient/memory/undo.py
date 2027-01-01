@@ -162,17 +162,15 @@ class DreamChanges:
         return {int(r["id"]): dict(r) for r in rows}
 
     async def _live(self) -> list[Any]:
-        """The merges still in place: one can only be taken back when no later one stands on it."""
+        """The merges of two languages still in place: only the last one of a copy can be taken back."""
         return await self.store.fetchall(
-            "SELECT id, kind, fact_id, others FROM dream_changes"
-            " WHERE undone_at IS NULL AND after IS NOT NULL AND kind IN ('merged', 'language')"
+            "SELECT id, others FROM dream_changes WHERE undone_at IS NULL AND after IS NOT NULL AND kind = 'language'"
         )
 
     @staticmethod
     def _blocked(r: Any, now: dict[int, dict], live: list[Any]) -> str | None:
         """Why this change can't be taken back: ``changed`` (the memory was edited, merged or deleted since) or
         ``expired`` (a short-term memory in it would have run out by now)."""
-        later = [x for x in live if x["id"] > r["id"] and x["kind"] == r["kind"]]
         kept = now.get(int(r["fact_id"]))
         others = [int(i) for i in json.loads(r["others"])]
         before = json.loads(r["before"])
@@ -180,16 +178,15 @@ class DreamChanges:
             copy = now.get(others[0])
             if copy is None or copy["status"] != "merged" or copy["merged_into"] != r["fact_id"]:
                 return "changed"
-            if any(x["others"] == r["others"] for x in later):  # brought back since, and merged again
+            if any(x["id"] > r["id"] and x["others"] == r["others"] for x in live):  # brought back since, and merged again
                 return "changed"
             return "expired" if _over(copy["expires_at"]) else None
         if kept is None or kept["status"] != "active" or kept["state"] != "current":
             return "changed"
         if r["kind"] == "merged":
             after = json.loads(r["after"])["facts"][0]
-            if kept["content"] != after["content"] or any(i in now for i in others):
-                return "changed"
-            if any(kept["id"] in _ids(x) for x in later):  # a later one can keep the words as they are
+            # the date, not only the words: an edit, or a later merge, can leave those as they are
+            if (kept["content"], kept["updated_at"]) != (after["content"], after["updated_at"]) or any(i in now for i in others):
                 return "changed"
             return "expired" if any(_over(f["expires_at"]) for f in before["facts"]) else None
         if r["kind"] == "contradiction":

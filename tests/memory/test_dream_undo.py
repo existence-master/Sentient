@@ -323,6 +323,16 @@ async def test_an_edit_during_an_undo_wins(app, monkeypatch):
     assert set(now) == {a} and now[a]["content"] == "Maya likes green tea"
 
 
+async def test_a_merge_kept_for_good_since_is_left_alone(app):
+    mem = app.memory
+    a, b = [await add_fact(mem, t, memory_type="short-term") for t in ("Maya likes tea", "Maya enjoys tea")]
+    await mem.merge_facts(a, "Maya likes tea", [b], dream_id=await night(app))
+    await mem.update_content(a, "Maya likes tea", use_llm=False)  # the same words, kept for the long term
+    assert (await rows(app))[a]["memory_type"] == "long-term"
+    assert await mem.dream_changes.undo(await last(app)) == "changed"
+    assert (await rows(app))[a]["memory_type"] == "long-term"
+
+
 async def test_an_edited_promotion_is_left_alone(app):
     mem = app.memory
     a, b = [await add_fact(mem, t, memory_type="short-term") for t in ("Maya trains for a marathon", "Maya reads Dune")]
