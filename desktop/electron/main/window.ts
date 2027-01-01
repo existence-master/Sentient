@@ -26,6 +26,11 @@ export function isInternalUrl(url: string): boolean {
   return url.startsWith('file://')
 }
 
+/** The engine's empty page for cards. */
+export function isCardFrame(url: string): boolean {
+  return /^http:\/\/127\.0\.0\.1:\d+\/cards\/frame(\?|$)/.test(url)
+}
+
 export function createMainWindow(opts: CreateWindowOptions): BrowserWindow {
   const prefs = shellState.prefs()
   const theme = resolvedTheme(prefs, nativeTheme.shouldUseDarkColors)
@@ -99,6 +104,10 @@ export function createMainWindow(opts: CreateWindowOptions): BrowserWindow {
     if (isInternalUrl(url)) return
     event.preventDefault()
     if (/^(https?:|mailto:)/i.test(url)) void shell.openExternal(url)
+  })
+  // A card (docs/API.md section 26) stays on its own page: an address it went to could carry what it knows.
+  win.webContents.on('will-frame-navigate', (event) => {
+    if (!event.isMainFrame && !isCardFrame(event.url)) event.preventDefault()
   })
   win.webContents.on('will-attach-webview', (event) => event.preventDefault())
 

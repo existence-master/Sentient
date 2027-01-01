@@ -65,6 +65,7 @@ export function useBranch(sessionId: string | undefined, { incognito, attach, de
           return
         }
         useChat.getState().dropLive(sessionId)
+        queryClient.removeQueries({ queryKey: qk.integrations.mcpAppResults(sessionId) }) // a new call may use an old call's id
         await showMoved(sessionId)
       })
       window.dispatchEvent(new Event('sentient:focus-composer'))

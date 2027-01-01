@@ -95,6 +95,10 @@ def selfcheck():
             whatsapp_web.check()
         except Exception as exc:
             missing.append(f"WhatsApp: {type(exc).__name__}: {exc}")
+    from sentient.tasks import share
+
+    if not share._bundled():
+        missing.append("The ready tasks (tasks/templates) are missing")
     try:
         _make_documents()
     except Exception as exc:

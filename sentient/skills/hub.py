@@ -267,7 +267,7 @@ def parse_header(text: str) -> tuple[dict, str] | None:
         return None
     try:
         meta = yaml.safe_load(m.group(1)) or {}
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError, RecursionError):
         return None
     return (meta, m.group(2)) if isinstance(meta, dict) else None
 

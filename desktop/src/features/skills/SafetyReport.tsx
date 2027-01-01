@@ -1,6 +1,6 @@
-import { IconAlertTriangle, IconFileCode, IconLink, IconShieldCheck, IconShieldExclamation, IconShieldSearch } from '@tabler/icons-react'
+import { IconAlertTriangle, IconFileCode, IconFileImport, IconLink, IconShieldCheck, IconShieldExclamation, IconShieldSearch } from '@tabler/icons-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Badge, Button, Dialog, Field, Input } from '@/components/ui'
 import { qk } from '@/hooks/queryKeys'
@@ -8,7 +8,17 @@ import { api, errorMessage, isApiError } from '@/lib/api'
 import type { SkillVetting } from '@/lib/types'
 import { cn, relativeTime } from '@/lib/utils'
 
-const SOURCE: Record<string, string> = { link: 'Added from a link', hermes: 'Brought over from Hermes', learn: 'Learned from your docs', shown: 'You showed it in the browser', hub: 'From the Skills hub' }
+const MAX_FILE_BYTES = 12 * 1024 * 1024
+
+const base64 = (file: File) =>
+  new Promise<string>((done, fail) => {
+    const reader = new FileReader()
+    reader.onload = () => done(String(reader.result).split(',')[1] ?? '')
+    reader.onerror = () => fail(new Error("That file can't be read."))
+    reader.readAsDataURL(file)
+  })
+
+const SOURCE: Record<string, string> = { link: 'Added from a link', file: 'Opened from a file', hermes: 'Brought over from Hermes', learn: 'Learned from your docs', shown: 'You showed it in the browser', hub: 'From the Skills hub' }
 
 export function vetSourceLabel(v: SkillVetting): string {
   return SOURCE[v.source ?? ''] ?? 'Imported'
@@ -16,7 +26,7 @@ export function vetSourceLabel(v: SkillVetting): string {
 
 /** The safety check of a skill from outside (#146): the verdict in one sentence, where it came from, and what was
  * found in which file. */
-export function SafetyReport({ vetting: v, className }: { vetting: SkillVetting; className?: string }) {
+export function SafetyReport({ vetting: v, className, countFiles = true }: { vetting: SkillVetting; className?: string; countFiles?: boolean }) {
   const tone = v.verdict === 'high' ? 'danger' : v.verdict === 'check' ? 'warning' : 'success'
   const Icon = v.verdict === 'high' ? IconShieldExclamation : v.verdict === 'check' ? IconShieldSearch : IconShieldCheck
   const files = [...new Set(v.findings.map((f) => f.file).filter(Boolean))] as string[]
@@ -49,9 +59,11 @@ export function SafetyReport({ vetting: v, className }: { vetting: SkillVetting;
               )}
             </span>
             {v.imported_at && <span>{relativeTime(v.imported_at)}</span>}
-            <span>
-              {v.files.length} file{v.files.length === 1 ? '' : 's'}
-            </span>
+            {countFiles && (
+              <span>
+                {v.files.length} file{v.files.length === 1 ? '' : 's'}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -87,13 +99,19 @@ export function SafetyReport({ vetting: v, className }: { vetting: SkillVetting;
   )
 }
 
-/** "Add from a link": a SKILL.md address, or a GitHub page, folder or repository that holds one. */
+/** "Add a skill": from the address of a SKILL.md or a GitHub page, folder or repository that holds one, or a file. */
 export function ImportSkillDialog({ open, onOpenChange, onImported }: { open: boolean; onOpenChange: (o: boolean) => void; onImported: (name: string) => void }) {
   const qc = useQueryClient()
   const [url, setUrl] = useState('')
   const [error, setError] = useState('')
+  const input = useRef<HTMLInputElement>(null)
   const run = useMutation({
-    mutationFn: () => api.skills.importUrl(url.trim()),
+    mutationFn: async (file?: File) => {
+      if (!file) return api.skills.importUrl(url.trim())
+      if (file.size > MAX_FILE_BYTES) throw new Error('That file is too large to be a skill.')
+      if (/\.(zip|skill)$/i.test(file.name)) return api.skills.importFile({ filename: file.name, zip: await base64(file) })
+      return api.skills.importFile({ filename: file.name, text: await file.text() })
+    },
     onSuccess: (s) => {
       void qc.invalidateQueries({ queryKey: qk.skills.all })
       const high = s.vetting?.verdict === 'high'
@@ -116,14 +134,30 @@ export function ImportSkillDialog({ open, onOpenChange, onImported }: { open: bo
     <Dialog
       open={open}
       onOpenChange={close}
-      title="Add a skill from a link"
-      description="Sentient downloads the SKILL.md, runs a safety check and keeps it waiting for your review. Nothing is used until you approve it."
+      title="Add a skill"
+      description="From a link or a file. Sentient runs a safety check and keeps the skill waiting for your review. Nothing is used until you approve it."
       footer={
         <>
+          <Button variant="ghost" className="mr-auto" leftIcon={<IconFileImport size={15} />} disabled={run.isPending} onClick={() => input.current?.click()}>
+            Choose a file
+          </Button>
+          <input
+            ref={input}
+            type="file"
+            accept=".md,.zip,.skill"
+            className="hidden"
+            aria-label="Skill file"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              setError('')
+              if (file) run.mutate(file)
+            }}
+          />
           <Button variant="ghost" onClick={() => close(false)}>
             Cancel
           </Button>
-          <Button variant="primary" leftIcon={<IconLink size={15} />} disabled={!/^https?:\/\/\S+$/.test(url.trim())} loading={run.isPending} onClick={() => run.mutate()}>
+          <Button variant="primary" leftIcon={<IconLink size={15} />} disabled={!/^https?:\/\/\S+$/.test(url.trim())} loading={run.isPending} onClick={() => run.mutate(undefined)}>
             Check and add
           </Button>
         </>
@@ -140,7 +174,7 @@ export function ImportSkillDialog({ open, onOpenChange, onImported }: { open: bo
             setError('')
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && /^https?:\/\/\S+$/.test(url.trim())) run.mutate()
+            if (e.key === 'Enter' && /^https?:\/\/\S+$/.test(url.trim())) run.mutate(undefined)
           }}
         />
       </Field>

@@ -66,6 +66,7 @@
     "zustand": "5.1.1"
   },
   "dependencies": {
+    "mermaid": "13.0.0",
     "qrcode": "^1.5.4"
   },
   "overrides": {

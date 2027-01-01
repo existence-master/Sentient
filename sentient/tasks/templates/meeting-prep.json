@@ -1,0 +1,20 @@
+{
+  "id": "meeting-prep",
+  "order": 20,
+  "category": "Email and calendar",
+  "icon": "calendar",
+  "title": "Ready for today's meetings",
+  "summary": "Who you meet today and what you last wrote each other.",
+  "prompt": "Every weekday at {time}, look at the meetings in my calendar for today. For each one with other people, tell me who is coming and sum up our latest emails in two lines.",
+  "blanks": [
+    {
+      "id": "time",
+      "label": "Time",
+      "value": "8:00"
+    }
+  ],
+  "needs": [
+    "gcalendar",
+    "gmail"
+  ]
+}

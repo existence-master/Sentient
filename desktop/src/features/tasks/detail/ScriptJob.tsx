@@ -4,7 +4,6 @@ import python from 'highlight.js/lib/languages/python'
 import {
   IconAlertCircle,
   IconArrowsDiff,
-  IconBell,
   IconBellRinging,
   IconCheck,
   IconChevronDown,
@@ -14,7 +13,6 @@ import {
   IconPlayerPlay,
   IconRadar,
   IconRepeat,
-  IconRocket,
   IconShieldCheck,
   IconSparkles,
   IconX,
@@ -28,32 +26,14 @@ import { Alert, Button, IconButton, JsonView, Textarea } from '@/components/ui'
 import { errorMessage } from '@/lib/api'
 import { useScriptTest, useScriptUpdate } from '@/hooks/tasks'
 import { scriptOf } from '../meta'
-import type { SandboxResult, ScriptCondition, ScriptThen, Task, TaskScript } from '@/lib/types'
+import type { SandboxResult, Task, TaskScript } from '@/lib/types'
 import { cn, copyText, formatDuration, relativeTime, truncate } from '@/lib/utils'
 import { useNow, useUserTimezone } from '../hooks'
 import { SectionHeading } from '../parts'
+import { CONDITIONS, THENS, type Choice } from './scriptChoices'
 import { nextRunDate, upcomingPhrase } from '../schedule'
 
 hljs.registerLanguage('python', python)
-
-interface Choice<T extends string> {
-  value: T
-  title: string
-  body: string
-  icon: Icon
-}
-
-const CONDITIONS: Array<Choice<ScriptCondition>> = [
-  { value: 'noteworthy', title: 'Tell me when something important changes', body: 'Each check is compared with the one before. When something changed, AI decides if it matters.', icon: IconSparkles },
-  { value: 'changed', title: 'Tell me when anything changes', body: 'Each check is compared with the one before.', icon: IconArrowsDiff },
-  { value: 'alert', title: 'Tell me when the script raises an alert', body: 'The script decides, for example when a price drops below your target.', icon: IconBellRinging },
-  { value: 'every_run', title: 'Report every run', body: 'You hear about each check that prints something, even if it is the same as last time.', icon: IconRepeat }
-]
-
-const THENS: Array<Choice<ScriptThen>> = [
-  { value: 'notify', title: 'Just notify me', body: 'You get a notification with what it found.', icon: IconBell },
-  { value: 'run', title: 'Run the task', body: 'Sentient picks it up from there and follows the plan.', icon: IconRocket }
-]
 
 export function ScriptJobSection({ task }: { task: Task }) {
   const script = scriptOf(task)

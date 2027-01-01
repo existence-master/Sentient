@@ -77,6 +77,9 @@ TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
         "parse", "convert", "plot", "chart", "statistics", "average", "median", "percentage", "regex", "analyze",
         "analyse", "dataset", "run a program",
     ),
+    "show_card": (
+        "card", "interactive", "calculator", "quiz", "slider", "widget", "bar chart", "pie chart", "line chart", "flashcard",
+    ),
     "device_": (
         "phone", "glasses", "camera", "photo", "picture", "looking at", "what do you see", "can you see", "screen",
         "screenshot", "location", "where am i", "device", "devices", "nearby", "speak on", "show on",
