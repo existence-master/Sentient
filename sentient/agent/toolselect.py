@@ -66,7 +66,8 @@ _MAIL = re.compile(r"\b(?:e-?mailed|e-mails?|mailed|inbox|unread|attach(?:ed|men
 # as something else after "in" or "to": "to try", "in PHP", "to Ron", "in real life", "how many won".
 _MONEY = (
     "aud", "brl", "cad", "chf", "cny", "czk", "dkk", "eur", "gbp", "hkd", "huf", "idr", "ils", "inr", "isk", "jpy", "krw",
-    "mxn", "myr", "nok", "nzd", "pln", "sek", "sgd", "thb", "usd", "zar", "$", "€", "£", "¥", "₹",
+    "mxn", "myr", "nok", "nzd", "pln", "sek", "sgd", "thb", "usd", "zar", "$", "€", "£", "¥", "₹", "₩", "₪",
+    "₱", "₺", "฿",
     *(
         f"{country}{name}{end}"
         for countries, name in (

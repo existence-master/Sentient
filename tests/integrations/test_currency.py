@@ -96,7 +96,7 @@ async def test_it_is_a_built_in_whose_facts_are_trusted(app):
 
 @pytest.mark.parametrize("question", [
     "What's 250 US dollars in rupees?", "how much was 100 euros in pounds on 15 August?", "convert 50 GBP to INR",
-    "$40 in yen", "100 USD in SEK", "100 euros in Indian rupees", "How many pesos is 20 dollars?", "what's the exchange rate for the euro",
+    "$40 in yen", "100 USD in SEK", "100 euros in Indian rupees", "20 dollars in ₱", "How many pesos is 20 dollars?", "what's the exchange rate for the euro",
 ])
 async def test_a_small_model_is_offered_it_without_an_embedding_model(app, monkeypatch, question):
     async def no_model(*args, **kwargs):
