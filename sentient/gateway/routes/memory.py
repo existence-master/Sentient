@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from pydantic import BaseModel
 
 from sentient.app_names import clean_app_name
 from sentient.gateway.deps import MCP_OK, get_core
@@ -16,6 +17,7 @@ from sentient.memory import export as memory_export
 from sentient.memory import forget as memory_forget
 from sentient.memory import review as memory_review
 from sentient.memory import scopes as memory_scopes
+from sentient.memory.dreaming import DreamRunning
 from sentient.memory.episodic import EpisodicMemory
 from sentient.memory.personas import PERSONAS, render_persona
 from sentient.memory.topics import TOPICS
@@ -111,6 +113,22 @@ async def dream(request: Request, dream_id: str):
     if found is None:
         raise HTTPException(404, f"dream {dream_id} not found")
     return found
+
+
+class UndoDream(BaseModel):
+    change_id: int | None = None  # only this change; the whole night when left out
+
+
+@router.post("/dreams/{dream_id}/undo")
+async def undo_dream(request: Request, dream_id: str, body: UndoDream | None = None):
+    """Take back what a dream changed (#181)."""
+    try:
+        done = await get_core(request).dreaming.undo(dream_id, body.change_id if body else None)
+    except DreamRunning:
+        raise HTTPException(409, "Sentient is tidying up right now. Try again when it's done.") from None
+    if done is None:
+        raise HTTPException(404, f"dream {dream_id} or its change was not found")
+    return done
 
 
 @router.get("/workspace")

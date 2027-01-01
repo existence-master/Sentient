@@ -19,6 +19,8 @@ import type {
   ChatGPTStatus,
   CheckupRole,
   Dream,
+  DreamChange,
+  DreamUndone,
   FeedStatus,
   Hook,
   HookCreated,
@@ -129,7 +131,12 @@ let dreams: Dream[] = [
       'You told me in April that you live in Chennai, but everything since says **Bengaluru**, so I kept Bengaluru and let the old note go.\n\n' +
       'Your morning runs have become a habit, so I moved “training for a 10 km” from a passing mention into something I keep in mind. ' +
       'I also let five short-term reminders fade now that their dates have passed.\n\n' +
-      'One thing I am unsure about: you dismissed several suggestions early in the day. I added a question for you rather than guessing.'),
+      'One thing I am unsure about: you dismissed several suggestions early in the day. I added a question for you rather than guessing.',
+    [
+      change(1, 'merged', 'Maya has a client review every Thursday at 3 pm', ['Thursday client review', 'Client review is on Thursdays at 3 pm']),
+      change(2, 'contradiction', 'Maya lives in Bengaluru', ['Maya lives in Chennai']),
+      change(3, 'promoted', 'Maya is training for a 10 km run', [])
+    ]),
   dream('d2', D + 9 * H, 'manual', { facts_reviewed: 38, merged: 1, contradictions_resolved: 0, promoted: 1, expired: 2, insights_updated: 1 },
     'You asked me to tidy up after importing your resume. I found **38 new memories**, merged a duplicate about your ' +
       'time at Northwind Studio, and noted that you now lead the design systems work.'),
@@ -139,8 +146,12 @@ let dreams: Dream[] = [
   { ...dream('d4', 3 * D + 9 * H, 'schedule', {}, ''), status: 'error', error: 'The memory model was not reachable, so I will try again tonight.' }
 ]
 
-function dream(id: string, minutesAgo: number, trigger: 'schedule' | 'manual', stats: Dream['stats'], journal: string): Dream {
-  return { id, started_at: ago(minutesAgo), finished_at: ago(minutesAgo - 4), status: 'completed', trigger, stats, journal_md: journal, error: null }
+function dream(id: string, minutesAgo: number, trigger: 'schedule' | 'manual', stats: Dream['stats'], journal: string, changes: DreamChange[] = []): Dream {
+  return { id, started_at: ago(minutesAgo), finished_at: ago(minutesAgo - 4), status: 'completed', trigger, stats, journal_md: journal, error: null, changes }
+}
+
+function change(id: number, kind: DreamChange['kind'], text: string, others: string[]): DreamChange {
+  return { id, kind, fact_id: id, text, others, undone_at: null, can_undo: true, reason: null }
 }
 
 // ---------------------------------------------------------------------------- hooks
@@ -399,6 +410,15 @@ export const demo = {
     return { ok: true }
   },
   dreams: (): Dream[] => clone(dreams),
+  undoDream: (id: string, changeId?: number): DreamUndone => {
+    let undone = 0
+    dreams = dreams.map((d) => d.id !== id ? d : { ...d, changes: d.changes?.map((c) => {
+      if (!c.can_undo || (changeId !== undefined && c.id !== changeId)) return c
+      undone += 1
+      return { ...c, can_undo: false, undone_at: new Date().toISOString() }
+    }) })
+    return { dream: clone(dreams.find((d) => d.id === id)!), undone, skipped: [] }
+  },
   runDream: (): Dream => {
     const d: Dream = { id: `d${Date.now()}`, started_at: new Date().toISOString(), finished_at: null, status: 'running', trigger: 'manual', stats: {}, journal_md: '', error: null }
     dreams = [d, ...dreams]

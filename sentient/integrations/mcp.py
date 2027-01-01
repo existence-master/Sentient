@@ -41,6 +41,7 @@ from sentient import cards, secrets
 from sentient.integrations import mcp_vet
 from sentient.integrations.base import IntegrationError, JsonSchemaTool
 from sentient.integrations.common import delete_secret, load_secret_json, store_secret_json
+from sentient.integrations.mcp_ask import _ASKING, ANSWER_S, Asking, Questions, within
 from sentient.integrations.mcp_auth import (
     SERVER_URL_KEY,
     KeychainTokenStorage,
@@ -254,6 +255,7 @@ class ServerConn:
     review: dict | None = None  # the safety check of those tools (#146)
     pages: dict[str, str] = field(default_factory=dict)  # tool name -> the ui:// page that shows its results (#190)
     app_tools: dict[str, JsonSchemaTool] = field(default_factory=dict)  # what those pages may call, by the server's name
+    calls: list[Asking | None] = field(default_factory=list)  # the tool calls running now, for a question from it (#579)
 
 
 def _risk_for(tool: Any) -> Risk:
@@ -401,6 +403,7 @@ class MCPManager:
     def __init__(self, mgr: IntegrationManager):
         self.mgr = mgr
         self.servers: dict[str, ServerConn] = {}
+        self.questions = Questions()  # what servers are asking the user right now (#579)
         self._flows: dict[str, SignInFlow] = {}  # OAuth state -> browser sign-in in progress
         self.http_transport: Any = None  # tests: an httpx2 transport for remote servers
         self._locks: dict[str, asyncio.Lock] = {}
@@ -1036,11 +1039,12 @@ class MCPManager:
             headers = {str(k): str(v) for k, v in (load_json(headers_secret(name)) or {}).items()}
             async with (
                 httpx2.AsyncClient(
-                    timeout=httpx2.Timeout(30.0, read=300.0), headers=headers, auth=auth,
+                    # an older server asks the user on the open response of a call (#579), and waits there for the answer
+                    timeout=httpx2.Timeout(30.0, read=300.0 + ANSWER_S), headers=headers, auth=auth,
                     transport=self.http_transport, event_hooks={"response": [on_response]},
                 ) as http,
                 Client(streamable_http_client(url, http_client=http), read_timeout_seconds=timeout,
-                       extensions=[_apps_extension()]) as client,
+                       extensions=[_apps_extension()], **self._asks(name)) as client,
             ):
                 yield client
             return
@@ -1054,10 +1058,25 @@ class MCPManager:
         errlog = _ServerErrLog(name, env).start()
         try:
             async with Client(stdio_client(params, errlog=errlog.stream), read_timeout_seconds=timeout,
-                              extensions=[_apps_extension()]) as client:
+                              extensions=[_apps_extension()], **self._asks(name)) as client:
                 yield client
         finally:
             await asyncio.to_thread(errlog.close)
+
+    def _asks(self, name: str) -> dict[str, Any]:
+        """A server may ask the user something during a tool call (#579): forms only, never a page to open."""
+        from mcp.types import ElicitationCapability, ElicitResult
+
+        async def ask(_context: Any, params: Any) -> ElicitResult:
+            asking = _ASKING.get()
+            if asking is None:  # an older server asks over the open connection, without saying for which call
+                conn = self.servers.get(name)
+                asking = conn.calls[0] if conn is not None and len(conn.calls) == 1 else None
+            action, content = await self.questions.ask(
+                name, getattr(params, "message", ""), getattr(params, "requested_schema", None), asking)
+            return ElicitResult(action=action, content=content)
+
+        return {"elicitation_callback": ask, "elicitation_capabilities": ElicitationCapability()}
 
     def _stored_sign_in(self, name: str, url: str) -> SentientOAuthProvider:
         """OAuth for background connections: uses and refreshes the stored sign-in, never opens a browser."""
@@ -1258,6 +1277,7 @@ class MCPManager:
             raise PermissionError("You told Sentient never to use this tool.")
         if self.app.approvals.needs_approval(tool, None, risk=Risk.read):  # an "ask" rule, or Sentient asks for everything
             raise PermissionError("Sentient asks you before it uses this tool. Ask Sentient to do this instead.")
+        conn.calls.append(None)  # a question of its own has nobody to go to, and isn't the chat's other call's
         try:
             result = await conn.client.call_tool(
                 mcp_name, arguments, read_timeout_seconds=float(self.app.config.integrations.mcp_timeout_s))
@@ -1265,6 +1285,8 @@ class MCPManager:
             if _looks_disconnected(exc):
                 conn.broken.set()
             return {"content": [{"type": "text", "text": _err(exc)}], "isError": True}
+        finally:
+            conn.calls.remove(None)
         return result.model_dump(mode="json", by_alias=True, exclude_none=True)
 
     def _caller(self, conn: ServerConn, mcp_name: str, page: bool = False):
@@ -1273,14 +1295,23 @@ class MCPManager:
             if client is None or conn.status != "connected":
                 return {"error": f"The MCP server '{conn.name}' isn't connected right now ({conn.error or conn.status})."}
             timeout = float(self.app.config.integrations.mcp_timeout_s)
+            asking = Asking(ctx, time.monotonic() + timeout)
+            token = _ASKING.set(asking)
+            conn.calls.append(asking)
             try:
-                result = await client.call_tool(mcp_name, arguments, read_timeout_seconds=timeout)
+                # an older server waits for the answer inside this one request, so its own limit leaves room for it
+                result = await within(
+                    client.call_tool(mcp_name, arguments, read_timeout_seconds=timeout + ANSWER_S), asking)
             except Exception as exc:
                 msg = _err(exc)
                 if _looks_disconnected(exc):
                     conn.broken.set()
-                return {"error": f"MCP server '{conn.name}' failed: {msg}"}
-            out = _result_to_json(result)
+                return asking.finish({"error": f"MCP server '{conn.name}' failed: {msg}"}, conn.name)
+            finally:
+                _ASKING.reset(token)
+                conn.calls.remove(asking)
+                self.questions.close(asking)
+            out = asking.finish(_result_to_json(result), conn.name)
             if page:
                 whole = result.model_dump_json(by_alias=True, exclude_none=True)
                 if len(whole) <= MAX_APP_PAGE:

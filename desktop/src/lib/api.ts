@@ -42,6 +42,7 @@ import type {
   DeviceNode,
   DevicePairing,
   Dream,
+  DreamUndone,
   FeedStatus,
   HermesPart,
   MemoryExport,
@@ -564,6 +565,11 @@ export const api = {
     revokeGrant: (id: string) => http.delete<OkResponse>(`/api/approvals/grants/${enc(id)}`)
   },
 
+  /** Answer what an MCP server asked during a tool call (#579). */
+  questions: {
+    answer: (question_id: string, action: 'accept' | 'decline', content?: Record<string, unknown>) =>
+      http.post<{ done: boolean }>('/api/questions', { question_id, action, content })
+  },
   /** §10 Undo, or send now, an email, message or post waiting in its undo window (#142). */
   undo: {
     respond: (undo_id: string, action: UndoAction) => http.post<{ done: boolean; action: UndoAction }>('/api/undo', { undo_id, action })
@@ -838,7 +844,13 @@ export const api = {
     /** §15 dreams: overnight memory consolidation. */
     dreams: {
       list: (limit = 30) => withDemoFallback(() => http.get<Dream[]>('/api/memories/dreams', { query: { limit } }), () => demo.dreams()),
-      run: () => withDemoFallback(() => http.post<Dream>('/api/memories/dreams/run'), () => demo.runDream())
+      run: () => withDemoFallback(() => http.post<Dream>('/api/memories/dreams/run'), () => demo.runDream()),
+      /** One change, or the whole night when `changeId` is left out. */
+      undo: (id: string, changeId?: number) =>
+        withDemoFallback(
+          () => http.post<DreamUndone>(`/api/memories/dreams/${enc(id)}/undo`, { change_id: changeId ?? null }),
+          () => demo.undoDream(id, changeId)
+        )
     }
   },
 

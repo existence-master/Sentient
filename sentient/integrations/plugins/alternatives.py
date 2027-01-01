@@ -166,8 +166,9 @@ class GoogleCSEPlugin(IntegrationPlugin):
     ]
     docs_url = "https://developers.google.com/custom-search/v1/overview"
     instructions_md = (
-        "**Google is ending this service on January 1, 2027** and takes no new customers. After that, searches use "
-        "DuckDuckGo unless you pick another provider or set an API address below.\n\n"
+        "**Google ended this service on January 1, 2027.** Searches with it now go to "
+        "DuckDuckGo, or to Brave, Mojeek or Startpage when it has no answer, unless you pick another provider or set an "
+        "API address below.\n\n"
         "1. Open https://programmablesearchengine.google.com/controlpanel/create and create a search engine. "
         "Choose **Search the entire web**.\n"
         "2. Open the engine's **Overview** and copy the **Search engine ID**.\n"

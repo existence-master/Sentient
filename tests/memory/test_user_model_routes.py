@@ -65,7 +65,7 @@ def test_dream_routes(client):
     assert client.get("/api/memories/dreams").json() == []
     started = client.post("/api/memories/dreams/run").json()
     assert started["status"] == "running" and started["trigger"] == "manual"
-    assert set(started) == {"id", "started_at", "finished_at", "status", "trigger", "stats", "journal_md", "error"}
+    assert set(started) == {"id", "started_at", "finished_at", "status", "trigger", "stats", "journal_md", "error", "changes"}
     listed = client.get("/api/memories/dreams", params={"limit": 5}).json()
     assert listed[0]["id"] == started["id"]
     one = client.get(f"/api/memories/dreams/{started['id']}").json()

@@ -1202,7 +1202,24 @@ export interface UserInterjectionEvent extends TurnScoped {
   type: 'user_interjection'
   text: string
 }
-export type ToolProgressKind = 'stdout' | 'stderr' | 'status' | 'frame' | 'subagent'
+export type ToolProgressKind = 'stdout' | 'stderr' | 'status' | 'frame' | 'subagent' | 'question'
+
+/** One field of a question an MCP server asks during a tool call (#579). */
+export interface QuestionField {
+  name: string
+  label: string
+  help: string
+  kind: 'text' | 'number' | 'integer' | 'boolean' | 'choice' | 'choices'
+  required: boolean
+  default?: string | number | boolean | string[]
+  options?: { value: string; label: string }[]
+  /** Smallest and largest number, length or count of choices. */
+  min?: number
+  max?: number
+  format?: 'email' | 'uri' | 'date' | 'date-time'
+}
+
+export type QuestionStatus = 'waiting' | 'answered' | 'declined' | 'expired'
 /** §10 Streaming output of long tools (code runs, browser, subagents) before their `tool_result`. */
 export interface ToolProgressEvent extends TurnScoped {
   type: 'tool_progress'
@@ -3128,6 +3145,28 @@ export interface Dream {
   stats: Partial<DreamStats>
   journal_md: string
   error: string | null
+  /** What it did to your memories, in order (#181). Empty once it's too old to undo. */
+  changes?: DreamChange[]
+}
+
+export interface DreamChange {
+  id: number
+  kind: 'merged' | 'language' | 'contradiction' | 'promoted'
+  fact_id: number
+  /** The memory that stayed. */
+  text: string
+  /** The memories it replaced, or its own words before. */
+  others: string[]
+  undone_at: ISODate | null
+  can_undo: boolean
+  /** Why it can't be undone any more. */
+  reason: 'changed' | 'expired' | null
+}
+
+export interface DreamUndone {
+  dream: Dream
+  undone: number
+  skipped: Array<{ id: number; reason: 'changed' | 'expired' }>
 }
 
 // ============================================================================ §16 Webhooks and change feeds

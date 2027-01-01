@@ -46,7 +46,7 @@ import { toast } from 'sonner'
 import { qk } from '@/hooks/queryKeys'
 import { removeTask, upsertTask } from '@/hooks/tasks'
 import { upsertIntegration } from '@/hooks/integrations'
-import { upsertDream } from '@/hooks/userModel'
+import { putDream } from '@/hooks/userModel'
 import { browserKeys, useBrowserView } from '@/features/browser/state'
 import { channelKeys, upsertChannel } from '@/features/channels/hooks'
 import { showMoved } from '@/features/chat/reread'
@@ -59,7 +59,7 @@ import { isAlarm, useAlarm } from '@/stores/alarm'
 import { useUI } from '@/stores/ui'
 import { getBridge } from './bridge'
 import { approvalTarget, settledApprovalRun } from './nativeApproval'
-import type { DeviceNode, Dream, Notification, NotificationList, Session, Task } from './types'
+import type { DeviceNode, Notification, NotificationList, Session, Task } from './types'
 import { live, type SocketState } from './ws'
 
 export function notificationRoute(n: Notification): string {
@@ -348,7 +348,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
     live.onDomain('dream.updated', (e) => {
       const d = e.data
       if (!d?.id) return
-      qc.setQueryData<Dream[]>(qk.memories.dreams, (old) => upsertDream(old, d))
+      putDream(qc, d)
       if (d.status === 'completed') void qc.invalidateQueries({ queryKey: qk.userModel })
     })
   )

@@ -688,7 +688,9 @@ class IntegrationsConfig(BaseModel):
         0, ge=0, le=65535, description="Loopback port for OAuth callbacks (0 = pick a free port)."
     )
     search_provider: Literal["duckduckgo", "youcom", "brave", "google_cse", "searxng"] = Field(
-        "duckduckgo", description="Web search backend. DuckDuckGo and You.com need no key."
+        "duckduckgo",
+        description="Who web searches go to. DuckDuckGo and You.com need no key. When DuckDuckGo has no answer, Brave, "
+        "Mojeek and Startpage are asked, one at a time, if they work at the moment.",
     )
     searxng_url: str = Field("", description="Base URL of a SearXNG instance when search_provider is searxng.")
     weather_provider: Literal["open_meteo", "accuweather"] = Field(
@@ -1306,6 +1308,15 @@ class DreamingConfig(BaseModel):
     )
     promote_min_recalls: int = Field(
         3, ge=1, le=1000, description="Short-term facts recalled at least this often become long-term."
+    )
+    promote_min_queries: int = Field(
+        2, ge=1, le=20,
+        description="Different questions a short-term fact must have come up for before it becomes long-term. The same "
+        "question asked again, like a routine that runs every day, counts once.",
+    )
+    undo_days: int = Field(
+        30, ge=1, le=365,
+        description="How long you can undo what a night changed. Copies of merged memories are kept that long for it.",
     )
     refresh_user_model: bool = Field(True, description="Refresh the user model as part of each dream.")
     notify: bool = Field(True, description="Send a notification when a dream changed something meaningful.")
