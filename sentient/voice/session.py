@@ -866,8 +866,9 @@ class VoiceSession:
                     return
                 target = pair.other(source)
                 await self.set_state("thinking")
+                lost: list[str] = []
                 try:
-                    said = await translate(self.app.llm, text, source, target)
+                    said, lost = await translate(self.app.llm, text, source, target)
                 except Exception as exc:
                     log.warning("translation failed: %s", exc)
                     said = ""
@@ -879,6 +880,8 @@ class VoiceSession:
                     line["note"] = "This couldn't be translated. Say it again."
                 elif await self.service.voice_for(target) is None:
                     line["note"] = f"No voice here speaks {LANGUAGES[target][0]}, so the translation is only shown."
+                if said and lost:
+                    line["check"] = lost
                 line["ms"] = _ms(started)
                 await self._translating(line)
                 self._muted = False

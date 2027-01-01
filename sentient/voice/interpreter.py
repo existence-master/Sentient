@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from sentient.voice.numbers import missing, with_digits
+
 # code: (English name, ISO 639-2 code, its own letters when no other language here is written in them)
 LANGUAGES: dict[str, tuple[str, str, str]] = {
     "ar": ("Arabic", "ara", r"[\u0620-\u064a]"),
@@ -143,9 +145,21 @@ async def which(llm: Any, text: str, pair: Pair) -> str:
     return pair.theirs if b.lower() in said and a.lower() not in said else pair.mine
 
 
-async def translate(llm: Any, text: str, source: str, target: str) -> str:
-    """``text`` in the other language, or "" when the model gave nothing."""
+async def translate(llm: Any, text: str, source: str, target: str) -> tuple[str, list[str]]:
+    """``text`` in the other language ("" when the model gave nothing), and the numbers that got lost."""
+    text = with_digits(text, source)
     prompt = PROMPT.format(source=LANGUAGES[source][0], target=LANGUAGES[target][0])
+    said = await _ask(llm, prompt, text)
+    lost = missing(text, said) if said else []
+    if lost:
+        again = await _ask(llm, f"{prompt} These must be in it, in digits: {', '.join(lost)}.", text)
+        still = missing(text, again) if again else lost
+        if len(still) < len(lost):
+            said, lost = again, still
+    return said, lost
+
+
+async def _ask(llm: Any, prompt: str, text: str) -> str:
     answer = await llm.complete_text("voice", [{"role": "system", "content": prompt}, {"role": "user", "content": text}])
     out = re.sub(r"<think>.*?</think>", "", answer or "", flags=re.DOTALL).strip()
     if len(out) >= 2 and out[0] + out[-1] in ('""', "“”", "«»", "``") and out[0] != text[:1]:
