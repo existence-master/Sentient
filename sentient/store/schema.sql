@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS facts (
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
     expires_at      TEXT,
+    act_until       TEXT,                                   -- after this it is still true, but nothing to act on (#651)
     embedding_model TEXT,
     previous_content TEXT,                                  -- kept on UPDATE so edits are auditable
     status          TEXT NOT NULL DEFAULT 'active',         -- active | pending (held for the user's review, ADR 0021)

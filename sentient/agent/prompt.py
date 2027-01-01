@@ -13,6 +13,9 @@ import hmac
 import re
 import secrets
 from collections.abc import Iterable
+from datetime import tzinfo
+
+from sentient.memory import act_until
 
 TOOL_RULES = """## Working rules
 - If a request can be done with a tool, do it and report the outcome briefly. Do not narrate what you are about to do.
@@ -214,6 +217,7 @@ def build_system_prompt(
     tool_names: Iterable[str] | None = None,
     read_only_apps: Iterable[str] | None = None,
     mark_outside_content: bool = False,
+    tz: tzinfo | None = None,
 ) -> str:
     parts: list[str] = []
 
@@ -229,7 +233,7 @@ def build_system_prompt(
         parts.append("## Recent daily notes\n" + notes)
 
     if facts:
-        lines = "\n".join(f"- {f['content']} (id {f['id']})" for f in facts)
+        lines = "\n".join(f"- {f['content']}{act_until.note(f, tz)} (id {f['id']})" for f in facts)
         parts.append("## Things you remember that may be relevant now\n" + lines)
 
     if note_pieces:

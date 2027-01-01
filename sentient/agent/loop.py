@@ -1023,6 +1023,7 @@ class Agent:
             tool_names=[t.name for t in self.registry.tools()],
             read_only_apps=self._read_only_apps(),
             mark_outside_content=self.config.chat.mark_outside_content,
+            tz=resolve_tz(self.config.assistant.timezone),
         )
         if session and (earlier := await self._earlier(session)):
             prompt += "\n\n## Earlier in this conversation\n" + earlier

@@ -255,7 +255,7 @@ class DreamChanges:
     async def _unfold(self, fid: int, before: dict, after: dict, now: dict, undone: tuple[str, list]) -> bool:
         was = next(f for f in before["facts"] if int(f["id"]) == fid)
         back = [f for f in before["facts"] if int(f["id"]) != fid]
-        restored = ["content", "topics", "memory_type", "expires_at", "previous_content", "updated_at"]
+        restored = ["content", "topics", "memory_type", "expires_at", "act_until", "previous_content", "updated_at"]
         if now["recall_count"] >= was["recall_count"]:  # fewer: it was promoted and that was undone, so it counts from zero
             restored += ["recall_count", "recall_keys"]
         if now["confidence"] == after["facts"][0]["confidence"]:  # unless the user confirmed it since

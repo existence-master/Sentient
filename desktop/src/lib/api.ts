@@ -781,6 +781,8 @@ export const api = {
     get: (id: number) => http.get<Memory>(`/api/memories/${id}`),
     /** #152: the user says a memory isn't right (`disputed`, kept out of chats and tasks) or is (`current`). */
     setState: (id: number, state: 'current' | 'disputed') => http.patch<Memory>(`/api/memories/${id}`, { state }),
+    /** #651: until when suggestions and tasks may act on it; `null`: no end. */
+    setActUntil: (id: number, act_until: string | null) => http.patch<Memory>(`/api/memories/${id}`, { act_until }),
     resetScope: (scope: string) => http.delete<{ deleted: number }>(`/api/memories/scope/${enc(scope)}`),
     update: (id: number, content: string) => http.put<Memory>(`/api/memories/${id}`, { content }),
     /** `cleanup_pending`: deleted, but some of what came from it is removed by the next hourly upkeep (#534). */

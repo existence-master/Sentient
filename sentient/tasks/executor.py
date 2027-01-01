@@ -41,6 +41,7 @@ from sentient.agent.second_look import BRIEF_FROM_KEY, TASK_REQUEST_KEY
 from sentient.agent.sources import AnswerSources
 from sentient.llm.events import TextDelta, ThinkingDelta, ToolCallEvent, ToolResultEvent, Usage
 from sentient.llm.provider import ToolCall
+from sentient.memory import act_until
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.sources import MemorySources
 from sentient.tasks import ask, checklist, continuity, email_inbox, limits, mcp_tasks, stuck
@@ -278,7 +279,7 @@ async def _executor_system_prompt(
         )[:500]
         try:
             scopes = memory_scopes.recall_scopes(memory_scopes.of_task(task))  # the task's scope plus always (#155)
-            facts = [f for f in await app.memory.recall(query, scopes=scopes) if f.get("content")]
+            facts = [f for f in await app.memory.recall(query, scopes=scopes, for_action=True) if f.get("content")]
         except Exception as exc:
             log.debug("memory recall for task %s skipped: %s", task["id"], exc)
     earlier, remembered = await _earlier_section(svc, task, run)
@@ -298,7 +299,7 @@ async def _executor_system_prompt(
         original_context=_brief_context(task),
         trigger_event_data=run.get("trigger_data") or (
             email_inbox.email_of_task(task) if email_inbox.is_email_task(task) else None),
-        memories=[f["content"] for f in facts],
+        memories=[f["content"] + act_until.note(f, tz) for f in facts],
         tool_map=tool_map,
         earlier=earlier,
         mark_outside_content=app.config.chat.mark_outside_content,
