@@ -49,7 +49,7 @@ releases are tags on `main`.
 
 ### Claiming an issue
 
-Comment on the issue with just one line:
+Comment on the issue with one of these alone on the first line (you can add a note below it):
 
 - `/assign` assigns the issue to you, if nobody has it yet. If someone does, the bot tells you who, so you can
   pick another issue or offer to team up.

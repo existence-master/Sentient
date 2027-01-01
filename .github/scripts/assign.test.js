@@ -48,7 +48,7 @@ function context({ body, login = 'maya-rao', assignees = [], state = 'open', pr 
   };
 }
 
-test('only an exact command counts', () => {
+test('only a command alone on the first line counts', () => {
   assert.equal(parseCommand('/assign'), 'assign');
   assert.equal(parseCommand('  /assign\n'), 'assign');
   assert.equal(parseCommand('/unassign'), 'unassign');
@@ -56,6 +56,9 @@ test('only an exact command counts', () => {
   assert.equal(parseCommand('C:/Program Files/Git/unassign\n'), 'unassign');
   assert.equal(parseCommand('C:/Program Files/Git/assignment'), null);
   assert.equal(parseCommand('see C:/Program Files/Git/assign'), null);
+  assert.equal(parseCommand('/assign \nHello, I would like to work on this.'), 'assign'); // people are polite
+  assert.equal(parseCommand('/unassign\r\n\r\nSorry, no time.'), 'unassign');
+  assert.equal(parseCommand('Hello!\n/assign'), null);
   assert.equal(parseCommand('/assign please'), null);
   assert.equal(parseCommand('I will /assign myself'), null);
   assert.equal(parseCommand('/assign @someone'), null);
