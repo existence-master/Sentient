@@ -2414,6 +2414,8 @@ export interface Memory {
   created_at: ISODate
   updated_at: ISODate
   expires_at: ISODate | null
+  /** #651: after this it is still true, but suggestions and tasks leave it out. */
+  act_until?: ISODate | null
   /** Present on semantic search results (`q`). */
   similarity?: number
   /** Listed memories are always `active`; `pending` ones are only in the review inbox. */

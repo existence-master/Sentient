@@ -63,7 +63,7 @@ def _day(iso: str | None) -> str:
 async def _rows(app: Any) -> tuple[list[dict], list[dict]]:
     await ensure_memory_schema(app.store)
     facts = [dict(r) for r in await app.store.fetchall(
-        "SELECT id, content, source, topics, memory_type, status, created_at, updated_at, expires_at, review, scope"
+        "SELECT id, content, source, topics, memory_type, status, created_at, updated_at, expires_at, act_until, review, scope"
         " FROM facts ORDER BY created_at, id"
     )]
     insights = [dict(r) for r in await app.store.fetchall(
@@ -133,15 +133,16 @@ def _sqlite(path: Path, facts: list[dict], insights: list[dict]) -> None:
             """
             CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT NOT NULL, source TEXT, topics TEXT,
                 memory_type TEXT, status TEXT, created_at TEXT, updated_at TEXT, expires_at TEXT, came_from TEXT,
-                scope TEXT);
+                scope TEXT, act_until TEXT);
             CREATE TABLE about_you (id TEXT PRIMARY KEY, dimension TEXT, statement TEXT NOT NULL, confidence REAL,
                 status TEXT, source TEXT, created_at TEXT, updated_at TEXT, came_from TEXT);
             """
         )
         con.executemany(
-            "INSERT INTO memories VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO memories VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             [(f["id"], f["content"], f["source"], f["topics"], f["memory_type"], f["status"], f["created_at"],
-              f["updated_at"], f["expires_at"], f["review"], f.get("scope") or memory_scopes.PERSONAL) for f in facts],
+              f["updated_at"], f["expires_at"], f["review"], f.get("scope") or memory_scopes.PERSONAL,
+              f["act_until"]) for f in facts],
         )
         con.executemany(
             "INSERT INTO about_you VALUES (?,?,?,?,?,?,?,?,?)",

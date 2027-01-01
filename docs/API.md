@@ -2121,7 +2121,7 @@ offered to proactive look-ups.
 
 ## 7. Memory
 
-**Memory** `{id: int, content, topics: string[], source, memory_type: "long-term|short-term", created_at, updated_at, expires_at, previous_content: string|null, status: "active"|"pending", review: ReviewNote|null, scope, confidence, state, superseded_by, ref: SourceRef|null, sources?: [SourceLink]}` (`previous_content` is the text before the last UPDATE; `review` says where a held memory came from; `scope`: where it is kept, below; `confidence`, `state`, `ref` and `sources`: "Source links, confidence and state" below)
+**Memory** `{id: int, content, topics: string[], source, memory_type: "long-term|short-term", created_at, updated_at, expires_at, act_until: string|null, previous_content: string|null, status: "active"|"pending", review: ReviewNote|null, scope, confidence, state, superseded_by, ref: SourceRef|null, sources?: [SourceLink]}` (`act_until`: until when to act on it, below; `previous_content` is the text before the last UPDATE; `review` says where a held memory came from; `scope`: where it is kept, below; `confidence`, `state`, `ref` and `sources`: "Source links, confidence and state" below)
 
 **ReviewNote** `{from, snippet: string|null, session_id: string|null, title?, dated?, export?}`: `from` names the source
 in plain words ("Gmail", "Hermes", "ChatGPT", "resume.pdf", "a proactive check"), `snippet` is the text it came from
@@ -2153,12 +2153,24 @@ the log says `no model could check ... so only the checks made in code decide wh
 "Memories saved without a full check" (payload `{kind: "memory_no_model", job: "check"}`, shown in Activity under Memory)
 says so, once until a decision works again. Pulling memories out of a chat (after a turn, before compression) that
 every model refuses says so the same way: "Memories not saved from your chats", `job: "extract"`)
-- `PUT /api/memories/{id}` `{content}` → `Memory` (id kept; topics, long/short-term and expiry re-analyzed; embedding refreshed; 404 if missing)
+- `PUT /api/memories/{id}` `{content}` → `Memory` (id kept; topics, long/short-term, expiry and `act_until` re-analyzed; embedding refreshed; 404 if missing)
 - `GET /api/memories/{id}` → `Memory` with `sources`, and `superseded_by_content` (the words that replaced it) when
   superseded. 404 if missing.
 - `PATCH /api/memories/{id}` `{scope}` → `Memory`: moves it to another scope (below). 400 empty `scope`, 404 if missing.
   `{state: "disputed"|"current"}` → `Memory`: the user says it isn't right (kept, out of every prompt) or is (current,
   `confidence` 1.0; a superseded memory comes back). 400 another state.
+  `{act_until: time|null}` → `Memory`: until when to act on it, `null` for no end (#651). A time without an offset is in
+  the user's timezone. 400 when it isn't a date and time.
+- **Until when to act on a memory** (#651). "Dad's flight lands at 6 pm on Friday" stays true after Friday, but is nothing
+  to act on any more. A memory saved or changed in a chat, by the user or by a connected tool that names a day gets
+  `act_until`: a model says whether it is an event or a deadline and on which day, and code checks that day against the
+  memory's own words and reads the time from them (none written: the end of that day). Things that start and go on (a new
+  job), repeat, or name no exact day ("in two weeks") get none, and neither do files and imports. After that time the
+  memory is still listed and recalled in chats, with "over since ..." next to it, but suggestions, check-ins, the
+  memories a task run starts with and MEMORY.md leave it out. This is checked in code. A run that looks it up itself
+  (`memory_recall`) gets it with that note. A check-in also gets the memories that are over within
+  24 hours. It is separate from `expires_at`, which deletes a short-term memory; that is moved to at least a day after
+  `act_until`. `memory.updated` has `reason: "act_until"` when the user sets it.
 - `DELETE /api/memories/{id}` → `{deleted: true, cleanup_pending?: true}` (404 if missing), with everything derived
   from it (below). `cleanup_pending: true` means the memory is gone but a step of removing what came from it failed
   and waits in a queue that the hourly memory upkeep replays until it succeeds, for up to 7 days (#462); it is still

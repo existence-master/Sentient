@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
+from sentient.dates import NUMBERS, mentioned, written_dates
 from sentient.proactivity import timing
 from sentient.proactivity.prefilter import _AUTO_SUBJECTS, _CAL_SUBJECTS, sender_address
 
@@ -156,15 +157,6 @@ _CALL = r"\b(?:call|phone|dial|toll[- ]?free|helpline|contact us at)\b.{0,60}?\+
 _UNDO = r"\b(?:cancel|dispute|refund|(?:end|stop) (?:your|the|this) (?:subscription|membership|plan|trial|renewal)|stop (?:this|the) (?:payment|charge)|not authori[sz]ed?|(?:didn['\u2019]?t|did not) (?:make|authori[sz]e|order))\b"
 _CALL_RE = re.compile(rf"{_UNDO}.{{0,80}}{_CALL}|{_CALL}.{{0,80}}{_UNDO}", re.IGNORECASE | re.DOTALL)
 _DAYS_RE = re.compile(r"(\d{1,2})(?:\s*(?:-|\u2013|to)\s*(\d{1,2}))?\s*(business|working)?\s*days?\b", re.IGNORECASE)
-_SPAN_RE = re.compile(r"\b(?:in|within|next) (?:the next )?(?:a )?(\w+) (hour|day|week)s?\b", re.IGNORECASE)
-_NUMBERS = {w: n for n, w in enumerate(
-    ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen"], 1)} | {"a": 1, "an": 1}
-_MONTH = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
-_MONTHS = {m: n for n, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
-_DAY_MONTH_RE = re.compile(rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? {_MONTH}(?:,? (\d{{4}}))?(?![a-z\d])", re.IGNORECASE)
-_MONTH_DAY_RE = re.compile(rf"\b{_MONTH} (\d{{1,2}})(?:st|nd|rd|th)?(?:,? (\d{{4}}))?(?!\d|:\d| (?:hours?|days?|weeks?)\b)", re.IGNORECASE)
-_ISO_DAY_RE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
-_NUMERIC_DAY_RE = re.compile(r"(?<![\d./])(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?!\d)")
 _BEFORE_RE = re.compile(r"\b(\d+|a|one|two|three) (hour|day|week)s? (?:before|prior|in advance|ahead)\b", re.IGNORECASE)
 _LINKISH_RE = re.compile(r"https?://\S+|www\.\S+|\S+@\S+|[<>\[\]{}]|\+?\d[\d\s().-]{8,}\d", re.IGNORECASE)
 
@@ -231,36 +223,6 @@ def ask_messages(item: dict[str, Any], found: list[Errand], user: str | None, no
     ]
 
 
-def _written_dates(text: str) -> list[tuple[int, int, int | None]]:
-    """(day, month, year or None) of every date the email writes out. 01/02/2027 can mean either, so it counts as both."""
-    out = [(int(m[1]), _MONTHS[m[2].lower()], int(m[3]) if m[3] else None) for m in _DAY_MONTH_RE.finditer(text)]
-    out += [(int(m[2]), _MONTHS[m[1].lower()], int(m[3]) if m[3] else None) for m in _MONTH_DAY_RE.finditer(text)]
-    out += [(int(m[3]), int(m[2]), int(m[1])) for m in _ISO_DAY_RE.finditer(text)]
-    for m in _NUMERIC_DAY_RE.finditer(text):
-        a, b, year = int(m[1]), int(m[2]), int(m[3]) + (2000 if len(m[3]) == 2 else 0)
-        out += [(a, b, year), (b, a, year)]
-    return out
-
-
-def _mentioned(day: date, text: str, sent: date) -> bool:
-    """Small models make up dates: a day counts only when the email writes it, names its weekday, or says how near it is."""
-    dates, away = _written_dates(text), (day - sent).days
-    if any((d, m) == (day.day, day.month) and y in (None, day.year) for d, m, y in dates):
-        return True
-    if not any(d == day.day for d, _, _ in dates) and (away <= 31 or any(m == day.month for _, m, _ in dates)) and re.search(
-            rf"(?<![\d:]){day.day}(?:st|nd|rd|th)?(?!\d|:\d)", text):
-        return True  # only its number: "until the 11th", "3 to 5 March"
-    near = {0: r"\b(?:today|tonight)\b", 1: r"\btomorrow\b"}
-    if away <= 7 and re.search(rf"\b{day:%A}\b" + (f"|{near[away]}" if away in near else ""), text, re.IGNORECASE):
-        return True
-    for m in _SPAN_RE.finditer(text):
-        count = int(m[1]) if m[1].isdigit() else _NUMBERS.get(m[1].lower())
-        days = None if count is None else count * {"hour": 1 / 24, "day": 1, "week": 7}[m[2].lower()]
-        if away <= 14 if days is None else abs(away - days) <= 1:  # "in a few days" is no exact day
-            return True
-    return False
-
-
 _FILLER = frozenset(["the", "and", "for", "from", "with", "your", "our", "flight", "booking", "reservation", "stay", "plan", "subscription", "trial", "form", "invoice", "order", "refund"])
 
 
@@ -295,7 +257,7 @@ def parse_answer(raw: Any, item: dict[str, Any], found: list[Errand], now: datet
             day = date.fromisoformat(str(raw["day"])[:10])
         except ValueError:
             day = None
-        if day is not None and (day > today + MAX_AHEAD or not _mentioned(day, email_text(item), sent.astimezone(tz).date())):
+        if day is not None and (day > today + MAX_AHEAD or not mentioned(day, email_text(item), sent.astimezone(tz).date())):
             day = None
     if day is not None and day < today:
         if errand.type_name != REFUND:
@@ -314,7 +276,7 @@ def parse_answer(raw: Any, item: dict[str, Any], found: list[Errand], now: datet
 def _still_free(ahead: list[date], before: re.Match[str], today: date) -> bool:
     """Whether "free until 48 hours before" still holds, by days: the time it starts is often not known. The first day
     ahead is the start (today is more often when it was booked), unless the email also writes out the last free day."""
-    count = int(before[1]) if before[1].isdigit() else _NUMBERS[before[1].lower()]
+    count = int(before[1]) if before[1].isdigit() else NUMBERS[before[1].lower()]
     days = timedelta(days=min(-(-count // 24) if before[2].lower() == "hour" else count * (7 if before[2].lower() == "week" else 1), 400))
     first = min((d for d in ahead if d > today), default=today)
     return first + days in ahead or first - days >= today
@@ -323,7 +285,7 @@ def _still_free(ahead: list[date], before: re.Match[str], today: date) -> bool:
 def _days_ahead(text: str, today: date) -> list[date]:
     """The days the email writes that haven't passed. Without a year, one up to two months ago has passed."""
     out: list[date] = []
-    for d, month, year in _written_dates(text):
+    for d, month, year in written_dates(text):
         for y in (year,) if year else (today.year - 1, today.year, today.year + 1):
             try:
                 day = date(y, month, d)

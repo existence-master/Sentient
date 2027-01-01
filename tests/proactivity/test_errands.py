@@ -133,7 +133,7 @@ def test_free_cancellation_that_has_ended_is_no_errand(words, free):
     ("within two weeks", "2027-01-18", True), ("within two weeks", "2027-01-08", False), ("in a few days", "2027-01-08", True),
 ])
 def test_a_day_has_to_be_in_the_email(words, day, known):
-    assert errands._mentioned(date.fromisoformat(day), words, NOW.date()) is known
+    assert errands.mentioned(date.fromisoformat(day), words, NOW.date()) is known
 
 
 def test_a_name_has_to_be_the_emails_own():
