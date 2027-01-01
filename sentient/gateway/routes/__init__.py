@@ -2,6 +2,7 @@
 
 core, models, notifications : core (composition root owner)
 mcp                         : core (the MCP server's status and token endpoints, #443)
+cards                       : core (cards and MCP App widgets in the chat, #190)
 tasks                       : tasks package
 integrations                : integrations package
 memory, skills, proactivity : memory / proactivity / evolution package
@@ -25,6 +26,7 @@ openai_api                  : core (the OpenAI-compatible chat API, #211)
 from sentient.gateway.routes import (
     backups,
     browser,
+    cards,
     channels,
     core,
     folders,
@@ -53,6 +55,7 @@ from sentient.gateway.routes import (
 
 ROUTERS = [
     core.router,
+    cards.router,
     models.router,
     mcp.router,
     notifications.router,

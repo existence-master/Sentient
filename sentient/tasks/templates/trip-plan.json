@@ -1,0 +1,21 @@
+{
+  "id": "trip-plan",
+  "order": 100,
+  "category": "Find out",
+  "icon": "plane",
+  "title": "Plan a trip",
+  "summary": "A day-by-day plan with places, times and links.",
+  "prompt": "Plan a {days}-day trip to {place}. Give me a plan for each day with places to see, how to get around, where to eat and what it costs, with links.",
+  "blanks": [
+    {
+      "id": "place",
+      "label": "Where to",
+      "example": "Goa"
+    },
+    {
+      "id": "days",
+      "label": "Days",
+      "value": "3"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "beginner-guide",
+  "order": 110,
+  "category": "Find out",
+  "icon": "book",
+  "title": "A first guide to anything",
+  "summary": "One page that gets you started on a topic.",
+  "prompt": "Read up on {topic} on the web and write me a one-page guide for beginners in plain words: what it is, how to start and three links to go on. Save it as a file.",
+  "blanks": [
+    {
+      "id": "topic",
+      "label": "Topic",
+      "example": "growing tomatoes on a balcony"
+    }
+  ]
+}

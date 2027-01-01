@@ -1,0 +1,19 @@
+{
+  "id": "unanswered-email",
+  "order": 40,
+  "category": "Email and calendar",
+  "icon": "mail-forward",
+  "title": "Emails nobody answered",
+  "summary": "Finds what you sent that got no reply, and drafts a reminder.",
+  "prompt": "Every weekday at 16:00, find emails I sent {days} days ago that got no reply. For each one that asked for something, save a short friendly reminder as a draft. Don't send anything.",
+  "blanks": [
+    {
+      "id": "days",
+      "label": "Days without a reply",
+      "value": "3"
+    }
+  ],
+  "needs": [
+    "gmail"
+  ]
+}

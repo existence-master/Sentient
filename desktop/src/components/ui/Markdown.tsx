@@ -1,11 +1,24 @@
 import { IconCheck, IconCopy } from '@tabler/icons-react'
-import { memo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { createContext, memo, useContext, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
 import remarkGfm from 'remark-gfm'
 import { getBridge } from '@/lib/bridge'
 import { cn, copyText } from '@/lib/utils'
 import { htmlAsText } from './asWritten'
+import { Diagram } from './Diagram'
+
+/** A diagram is drawn once its text is complete. */
+const Streaming = createContext(false)
+
+function CodeOrDiagram(props: ComponentProps<'pre'>) {
+  const streaming = useContext(Streaming)
+  const child = Array.isArray(props.children) ? props.children[0] : props.children
+  const code = (child as { props?: { className?: string; children?: unknown } } | undefined)?.props
+  const block = <CodeBlock {...props} />
+  if (streaming || !/\blanguage-mermaid\b/.test(code?.className ?? '') || typeof code?.children !== 'string') return block
+  return <Diagram text={code.children}>{block}</Diagram>
+}
 
 function CodeBlock({ children, ...props }: ComponentProps<'pre'>) {
   const ref = useRef<HTMLPreElement>(null)
@@ -59,7 +72,7 @@ function ExternalLink({ href, children, ...props }: ComponentProps<'a'>) {
 }
 
 const components: Components = {
-  pre: CodeBlock as Components['pre'],
+  pre: CodeOrDiagram as Components['pre'],
   a: ExternalLink as Components['a'],
   table: ({ children }) => (
     <div className="overflow-x-auto">
@@ -84,16 +97,18 @@ export interface MarkdownProps {
 /** GFM markdown with highlighted code, copy buttons and links opened in the system browser. */
 export const Markdown = memo(function Markdown({ children, streaming, className, asWritten }: MarkdownProps): ReactNode {
   return (
-    <div className={cn('md', streaming && 'md-streaming', className)}>
-      <ReactMarkdown
-        remarkPlugins={asWritten ? asWrittenPlugins : remarkPlugins}
-        rehypePlugins={rehypePlugins}
-        components={components}
-        disallowedElements={asWritten ? ['img'] : undefined}
-        skipHtml
-      >
-        {children}
-      </ReactMarkdown>
-    </div>
+    <Streaming.Provider value={!!streaming}>
+      <div className={cn('md', streaming && 'md-streaming', className)}>
+        <ReactMarkdown
+          remarkPlugins={asWritten ? asWrittenPlugins : remarkPlugins}
+          rehypePlugins={rehypePlugins}
+          components={components}
+          disallowedElements={asWritten ? ['img'] : undefined}
+          skipHtml
+        >
+          {children}
+        </ReactMarkdown>
+      </div>
+    </Streaming.Provider>
   )
 })

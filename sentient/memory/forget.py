@@ -199,19 +199,12 @@ async def _delete_summaries(app: SentientApp, summaries: list[tuple[int, str]]) 
 
 
 async def _forget_results(app: SentientApp, plan: Plan, plugin: str, label: str) -> None:
-    """Replace what the app's tools returned with a short note, keeping the keyword index in step (it has no update
-    trigger), and take the app out of the replies' sources."""
+    """Replace what the app's tools returned with a short note, and take the app out of the replies' sources."""
     store = app.store
     note = json.dumps({"forgotten": FORGOTTEN.format(label=label)})
     for rowid in plan.results:
-        row = await store.fetchone("SELECT content FROM messages WHERE rowid = ?", (rowid,))
-        if row is None:
-            continue
-        await store.execute(
-            "INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', ?, ?)", (rowid, row["content"])
-        )
-        await store.execute("UPDATE messages SET content = ? WHERE rowid = ?", (note, rowid))
-        await store.execute("INSERT INTO messages_fts(rowid, content) VALUES(?, ?)", (rowid, note))
+        await store.set_message_content(rowid, note)
+        await store.execute("DELETE FROM app_results WHERE message_id = (SELECT id FROM messages WHERE rowid = ?)", (rowid,))
     for rowid in plan.answers:
         row = await store.fetchone("SELECT sources FROM messages WHERE rowid = ?", (rowid,))
         try:
