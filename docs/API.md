@@ -2594,6 +2594,7 @@ Client → server:
 - JSON `{"type": "interrupt"}` (barge-in: stop speaking)
 - JSON `{"type": "text", "text"}` (typed input into the voice conversation; skips STT)
 - JSON `{"type": "approval.respond", "approval_id", "decision": "allow"|"allow_session"|"allow_timed"|"allow_always"|"deny"}` (one of the request's `choices`; a wider yes counts as `allow`, section 2) → `approval.ack`
+- JSON `{"type": "translate", "languages": ["en", "es"]}` (the user's own language first) turns the session into an interpreter (#187), `{"type": "translate", "off": true}` ends it → `translating`. Codes are two letters (`es`; `es-MX` and `Spanish` work too); two equal or unknown ones give an `error`. Saying "translate to Spanish" or "translate between English and Spanish", and nothing else, does the same, and "stop translating" ends it.
 - JSON `{"type": "ping"}` → `{"type": "pong"}`
 - JSON `{"type": "stop"}` → cancels any turn in progress, sends `state: idle`, closes the socket
 
@@ -2602,6 +2603,8 @@ Server → client:
 - `{"type": "state", "state": "standby|listening|transcribing|thinking|speaking|idle", "session_id"}`
 - `{"type": "wake", "phrase", "source": "voice"|"client", "score?", "session_id"}` (section 16)
 - `{"type": "transcript", "text", "final": true, "session_id", "stt_ms?"}`
+- `{"type": "translating", "on", "languages": ["en", "es"] (empty when off), "session_id"}` when an interpreter starts or ends (#187)
+- `{"type": "translation", "id", "from", "to", "text", "translation", "note?", "ms", "session_id"}` for every sentence of it, followed by its `audio` and an `audio_end` without `metrics` when a voice speaks that language. `translation` is empty when the model gave none. `note` is a sentence for the user: it couldn't be translated, a time or number seems to be missing, or no voice speaks the language (said once).
 - chat/agent events exactly as on `/ws` (`text_delta`, `thinking_delta`, `tool_call`, `tool_result`, `approval_request`, `usage`, `done` ...)
 - `{"type": "audio", "format": "wav", "sentence_index": 0, "text", "session_id"}` followed by one binary frame (a complete PCM16 mono WAV for that sentence or first clause; `text` is what is spoken, markdown/URLs/code removed)
 - with `audio_format: "pcm16"`: `{"type": "audio", "format": "pcm16", "sample_rate", "bytes", "frames", "sentence_index", "text", "session_id"}` followed by exactly `frames` binary frames of raw PCM16 mono (`bytes` in total)
@@ -2620,6 +2623,7 @@ Behaviour:
 - A new utterance (or `text`) while a turn is still running cancels it (`done` with `cancelled: true`, then the new `transcript`), unless it is one of the three above. An utterance that ends while the previous one is still being transcribed is merged with it.
 - An utterance that stops mid-thought ("Remind me to call Ana and") waits up to `voice.unfinished_wait_ms` (default 1500, 0 = never) for the rest, and both become one `transcript`. Push-to-talk never waits.
 - On `approval_request` the assistant also says "I need your approval to use <tool>. Say yes or no."; a spoken yes/no (or `approval.respond`) answers it. Other speech cancels the turn and starts a new one.
+- While translating (#187) each utterance is recognised in one of the two languages, translated by the `voice` role's model and spoken in the other language, one after another. Nothing reaches the assistant and nothing is saved. Times said in words ("a quarter to nine") go to the model in digits, in the languages `voice/numbers.py` knows; a translation without one of the sentence's times or numbers is asked for once more. Talking doesn't stop the voice (`interrupt` does), and there is no standby: in `wake` mode it comes back afterwards. `start`, `stop` and Stop everything end it.
 - If the socket drops mid-turn, speech stops but the reply finishes so the transcript is persisted.
 - The microphone counts as live (section 24) from the first audio frame until 1.5 s without one, `end_utterance` or
   close; `POST /api/sensors/stop` ends the session and closes the socket.
@@ -3325,6 +3329,9 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   activity}]}` after `welcome` and after task changes (coalesced over 0.5 s): the tasks that are `processing` or
   `waiting_for_user`, with their latest step in plain words (#182, docs/NODES.md §4.7). The web device app and the
   desktop tray use it.
+- A device whose `hello` carries `subscribe: ["captions"]` gets server → node `captions` `{id, on, device, languages, line?}`
+  while another device or this computer translates a conversation (#187, docs/NODES.md §4.8); `line` has the fields of
+  `translation` (section 9). node → server `stop_translation` `{id}` ends it. The web device app uses both.
 - Voice from a device: `WS /ws/voice?node_token=<token>` with `start` `{channel: "glasses"|"phone", sample_rate, audio_format?: "wav"|"pcm16"}`.
   On the LAN listener the node token is verified before the voice socket runs.
 - Pairing: `POST /api/nodes/pairing` `{replaces?: string}` → `{code, expires_at, lan_enabled, urls: [string], web_url, fingerprint, qr: "sentient://pair?url=...&code=...&fp=...", qr_svg}`

@@ -104,6 +104,10 @@ class STTProvider:
     async def transcribe(self, pcm16: bytes, sample_rate: int) -> str:
         raise NotImplementedError
 
+    async def transcribe_in(self, pcm16: bytes, sample_rate: int, languages: list[str]) -> tuple[str, str | None]:
+        """What was said in one of ``languages``, and which one it was: None when the recogniser doesn't say (#187)."""
+        return await self.transcribe(pcm16, sample_rate), None
+
     async def transcribe_file(self, path: str | Path) -> str:
         raise NotImplementedError
 
@@ -132,6 +136,7 @@ class TTSProvider:
     voice: str = ""
     speed: float = 1.0
     error: str | None = None
+    any_language = False  # every voice reads any language aloud
 
     @property
     def ready(self) -> bool:
