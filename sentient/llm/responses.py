@@ -21,11 +21,18 @@ SIGNED_OUT = "ChatGPT signed you out. Sign in with ChatGPT again in Settings > M
 
 
 class ResponsesError(RuntimeError):
-    """The Responses API refused or broke off a request. The message is a plain sentence."""
+    """The Responses API refused or broke off a request. The message is a plain sentence. ``busy``: ChatGPT has trouble
+    of its own, so the same request may work in a while (#669)."""
 
-    def __init__(self, message: str, status: int = 0):
+    def __init__(self, message: str, status: int = 0, *, busy: bool = False):
         super().__init__(message)
         self.status = status
+        self.busy = busy or status == 408 or status >= 500
+
+
+# ChatGPT's own trouble, not something the user has to do
+BUSY_CODES = {"server_error", "server_is_overloaded", "subscription_sharing_usage_unavailable",
+              "subscription_sharing_user_unavailable"}
 
 
 # ---------------------------------------------------------------------------- request
@@ -136,13 +143,14 @@ def _error_fields(err: Any) -> tuple[str, str]:
     return "", str(err or "")[:200]
 
 
-def _problem(status: int, raw: bytes) -> str:
+def _problem(status: int, raw: bytes) -> ResponsesError:
     try:
         data = json.loads(raw)
     except ValueError:
-        return problem_text(status, "", raw[:200].decode("utf-8", "replace"))
-    code, detail = _error_fields(data.get("error") if isinstance(data, dict) else data)
-    return problem_text(status, code, detail)
+        code, detail = "", raw[:200].decode("utf-8", "replace")
+    else:
+        code, detail = _error_fields(data.get("error") if isinstance(data, dict) else data)
+    return ResponsesError(problem_text(status, code, detail), status, busy=code in BUSY_CODES)
 
 
 # ---------------------------------------------------------------------------- streaming
@@ -189,7 +197,7 @@ async def open_stream(url: str, headers: dict[str, str], body: dict, *, timeout:
         raw = await r.aread()
         await r.aclose()
         await http.aclose()
-        raise ResponsesError(_problem(r.status_code, raw), r.status_code)
+        raise _problem(r.status_code, raw)
     return _read(http, r)
 
 
@@ -234,8 +242,8 @@ async def _read(http: httpx.AsyncClient, r: httpx.Response) -> AsyncIterator[dic
                 return
             elif kind in {"response.failed", "error"}:
                 code, detail = _error_fields((ev.get("response") or {}).get("error") or ev.get("error") or ev)
-                raise ResponsesError(problem_text(0, code, detail))
-        raise ResponsesError("ChatGPT ended the reply early. Please try again.")
+                raise ResponsesError(problem_text(0, code, detail), busy=code in BUSY_CODES)
+        raise ResponsesError("ChatGPT ended the reply early. Please try again.", busy=True)
     finally:
         await r.aclose()
         await http.aclose()

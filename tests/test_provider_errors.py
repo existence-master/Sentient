@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import litellm
@@ -17,8 +19,8 @@ import pytest
 import respx
 
 from sentient.app import SentientApp
-from sentient.config.schema import SentientConfig
-from sentient.llm.errors import plain_error
+from sentient.config.schema import ProviderConfig, SentientConfig
+from sentient.llm.errors import plain_error, waiting_helps
 from sentient.llm.events import Done, Error
 from sentient.llm.provider import LiteLLMProvider, PlainProviderError, ProviderError, ProviderFailed
 
@@ -126,6 +128,8 @@ async def test_known_failures_become_plain_sentences(http, caplog, case, model, 
     with caplog.at_level(logging.WARNING, logger="sentient.llm.provider"), pytest.raises(ProviderFailed) as streamed:
         [c async for c in llm.stream("primary", [{"role": "user", "content": "hi"}])]
     assert_plain(str(streamed.value), expected)
+    # a run waits (#669) for a provider with trouble of its own, never for what the user has to fix
+    assert streamed.value.wait == ("busy" if status >= 500 else None)
     raw = body["error"]["message"] if isinstance(body["error"], dict) else body["error"]
     assert raw.split(".")[0][:40] in caplog.text.replace('\\"', '"')  # the raw reply stays in the log
 
@@ -153,6 +157,97 @@ async def test_unreachable_and_slow_providers(http):
                                          llm_provider="openrouter", model="x")
     assert plain_error(offline, FREE) == (
         "Sentient couldn't reach OpenRouter. Check your internet connection and try again.")
+
+
+@pytest.mark.parametrize(("model", "text", "expected"), [
+    ("ollama_chat/qwen3:8b", "Ollama_chatException - Cannot connect to host 127.0.0.1:11434 ssl:default", ("away", "Ollama")),
+    (FREE, "OpenrouterException - Cannot connect to host openrouter.ai:443", ("away", "the internet")),
+    (FREE, "OpenrouterException - Server disconnected", ("away", "the internet")),
+    (FREE, "OpenrouterException - something new", (None, "OpenRouter")),
+])
+def test_what_a_run_waits_for(model, text, expected):
+    assert waiting_helps(litellm.APIConnectionError(message=text, llm_provider="x", model="x"), model) == expected
+
+
+@pytest.mark.parametrize(("text", "wait"), [
+    ("Claude Code couldn't answer: API Error: Connection error.", "away"),
+    ("Claude Code couldn't answer: API Error: Unable to connect to API (ConnectionRefused)", "away"),
+    ('Claude Code couldn\'t answer: API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}', "busy"),
+    ("Claude Code says you've reached your plan's limit for now: resets 5pm", None),
+    ("Claude Code is signed out.", None),
+])
+def test_what_claude_code_said_last(text, wait):
+    assert waiting_helps(ProviderError(text), "claude-code/sonnet")[0] == wait
+
+
+def test_a_chatgpt_plan_that_cant_be_reached():
+    from sentient.llm.responses import ResponsesError
+
+    away = ResponsesError("Couldn't reach ChatGPT. Check your internet connection.")
+    away.__cause__ = httpx.ConnectError("getaddrinfo failed")
+    assert waiting_helps(away, "chatgpt/gpt-test") == ("away", "the internet")
+    assert waiting_helps(ResponsesError("Usage limit reached.", 429), "chatgpt/gpt-test")[0] is None
+
+
+@pytest.mark.parametrize(("reply", "wait"), [
+    (httpx.Response(503, text="upstream"), "busy"),
+    (httpx.Response(500, json={"error": {"code": "server_error", "message": "Oops"}}), "busy"),
+    (httpx.Response(403, json={"error": {"code": "subscription_sharing_usage_unavailable"}}), "busy"),
+    (httpx.Response(200, text='data: {"type": "response.failed", "response": {"error": {"code": "server_error"}}}\n\n'), "busy"),
+    (httpx.Response(200, text='data: {"type": "response.output_text.delta", "delta": "Hel"}\n\n'), "busy"),  # broke off
+    (httpx.Response(429, json={"error": {"code": "subscription_sharing_usage_limit_exceeded"}}), None),
+    (httpx.Response(401, text=""), None),
+    (httpx.Response(400, json={"error": {"code": "invalid_prompt", "message": "No"}}), None),
+])
+async def test_a_chatgpt_plan_with_trouble_of_its_own(reply, wait):
+    from sentient.llm.responses import ResponsesError, open_stream
+
+    with respx.mock() as router:
+        router.post("https://chatgpt.test/responses").mock(return_value=reply)
+        with pytest.raises(ResponsesError) as caught:
+            async for _ in await open_stream("https://chatgpt.test/responses", {}, {}, timeout=5):
+                pass
+    assert waiting_helps(caught.value, "chatgpt/gpt-test") == (wait, "ChatGPT")
+
+
+class _Closing(BaseHTTPRequestHandler):
+    """Ollama, closed while it writes a reply."""
+
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path != "/api/chat":  # LiteLLM also asks about the model
+            self.send_error(404)
+            return
+        line = json.dumps({"model": "m", "message": {"role": "assistant", "content": "I will"}, "done": False}) + "\n"
+        self.send_response(200)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        self.wfile.write(f"{len(line):x}\r\n{line}\r\n".encode())
+        self.wfile.flush()
+        self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+async def test_a_local_model_that_stops_in_the_middle_of_a_reply():
+    """A real connection and the real LiteLLM. The server has its own thread: LiteLLM's other question blocks ours."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Closing)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    llm = provider("ollama_chat/m")
+    llm.config.models.providers["ollama_chat"] = ProviderConfig(api_base=f"http://127.0.0.1:{server.server_port}")
+    got = []
+    try:
+        with pytest.raises(ProviderError) as cut:
+            async for c in llm.stream("primary", [{"role": "user", "content": "hi"}]):
+                got.append(c.text)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert str(cut.value) == "Sentient couldn't reach Ollama. Make sure it's running, then try again."
+    assert "".join(got) == "I will" and (cut.value.wait, cut.value.waits_for) == ("away", "Ollama")
 
 
 async def test_unknown_failures_and_tool_refusals_keep_their_own_text(http):

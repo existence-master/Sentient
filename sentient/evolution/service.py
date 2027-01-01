@@ -1123,6 +1123,7 @@ class EvolutionService(Service):
         new_facts = await store.fetchall(
             "SELECT id, content, topics, source, updated_at FROM facts WHERE status = 'active' AND state = 'current'"
             f" AND memory_type = 'long-term' AND {after} AND (expires_at IS NULL OR expires_at > ?)"
+            " AND act_until IS NULL"  # one event is not part of who they are (#651)
             f" AND {PROFILE_SCOPES} ORDER BY updated_at, id",
             (*params, nowiso),
         )
@@ -1135,6 +1136,9 @@ class EvolutionService(Service):
             " ORDER BY created_at, id LIMIT 8",  # in watermark order, so the limit never jumps over a summary
             (*params, *personal_params),
         )
+        # before the next line: when this run is cut off, the next one looks at the same hours again
+        if (over := await app.memory.over_since(since, nowiso)) is not None:
+            app.workspace.scrub([], cfg.assistant.user_name, over)
         await store.set_meta("evolution.profile_last_run", nowiso)
         # saved after every read, also an empty one: the next read starts where this one did, never at this run's time
         await store.set_meta(PROFILE_FACTS_MARK, next_watermark(facts_mark, new_facts, "updated_at", "id"))
@@ -1153,9 +1157,9 @@ class EvolutionService(Service):
         budget = cfg.memory.workspace_budget_chars
         all_facts = await store.fetchall(
             "SELECT content FROM facts WHERE status = 'active' AND state = 'current'"
-            " AND (expires_at IS NULL OR expires_at > ?)"
+            " AND (expires_at IS NULL OR expires_at > ?) AND (act_until IS NULL OR act_until > ?)"
             f" AND {PROFILE_SCOPES} ORDER BY updated_at DESC, id DESC LIMIT 80",
-            (nowiso,),
+            (nowiso, nowiso),
         )
         summaries = await store.fetchall(
             f"SELECT content FROM summaries WHERE {CLEAN_SUMMARY} AND {personal}"

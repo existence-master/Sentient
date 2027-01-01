@@ -1,9 +1,10 @@
-import { IconCalendar, IconCheck, IconClock, IconGauge, IconHistory, IconHourglassHigh, IconMoodConfuzed, IconPencil, IconReplace, IconRoute, IconTrash, IconX } from '@tabler/icons-react'
+import { IconBolt, IconCalendar, IconCheck, IconClock, IconGauge, IconHistory, IconHourglassHigh, IconMoodConfuzed, IconPencil, IconReplace, IconRoute, IconTrash, IconX } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
-import { Alert, Button, ConfirmDialog, Select, Sheet, Textarea } from '@/components/ui'
+import { Alert, Button, ConfirmDialog, Input, Select, Sheet, Textarea } from '@/components/ui'
 import { useMemoryScopes } from '@/hooks/memory'
 import { useHotkey } from '@/hooks/useHotkey'
 import { formatDateTime } from '@/lib/utils'
+import { isOver, toLocalInput } from './actUntil'
 import { ExpiryBadge, ScopeIcon, scopeLabel, TopicPill } from './bits'
 import { useNow, useOptimisticMemoryActions } from './hooks'
 import { countdown, expiresInMs, recentRelative, sourceMeta, type MemoryWithHistory } from './meta'
@@ -20,7 +21,7 @@ export function MemoryDetail({
   onOpenChange: (open: boolean) => void
   onForgetSource: (source: string) => void
 }) {
-  const { update, remove, move, setState } = useOptimisticMemoryActions()
+  const { update, remove, move, setState, setActUntil } = useOptimisticMemoryActions()
   const scopes = useMemoryScopes()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
@@ -69,7 +70,7 @@ export function MemoryDetail({
           {editing ? (
             <div className="space-y-2">
               <Textarea autoFocus autoGrow minHeight={110} value={draft} onChange={(e) => setDraft(e.target.value)} className="text-md" />
-              <p className="text-xs text-fg-subtle">Saving re-analyzes topics and whether this is short-term. Ctrl+Enter to save.</p>
+              <p className="text-xs text-fg-subtle">Sentient works out the topics and times again when you save. Ctrl+Enter to save.</p>
               <div className="flex justify-end gap-2">
                 <Button size="sm" variant="ghost" leftIcon={<IconX size={14} />} onClick={() => (setEditing(false), setDraft(memory.content))}>
                   Cancel
@@ -169,6 +170,9 @@ export function MemoryDetail({
                 <>Long-term, until you edit or forget it</>
               )}
             </Row>
+            <Row icon={<IconBolt size={14} />} label="Act on it">
+              <ActUntil key={memory.id} memory={memory} now={now} onChange={(until) => setActUntil.mutate({ id: memory.id, until })} />
+            </Row>
           </dl>
 
           {memory.memory_type === 'short-term' && (
@@ -191,6 +195,48 @@ export function MemoryDetail({
         }}
       />
     </Sheet>
+  )
+}
+
+/** Until when suggestions and tasks may act on a memory (#651). Chats can always recall it. */
+function ActUntil({ memory, now, onChange }: { memory: MemoryWithHistory; now: number; onChange: (until: string | null) => void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const link = 'text-xs text-fg-subtle underline-offset-2 hover:text-fg hover:underline'
+  if (draft !== null) {
+    const when = new Date(draft)
+    const valid = !Number.isNaN(when.getTime())
+    return (
+      <div className="space-y-2">
+        <Input type="datetime-local" size="sm" autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Act on it until" />
+        <div className="flex gap-2">
+          <Button size="sm" variant="primary" disabled={!valid} onClick={() => (onChange(when.toISOString()), setDraft(null))}>
+            Save
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
+            Cancel
+          </Button>
+        </div>
+      </div>
+    )
+  }
+  const over = isOver(memory, now)
+  return (
+    <>
+      {!memory.act_until ? 'Any time' : over ? `Over since ${formatDateTime(memory.act_until)}` : `Until ${formatDateTime(memory.act_until)}`}
+      <div className="mt-1 text-xs text-fg-subtle">
+        {over ? 'Chats can still recall it, but suggestions and tasks don’t use it on their own.' : 'Suggestions and tasks can use it.'}
+      </div>
+      <div className="mt-1.5 flex gap-3">
+        <button type="button" className={link} onClick={() => setDraft(toLocalInput(memory.act_until))}>
+          {memory.act_until ? 'Change' : 'Set an end'}
+        </button>
+        {memory.act_until && (
+          <button type="button" className={link} onClick={() => onChange(null)}>
+            Remove the end
+          </button>
+        )}
+      </div>
+    </>
   )
 }
 

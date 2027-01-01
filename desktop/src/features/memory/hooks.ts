@@ -113,7 +113,7 @@ export function useOptimisticMemoryActions() {
       restore(snap)
       toast.error("Couldn't update memory", { description: errorMessage(e) })
     },
-    onSuccess: () => toast.success('Memory updated', { description: 'Topics and expiry were re-analyzed.' }),
+    onSuccess: () => toast.success('Memory updated', { description: 'Its topics and times were worked out again.' }),
     onSettled: settle
   })
 
@@ -171,7 +171,21 @@ export function useOptimisticMemoryActions() {
     onSettled: settle
   })
 
-  return useMemo(() => ({ update, remove, move, setState }), [update, remove, move, setState])
+  const setActUntil = useMutation({
+    mutationFn: ({ id, until }: { id: number; until: string | null }) => api.memories.setActUntil(id, until),
+    onMutate: async ({ id, until }) => {
+      const snap = await snapshot()
+      patchLists((list) => list.map((m) => (m.id === id ? ({ ...m, act_until: until } as Memory) : m)))
+      return snap
+    },
+    onError: (e, _v, snap) => {
+      restore(snap)
+      toast.error("Couldn't change that memory", { description: errorMessage(e) })
+    },
+    onSettled: settle
+  })
+
+  return useMemo(() => ({ update, remove, move, setState, setActUntil }), [update, remove, move, setState, setActUntil])
 }
 
 function scopeName(scope: string | undefined): string {

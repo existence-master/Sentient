@@ -43,6 +43,7 @@ from pydantic import ValidationError
 from sentient import paths
 from sentient.agent import (
     chat_summary,
+    connect_offer,
     dry_run,
     fastpath,
     findings,
@@ -58,6 +59,7 @@ from sentient.agent import incognito as incognito_outputs
 from sentient.agent import undo as undo_rules
 from sentient.agent.approvals import ApprovalBroker
 from sentient.agent.chat_rules import WAIT_S, pending_asks, standing_text
+from sentient.agent.patience import Patience
 from sentient.agent.prompt import build_system_prompt, frame_api_request, mark_outside
 from sentient.agent.sources import AnswerSources
 from sentient.agent.toolselect import ToolSelector, is_local_model, tools_of_last_turn
@@ -1024,6 +1026,7 @@ class Agent:
             tool_names=[t.name for t in self.registry.tools()],
             read_only_apps=self._read_only_apps(),
             mark_outside_content=self.config.chat.mark_outside_content,
+            tz=resolve_tz(self.config.assistant.timezone),
         )
         if session and (earlier := await self._earlier(session)):
             prompt += "\n\n## Earlier in this conversation\n" + earlier
@@ -1092,6 +1095,7 @@ class Agent:
         budget: Budget | None = None,
         repeat_nudge: bool = False,
         repeat_hint: str = "",
+        patience: Patience | None = None,
         fallback: bool = False,
         interrupt: Callable[[], bool] | None = None,
         skill_tools: bool = False,
@@ -1117,6 +1121,7 @@ class Agent:
         Loop breaker (``tools.repeated_call_limit``): when the same tool with the same arguments gets
         the same result that many times, the loop ends with ``result.stopped_by_repeat`` (and ``error``).
         With ``repeat_hint`` (helpers) the model is told that once first, with the tool's ``{name}`` filled in.
+        ``patience`` (task runs, background helpers): a model that can't be reached is waited for, not an error.
         With ``repeat_nudge`` (chat) the model is first told once to try something else, and a stop ends
         the turn with a plain reply instead of an error. Yields everything except ``Done``.
 
@@ -1219,6 +1224,14 @@ class Agent:
                                         cost_usd=getattr(chunk, "cost", None),
                                     )
             except ProviderError as exc:
+                if patience is not None:  # the same call again, as if never made (#669)
+                    if budget is not None:
+                        budget.steps -= 1  # before the wait: the run is saved, and may be stopped, in the middle of it
+                    if await patience.helps(exc):
+                        round_no -= 1
+                        continue
+                    if budget is not None:
+                        budget.steps += 1
                 if tools and not tools_disabled and not text_acc and not think_acc and is_tool_format_error(exc):
                     # degrade instead of failing the whole turn: answer without tools
                     log.warning("model rejected tool calling (%s); retrying without tools", exc)
@@ -1243,6 +1256,8 @@ class Agent:
                 result.error = str(exc)
                 yield Error(message=str(exc), recoverable=False, code=getattr(exc, "code", None), **ev)
                 return
+            if patience is not None:
+                await patience.answered()
             result.thinking += think_acc
             ctx.result_limit = result.tool_result_limit  # a tool returning a part sizes it to fit (#336)
             if call_nudge is not None and messages and messages[-1] is call_nudge:
@@ -2408,6 +2423,12 @@ class Agent:
             system, sources, notes = await self._system_prompt_with_sources(
                 user_text, channel, session, memory_allowed=memory_allowed
             )
+            # an app this message needs that isn't connected: the model says so, and a card offers it (#668)
+            offer: list[str] = []
+            offers = getattr(self.app, "connect_offers", None)
+            if offers is not None and not from_app and (ids := await offers.find(user_text)):
+                offer = await offers.fresh(ids, session_id) if channel == "desktop" else []
+                system += "\n\n" + connect_offer.prompt_note(offers.names(offer or ids), card=bool(offer))
             history = await self.store.recent_messages(session_id, self.config.chat.history_window)
             waiting = await self._waiting_turns(session_id, session, history)
             convo = self.mark_outside_messages(history_to_openai([*waiting, *history], api_turn=bool(api_source)))
@@ -2584,6 +2605,8 @@ class Agent:
                     session_id, "assistant", result.text, thinking=result.thinking or None, memory_sources=memory_sources,
                     sources=used.items(), checks=checks,
                 )
+                if offer:
+                    await offers.note(session_id, offer)
                 yield Done(
                     content=result.text, message_id=message_id, memory_sources=memory_sources, sources=used.items(),
                     checks=checks, **ev,

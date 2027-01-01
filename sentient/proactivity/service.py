@@ -56,6 +56,7 @@ except ImportError:  # pragma: no cover
 
 from sentient.integrations import redact
 from sentient.llm.provider import parse_json_loose
+from sentient.memory import act_until
 from sentient.proactivity import errands, followups, prompts, timing
 from sentient.proactivity.brief import BriefPlugin, DailyBrief
 from sentient.proactivity.prefilter import (
@@ -1097,7 +1098,10 @@ class ProactiveEngine(Service):
             entry: dict[str, Any] = {"query": question}
             if mem is not None:
                 with contextlib.suppress(Exception):
-                    entry["memories"] = [f["content"] for f in await mem.recall(question, top_k=5)]
+                    entry["memories"] = [
+                        f["content"] + act_until.note(f, resolve_tz(self.app.config.assistant.timezone))
+                        for f in await mem.recall(question, top_k=5, for_action=True)  # not what is over (#651)
+                    ]
                 with contextlib.suppress(Exception):
                     hits = await mem.episodic.search(question, limit=3)
                     entry["past_conversations"] = [
@@ -2148,7 +2152,14 @@ class ProactiveEngine(Service):
                     {"fact": f["content"], "expires_at": f["expires_at"]}
                     for f in await self.app.memory.expiring_soon(timedelta(days=1))
                 ][:8]
-        if not (upcoming or attention or expiring):
+        over_soon = []
+        if self.app.memory is not None:
+            with contextlib.suppress(Exception):
+                over_soon = [
+                    {"fact": f["content"], "act_until": f["act_until"]}
+                    for f in await self.app.memory.over_soon(timedelta(days=1))
+                ][:8]
+        if not (upcoming or attention or expiring or over_soon):
             return None
         recent_desc = await self._recent_descriptions(now)
         situation: dict[str, Any] = {
@@ -2156,6 +2167,7 @@ class ProactiveEngine(Service):
             "upcoming_events_next_12h": upcoming,
             "tasks_needing_attention": attention,
             "short_term_memories_expiring_within_24h": expiring,
+            "memories_to_act_on_within_24h": over_soon,
             "suggestions_already_made_last_24h": recent_desc,
             "user_preferences": await self.preference_scores(),
         }

@@ -310,7 +310,7 @@ async def get_memory(request: Request, memory_id: int):
 @router.patch("/{memory_id}")
 async def move_memory(request: Request, memory_id: int, body: dict):
     """Move a memory to another scope (#155): ``{scope}``; or say it isn't right or is (#152): ``{state:
-    "disputed"|"current"}``."""
+    "disputed"|"current"}``; or until when to act on it (#651): ``{act_until: time|null}``."""
     mem = _memory(request)
     if "state" in body:
         try:
@@ -319,6 +319,13 @@ async def move_memory(request: Request, memory_id: int, body: dict):
             raise HTTPException(404, f"memory {memory_id} not found") from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+    if "act_until" in body:
+        try:
+            return await mem.set_act_until(memory_id, body["act_until"])
+        except KeyError as exc:
+            raise HTTPException(404, f"memory {memory_id} not found") from exc
+        except (ValueError, OverflowError) as exc:
+            raise HTTPException(400, "act_until is not a date and time") from exc
     scope = memory_scopes.normalize(body.get("scope"))
     if not scope:
         raise HTTPException(400, "scope is required")

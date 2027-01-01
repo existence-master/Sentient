@@ -74,6 +74,7 @@ import type {
   ClarificationAnswer,
   ConfigPatchResponse,
   ConnectionAccess,
+  ConnectOffer,
   ConnectResponse,
   DeepPartial,
   DictateResult,
@@ -543,6 +544,12 @@ export const api = {
     search: (q: string) => http.get<MessageSearchHit[]>('/api/sessions/search', { query: { q } })
   },
 
+  /** Apps the last reply of a chat offers to connect (#668). `never`: chats stop offering this app. */
+  connectOffer: {
+    get: (sessionId: string) => http.get<ConnectOffer[]>(`/api/sessions/${enc(sessionId)}/connect-offer`),
+    never: (id: string) => http.post<{ ok: boolean }>(`/api/integrations/${enc(id)}/never-offer`)
+  },
+
   /** "Make this a rule?" cards from what was said in a chat (#130). Only `decide` creates a rule. */
   ruleProposals: {
     list: (sessionId: string) => http.get<RuleProposal[]>(`/api/sessions/${enc(sessionId)}/rule-proposals`),
@@ -816,6 +823,8 @@ export const api = {
     get: (id: number) => http.get<Memory>(`/api/memories/${id}`),
     /** #152: the user says a memory isn't right (`disputed`, kept out of chats and tasks) or is (`current`). */
     setState: (id: number, state: 'current' | 'disputed') => http.patch<Memory>(`/api/memories/${id}`, { state }),
+    /** #651: until when suggestions and tasks may act on it; `null`: no end. */
+    setActUntil: (id: number, act_until: string | null) => http.patch<Memory>(`/api/memories/${id}`, { act_until }),
     resetScope: (scope: string) => http.delete<{ deleted: number }>(`/api/memories/scope/${enc(scope)}`),
     update: (id: number, content: string) => http.put<Memory>(`/api/memories/${id}`, { content }),
     /** `cleanup_pending`: deleted, but some of what came from it is removed by the next hourly upkeep (#534). */

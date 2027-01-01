@@ -32,6 +32,7 @@ from sentient.agent import incognito as incognito_outputs
 from sentient.agent import selections
 from sentient.agent.approvals import ApprovalBroker
 from sentient.agent.chat_rules import ChatRules
+from sentient.agent.connect_offer import ConnectOffers
 from sentient.agent.grants import GrantStore
 from sentient.agent.incognito import IncognitoSweeper
 from sentient.agent.loop import Agent
@@ -118,6 +119,7 @@ class SentientApp:
         self.approvals.read_only_source = lambda: self.config.integrations.read_only
         # "never" rules and the write tools of Read only connections are hidden from the model (ADR 0016)
         self.registry.set_blocked(self.approvals.is_hidden)
+        self.connect_offers = ConnectOffers(self)  # "what's on my calendar?" before a calendar is connected (#668)
         self.chat_rules = ChatRules(self)  # "never delete my emails" in chat -> a proposed rule (#130)
         # how wide a yes to an approval request is: this task, a while, or an Allow rule (#139)
         self.approvals.grants = GrantStore(self)

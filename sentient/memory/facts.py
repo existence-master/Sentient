@@ -33,13 +33,13 @@ import unicodedata
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
 from sentient.config.schema import SentientConfig
 from sentient.llm.provider import LLMProvider, ModelRefused
-from sentient.memory import origins, prompts
+from sentient.memory import act_until, origins, prompts
 from sentient.memory import review as reviews
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.episodic import EpisodicMemory
@@ -100,7 +100,7 @@ _BARE_USER_POSSESSIVE_RE = re.compile(r"(^\s*|[,;:(]\s*)user['\u2019]s\b", re.IG
 _TAUTOLOGY_RE = re.compile(r"^\s*(?P<n>[\w .'-]+?)['\u2019]s name is (?P=n)\s*\.?\s*$", re.IGNORECASE)
 
 MEMORY_COLUMNS = (
-    "id, content, source, topics, memory_type, created_at, updated_at, expires_at, previous_content, status, review,"
+    "id, content, source, topics, memory_type, created_at, updated_at, expires_at, act_until, previous_content, status, review,"
     " scope, confidence, state, superseded_by, source_ref"
 )
 KEPT_APART_META = "memory.kept_apart"  # pairs the user split again after the tidy-up merged them (#353)
@@ -1056,6 +1056,7 @@ def _row_to_memory(r: Any, similarity: float | None = None) -> dict:
         "created_at": r["created_at"],
         "updated_at": r["updated_at"],
         "expires_at": r["expires_at"],
+        "act_until": r["act_until"] if "act_until" in r.keys() else None,  # noqa: SIM118
         "previous_content": r["previous_content"] if "previous_content" in r.keys() else None,  # noqa: SIM118 - sqlite Row, where `in row` checks values
         "status": r["status"] if "status" in r.keys() else "active",  # noqa: SIM118
         "review": reviews.load(r["review"]) if "review" in r.keys() else None,  # noqa: SIM118
@@ -1217,7 +1218,7 @@ class FactMemory:
 
     async def _search(
         self, query: str, k: int, min_sim: float, source: str | None = None, scopes: list[str] | None = None,
-        current_only: bool = True,
+        current_only: bool = True, for_action: bool = False,
     ) -> list[dict]:
         """Hybrid recall: vector neighbours plus FTS5 keyword matches, ranked by
         ``similarity + keyword_weight * share of query words present``. Embedding models
@@ -1264,7 +1265,7 @@ class FactMemory:
         qset = set(tokens)
         scored = []
         for r in rows:
-            if r["expires_at"] and r["expires_at"] < now:
+            if (r["expires_at"] and r["expires_at"] < now) or (for_action and act_until.passed(dict(r))):
                 continue
             sim = sims[int(r["id"])]
             share = len(qset & set(keyword_tokens(r["content"], None))) / len(qset) if qset and weight > 0 else 0.0
@@ -1286,17 +1287,19 @@ class FactMemory:
         track: bool = True,
         scopes: list[str] | None = None,
         current_only: bool = True,
+        for_action: bool = False,
     ) -> list[dict]:
         """Relevant facts for ``query``. ``track`` counts the recall (dreaming promotes
         short-term facts that keep being recalled); internal lookups pass False. ``scopes``: only facts in these
         scopes (``memory.scopes.recall_scopes``: a chat's scope plus always); None reads every scope.
-        ``current_only``: only current memories (#152), as prompts get; dedup also sees disputed ones."""
+        ``current_only``: only current memories (#152), as prompts get; dedup also sees disputed ones.
+        ``for_action``: leave out what is over (#651), for work that acts on memories by itself."""
         top_k = top_k if top_k is not None else self.config.memory.facts_top_k
         min_sim = min_similarity if min_similarity is not None else self.config.memory.min_similarity
         if top_k <= 0 or not query.strip():
             return []
         try:
-            out = await self._search(query, top_k, min_sim, source, scopes, current_only)
+            out = await self._search(query, top_k, min_sim, source, scopes, current_only, for_action)
         except Exception as exc:
             log.warning("memory recall skipped: %s", exc)
             return []
@@ -1353,8 +1356,8 @@ class FactMemory:
         row = await self.store.fetchone("SELECT content, status FROM facts WHERE id = ?", (fid,))
         prev = row["content"] if row else None
         await self.store.execute(
-            "UPDATE facts SET content = ?, topics = ?, memory_type = ?, expires_at = ?, updated_at = ?,"
-            " previous_content = ?, embedding_model = ? WHERE id = ?",
+            "UPDATE facts SET content = ?, topics = ?, memory_type = ?, expires_at = ?, act_until = NULL,"
+            " updated_at = ?, previous_content = ?, embedding_model = ? WHERE id = ?",
             (
                 content, json.dumps(topics), memory_type, expires_for(memory_type, duration), now_iso(),
                 prev, self.llm.model_for("embedding"), fid,
@@ -1362,6 +1365,58 @@ class FactMemory:
         )
         if row is None or row["status"] == "active":  # a held fact stays out of the vector index until approved
             await self.vec.upsert(fid, vec)
+
+    def _tz(self) -> tzinfo:
+        from sentient.tools.builtin.time_tool import resolve_tz
+
+        return resolve_tz(self.config.assistant.timezone) or UTC
+
+    async def _note_end(self, fid: int) -> None:
+        """Work out until when a new or changed memory is something to act on (#651). Files and imports are left out:
+        their "Friday" was written some other week."""
+        row = await self.store.fetchone("SELECT content, source, updated_at FROM facts WHERE id = ?", (fid,))
+        if row is None or str(row["source"]).partition(":")[0] in {"file", "import"}:
+            return
+        text, now, tz = row["content"], datetime.now(UTC), self._tz()
+        if not act_until.worth_asking(text):
+            return
+        try:
+            asked = act_until.messages(text, self.config.assistant.user_name, now.astimezone(tz))
+            until = act_until.parse_answer(await self.llm.complete_json("fast", asked), text, now, tz)
+        except Exception as exc:
+            log.warning("no time to act on a memory until: %s", exc)
+            return
+        if until is not None:
+            # not when anything changed while the model thought: also the user saying there is no end, and new words
+            # given while it was approved (those come before the new ``updated_at``). One that was replaced needs no
+            # time, and its ``updated_at`` stands still, so it couldn't show what the user said meanwhile
+            await self._write_end(
+                fid, until, "updated_at = ? AND content = ? AND act_until IS NULL AND COALESCE(state, '') != 'superseded'",
+                [row["updated_at"], text],
+            )
+
+    async def _write_end(self, fid: int, until: str | None, where: str, params: list) -> None:
+        """It is kept for at least a day after that time: gone before it would be no use. ``updated_at`` changes with
+        it, so a merge that read the memory before sees that it is another one now."""
+        keep = (datetime.fromisoformat(until) + timedelta(days=1)).isoformat() if until else None
+        await self.store.execute(
+            "UPDATE facts SET act_until = ?, expires_at = CASE WHEN expires_at < ? THEN ? ELSE expires_at END,"
+            " updated_at = CASE WHEN state = 'superseded' THEN updated_at ELSE ? END"
+            f" WHERE id = ? AND {where}", (until, keep, keep, now_iso(), fid, *params),
+        )
+
+    async def set_act_until(self, fid: int, value: Any) -> dict:
+        """The user says until when to act on a memory; None: no end. KeyError when it doesn't exist, ValueError when
+        ``value`` isn't a time."""
+        until = act_until.normalize(value, self._tz())
+        row = await self.store.fetchone("SELECT content FROM facts WHERE id = ?", (fid,))
+        if row is None:
+            raise KeyError(fid)
+        await self._write_end(fid, until, "1", [])
+        self.publish("UPDATE", fid, row["content"], reason="act_until")
+        fact = await self.get_fact(fid)
+        assert fact is not None
+        return fact
 
     async def analyze(self, text: str) -> tuple[list[str], str, str | None]:
         """v2 fact analysis: topics, long/short-term and duration for one fact."""
@@ -1532,6 +1587,16 @@ class FactMemory:
         gone = set(ids)
         remaining = [(int(r["id"]), str(r["content"])) for r in rows if int(r["id"]) not in gone]
         return origins.Erased(texts, remaining, self.config.assistant.user_name)
+
+    async def over_since(self, since: str, now: str) -> origins.Erased | None:
+        """What the memories say whose time to act on them passed in between (#651), for the files that go into every
+        prompt: a line there can't say that it is over. None when there are none."""
+        over = await self.store.fetchall(
+            f"SELECT id, content, act_until, updated_at FROM facts WHERE {IN_USE} AND act_until <= ?", (now,))
+        # also one whose time was set since then, to a time before it: it was never cleaned up
+        new = [r["content"] for r in over if r["act_until"] > since or r["updated_at"] >= since]
+        # one that was over before keeps no line in either
+        return await self._erased(new, [int(r["id"]) for r in over]) if new else None
 
     async def _note_summary_vecs(self, pending: int, vec_ids: list) -> None:
         """Merge summary vector row IDs into a pending erase's payload (#462), so a retry can still reach the
@@ -2015,6 +2080,8 @@ class FactMemory:
                 )
             # learned here too: forgetting one of its sources keeps it while another still backs it (#153)
             await self.link_sources(fid, [source, *others], refs=refs)
+            if use_llm and result["action"] != "SKIP":
+                await self._note_end(fid)
         if result["action"] == "ADD":
             result["scope"] = scope
         if notify and result["action"] in {"ADD", "UPDATE", "DELETE"}:
@@ -2258,6 +2325,8 @@ class FactMemory:
         )
         [vec] = await self._embed([content])
         await self._update(fid, content, vec, topics, memory_type, duration)
+        if use_llm:
+            await self._note_end(fid)
         # the user wrote it: as sure as it gets, and current (#152)
         await self.store.execute(
             "UPDATE facts SET confidence = 1.0, state = 'current', superseded_by = NULL WHERE id = ?", (fid,)
@@ -2529,8 +2598,18 @@ class FactMemory:
         now = datetime.now(UTC)
         rows = await self.store.fetchall(
             f"SELECT {MEMORY_COLUMNS} FROM facts WHERE {ACTIVE} AND expires_at IS NOT NULL AND expires_at > ?"
-            " AND expires_at <= ? ORDER BY expires_at",
-            (now.isoformat(), (now + within).isoformat()),
+            " AND expires_at <= ? AND (act_until IS NULL OR act_until > ?) ORDER BY expires_at",
+            (now.isoformat(), (now + within).isoformat(), now.isoformat()),
+        )
+        return [_row_to_memory(r) for r in rows]
+
+    async def over_soon(self, within: timedelta = timedelta(days=1)) -> list[dict]:
+        """Memories to act on that are over soon (#651)."""
+        now = datetime.now(UTC)
+        rows = await self.store.fetchall(
+            f"SELECT {MEMORY_COLUMNS} FROM facts WHERE {IN_USE} AND act_until > ? AND act_until <= ?"
+            " AND (expires_at IS NULL OR expires_at > ?) ORDER BY act_until",
+            (now.isoformat(), (now + within).isoformat(), now.isoformat()),
         )
         return [_row_to_memory(r) for r in rows]
 
@@ -2654,10 +2733,11 @@ class FactMemory:
         if text != row["content"]:
             topics, memory_type, duration = await self.analyze(text)
             await self.store.execute(
-                "UPDATE facts SET content = ?, previous_content = ?, topics = ?, memory_type = ?, expires_at = ?"
-                " WHERE id = ?",
+                "UPDATE facts SET content = ?, previous_content = ?, topics = ?, memory_type = ?, expires_at = ?,"
+                " act_until = NULL WHERE id = ?",
                 (text, row["content"], json.dumps(topics), memory_type, expires_for(memory_type, duration), fid),
             )
+            await self._note_end(fid)
         await self.store.execute(  # the user looked at it and said yes: surer (#152)
             "UPDATE facts SET status = 'active', updated_at = ?, embedding_model = ?, confidence = MAX(confidence, 0.9)"
             " WHERE id = ?",
@@ -2759,6 +2839,7 @@ class FactMemory:
         long_term = any(r["memory_type"] == "long-term" for r in group)
         expiries = [r["expires_at"] for r in group if r["expires_at"]]
         expires = None if long_term or not expiries else max(expiries)
+        until = max((r["act_until"] for r in group if r["act_until"]), default=None)
         prev = keep["content"] if keep["content"] != content else keep["previous_content"]
         [vec] = await self._embed([content])
         async with self.changing:  # from the copies for the diary until the folded ones are gone
@@ -2771,12 +2852,12 @@ class FactMemory:
             change = await self.dream_changes.begin(dream_id, "merged", keep_id, [i for i in ids[1:] if i in rows], before)
             ts = now_iso()
             await self.store.execute(  # recalls are added up here: one can come in while the new text is embedded
-                "UPDATE facts SET content = ?, topics = ?, memory_type = ?, expires_at = ?, updated_at = ?,"
+                "UPDATE facts SET content = ?, topics = ?, memory_type = ?, expires_at = ?, act_until = ?, updated_at = ?,"
                 f" previous_content = ?, recall_count = (SELECT SUM(COALESCE(recall_count, 0)) FROM facts WHERE id IN ({marks})),"
                 " recall_keys = (SELECT json_group_array(value) FROM (SELECT DISTINCT k.value FROM facts f,"
                 f" json_each(f.recall_keys) k WHERE f.id IN ({marks}) LIMIT ?)), embedding_model = ? WHERE id = ?",
                 (
-                    content, json.dumps(topics), "long-term" if long_term else "short-term", expires, ts,
+                    content, json.dumps(topics), "long-term" if long_term else "short-term", expires, until, ts,
                     prev, *ids, *ids, MAX_RECALL_KEYS, self.llm.model_for("embedding"), keep_id,
                 ),
             )

@@ -145,7 +145,7 @@ Instructions:
 
 HEARTBEAT_SYSTEM = """You are the periodic heartbeat of a personal assistant. Nothing triggered you: you are checking in on the user's situation to see whether one proactive suggestion is worth interrupting them for right now.
 
-You receive the user's local time and time of day, upcoming calendar events, tasks that need attention (waiting for approval, needing answers, or failed), short-term memories that are about to expire, suggestions already made recently, the user's feedback scores per suggestion type, and sometimes notes about the user (about_the_user).
+You receive the user's local time and time of day, upcoming calendar events, tasks that need attention (waiting for approval, needing answers, or failed), short-term memories that are about to expire, memories about something that is over within a day, suggestions already made recently, the user's feedback scores per suggestion type, and sometimes notes about the user (about_the_user).
 
 Rules:
 - Default to silence. If nothing is clearly worth an interruption right now, reply with exactly: NO_REPLY

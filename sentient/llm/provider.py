@@ -21,7 +21,7 @@ from typing import Any, Protocol
 from sentient import secrets
 from sentient.config.schema import ProviderConfig, SentientConfig
 from sentient.llm.chatgpt import ChatGPTError
-from sentient.llm.errors import is_tool_support_error, plain_error
+from sentient.llm.errors import Wait, is_tool_support_error, plain_error, waiting_helps
 from sentient.llm.jobs import ModelJobs
 from sentient.llm.locality import billing, current_source, local_only_message, runs_here
 from sentient.llm.responses import ResponsesError
@@ -30,7 +30,15 @@ log = logging.getLogger(__name__)
 
 
 class ProviderError(RuntimeError):
-    pass
+    """``wait``: whether the same call may well work later (#669), and ``waits_for`` what for, in words
+    (``llm/errors.waiting_helps``)."""
+
+    wait: Wait = None
+    waits_for: str = ""
+
+    def waiting(self, helps: tuple[Wait, str]) -> ProviderError:
+        self.wait, self.waits_for = helps
+        return self
 
 
 class PlainProviderError(ProviderError):
@@ -365,6 +373,7 @@ class LiteLLMProvider:
         litellm.drop_params = True
         litellm.suppress_debug_info = True
         errors: list[Exception] = []
+        wait: tuple[Wait, str] = (None, "")
         override = model
         for model in self._chain(role, override):
             emitted = False
@@ -447,16 +456,18 @@ class LiteLLMProvider:
             except Exception as exc:
                 failure = _failure(exc, model)
                 errors.append(failure)
+                helps = waiting_helps(exc, model)
+                wait = helps if helps[0] else wait
                 log.warning("model %s failed for role %s: %s", model, role, exc)
                 if emitted:
                     # part of a reply already reached the user; switching models would duplicate it
                     if isinstance(failure, PlainProviderError):
-                        raise ProviderFailed(str(failure)) from exc
-                    raise ProviderError(f"{model} stopped mid-reply: {exc}") from exc
+                        raise ProviderFailed(str(failure)).waiting(helps) from exc
+                    raise ProviderError(f"{model} stopped mid-reply: {exc}").waiting(helps) from exc
                 if isinstance(exc, Stopped):
                     raise
                 continue
-        raise _all_failed(role, errors)
+        raise _all_failed(role, errors).waiting(wait)  # when waiting helps one of them, it helps the run
 
     # ------------------------------------------------------------------ ChatGPT plan (Responses API shim)
     async def _chatgpt_stream(

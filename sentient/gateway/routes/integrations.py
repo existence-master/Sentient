@@ -189,6 +189,16 @@ async def get_integration(request: Request, integration_id: str):
         raise HTTPException(404, f"unknown integration {integration_id}") from exc
 
 
+@router.post("/{integration_id}/never-offer")
+async def never_offer(request: Request, integration_id: str):
+    """Chats never offer to connect this app again (#668). It can still be connected under Integrations."""
+    try:
+        await get_core(request).connect_offers.forget(integration_id)
+    except KeyError as exc:
+        raise HTTPException(404, f"unknown integration {integration_id}") from exc
+    return {"ok": True}
+
+
 @router.post("/{integration_id}/connect")
 async def connect(request: Request, integration_id: str, body: ConnectBody | None = None):
     try:

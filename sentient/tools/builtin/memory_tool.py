@@ -11,10 +11,11 @@ import json
 import logging
 import re
 
-from sentient.memory import review
+from sentient.memory import act_until, review
 from sentient.memory import scopes as memory_scopes
 from sentient.memory.episodic import EpisodicMemory
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
+from sentient.tools.builtin.time_tool import resolve_tz
 from sentient.tools.rules import API_SOURCE, OTHER_ROLE, brings_untrusted, group_source
 
 log = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ async def memory_recall(ctx: ToolContext, query: str, limit: int = 8, everywhere
         query, top_k=limit, scopes=None if everywhere else memory_scopes.recall_scopes(scope)
     )
     return [
-        {"id": f["id"], "fact": f["content"], "topics": f["topics"], "similarity": f["similarity"]}
+        {"id": f["id"], "fact": f["content"] + act_until.note(f, resolve_tz(ctx.config.assistant.timezone)), "topics": f["topics"], "similarity": f["similarity"]}
         | ({"kept_for": memory_scopes.label(f.get("scope"))} if scope and f.get("scope") not in (scope, memory_scopes.ALWAYS) else {})
         for f in facts
     ]
@@ -224,7 +225,7 @@ async def memory_search_by_source(ctx: ToolContext, query: str, source: str, lim
         return []
     scopes = memory_scopes.recall_scopes(await memory_scopes.for_context(ctx))
     facts = await ctx.memory.search_by_source(query, source, top_k=limit, scopes=scopes)
-    return [{"id": f["id"], "fact": f["content"], "similarity": f["similarity"]} for f in facts]
+    return [{"id": f["id"], "fact": f["content"] + act_until.note(f, resolve_tz(ctx.config.assistant.timezone)), "similarity": f["similarity"]} for f in facts]
 
 
 @tool("memory_search_history", risk=Risk.read)

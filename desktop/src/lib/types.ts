@@ -300,6 +300,16 @@ export interface RuleProposalTarget {
   label: string
 }
 
+/** An app a reply needed that isn't connected (docs/API.md section 2, #668). */
+export interface ConnectOffer {
+  id: string
+  display_name: string
+  icon: string
+  connected: boolean
+  /** What it is offered for ("calendar", "email"...): another connected app with the same need stands in for it. */
+  need: string
+}
+
 /** "Make this a rule?" from something the user said in a chat (docs/API.md section 2, #130). */
 export interface RuleProposal {
   id: string
@@ -2417,6 +2427,8 @@ export interface Memory {
   created_at: ISODate
   updated_at: ISODate
   expires_at: ISODate | null
+  /** #651: after this it is still true, but suggestions and tasks leave it out. */
+  act_until?: ISODate | null
   /** Present on semantic search results (`q`). */
   similarity?: number
   /** Listed memories are always `active`; `pending` ones are only in the review inbox. */
