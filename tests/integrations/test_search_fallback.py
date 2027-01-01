@@ -97,14 +97,24 @@ async def test_others_are_asked_one_at_a_time_and_named(app, ctx, engines):
     answers, asked = engines
     answers |= {"brave": RuntimeError("DNSError: secret words"), "mojeek": [{"title": "Ad", "href": "/go/v1/x", "body": ""}], "startpage": HIT}
     res = await app.registry.get("web_search").call(ctx, {"query": "secret words"})
-    assert asked == ["duckduckgo", "brave", "mojeek", "startpage"]  # Bing was never needed
+    assert asked == ["duckduckgo", "brave", "mojeek", "startpage"]
     assert res["provider"] == "startpage" and res["results"] == ROWS
     assert res["note"] == "DuckDuckGo had no answer, so this is from Startpage."
 
 
+async def test_an_engine_the_library_switched_off_is_left_out(app, ctx, engines, monkeypatch):
+    """ddgs takes an engine it doesn't have as "choose yourself", and would ask ones we never named."""
+    from ddgs.engines import ENGINES
+
+    assert set(search.KEYLESS) <= set(ENGINES["text"])  # the version we ship has them all
+    monkeypatch.delitem(ENGINES["text"], "mojeek")
+    await app.registry.get("web_search").call(ctx, {"query": "x"})
+    assert engines[1] == ["duckduckgo", "brave", "startpage"]
+
+
 async def test_nobody_found_anything(app, ctx, engines):
     res = await app.registry.get("web_search").call(ctx, {"query": "x"})
-    assert engines[1] == list(search.KEYLESS) and res["results"] == [] and res["note"].startswith("No results found.")
+    assert engines[1] == list(search.KEYLESS) and res["results"] == [] and "limiting this computer" in res["note"]
 
 
 async def test_no_engine_can_be_reached(app, ctx, engines):

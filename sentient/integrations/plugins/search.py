@@ -25,14 +25,17 @@ def google_cse_url(base_url: str, params: dict) -> httpx.URL:
 
 # Who a search without a key goes to: the next one only when those before it had no answer (#656). Named here because
 # ddgs asks up to eleven when it may choose. docs/PRIVACY.md lists the same names.
-KEYLESS = {"duckduckgo": "DuckDuckGo", "brave": "Brave", "mojeek": "Mojeek", "startpage": "Startpage", "bing": "Bing"}
+KEYLESS = {"duckduckgo": "DuckDuckGo", "brave": "Brave", "mojeek": "Mojeek", "startpage": "Startpage"}
 
 
 def _keyless_sync(query: str, n: int, region: str) -> tuple[str, list[dict]]:
     from ddgs import DDGS
+    from ddgs.engines import ENGINES
 
     reached = False
     for engine in KEYLESS:
+        if engine not in ENGINES["text"]:  # switched off in this version: asked for it, ddgs would choose by itself
+            continue
         try:
             found = DDGS().text(query, region=region, safesearch="moderate", max_results=n, backend=engine) or []
         except Exception as exc:  # ddgs raises when nothing is found too
@@ -156,7 +159,7 @@ async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict
         note = _failure(provider, exc)
         if provider == "searxng":  # someone who runs their own search didn't agree to send it anywhere else
             raise IntegrationError(note) from None
-    if results is None:
+    if keyless := results is None:
         provider, results = await keyless_search(query, n)
         if note:
             note += f" Used {KEYLESS[provider]} instead."
@@ -166,7 +169,10 @@ async def web_search(ctx: ToolContext, query: str, max_results: int = 8) -> dict
     if note:
         out["note"] = note
     if not results:
-        out["note"] = (note + " " if note else "") + "No results found. Try different words."
+        out["note"] = (note + " " if note else "") + "No results found. Try different words." + (
+            # they answer the same way when one computer searched a lot
+            " If nothing at all comes up, the search engines may be limiting this computer: try again in a few minutes."
+            if keyless else "")
     return out
 
 
@@ -175,7 +181,7 @@ class SearchPlugin(IntegrationPlugin):
     display_name = "Internet Search"
     description = (
         "Searches the web for real-time, factual information on any topic. Works out of the box with "
-        "DuckDuckGo (or Brave, Mojeek, Startpage or Bing when it has no answer) and needs no account or key. You can switch to You.com (also works without a key), Brave "
+        "DuckDuckGo (or Brave, Mojeek or Startpage when it has no answer) and needs no account or key. You can switch to You.com (also works without a key), Brave "
         "Search, Google Custom Search or your own SearXNG server in Settings."
     )
     category = "knowledge"
