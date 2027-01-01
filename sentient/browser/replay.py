@@ -147,6 +147,7 @@ class Replay:
         self.values, self.defaults = values_for(script, inputs)
         self.steps = script["steps"]
         self.downloads: dict[str, list] = {}
+        self.clicked = False  # a button was clicked or Enter pressed: it may have sent something, whatever it says
         self.next_call: dict | None = None  # the arguments that go on after a stop
         self.asks_for: tuple | None = None  # what the user has to allow first: ("click" or "press <key>", identity(...))
 
@@ -168,7 +169,8 @@ class Replay:
                 except BrowserError as exc:  # an option that is gone, an address that can't be opened
                     await self._gone(number, str(exc).rstrip("."))
         except _Stop as stop:
-            return {**stop.result, **self.downloads}
+            # first, so that it is still there when a long result is cut short
+            return {**({"already_clicked": True} if self.clicked else {}), **stop.result, **self.downloads}
         page = await self.service.snapshot(self.ctx)
         self._collect(page)
         out = {"done": True, "steps": total, "url": page["url"], "page": page["text"]}
@@ -227,6 +229,7 @@ class Replay:
                 await self._gone(number, "it was there a moment ago and isn't any more")
             self.asks_for = ("click", identity(page["url"], now))
             await self._pause(number, f'browser_click with ref "{now["ref"]}"', page)
+        self.clicked = self.clicked or el.get("role") != "link"
         self._check(await self.service.click(self.ctx, el["ref"], turns=self.turns), number)
 
     async def _type(self, step: dict, number: int, el: dict) -> None:
@@ -252,6 +255,7 @@ class Replay:
             snap = await self.service.snapshot(self.ctx)
             self.asks_for = (f"press {key}", identity(snap["url"], await self.service.focused_now(self.ctx)))
             await self._pause(number, f'browser_press with key "{key}"', snap)
+        self.clicked = self.clicked or key == "Enter"
         self._check(await self.service.press(self.ctx, key, turns=self.turns if el is not None else None), number)
 
     async def _signed_in(self, step: dict, number: int) -> None:

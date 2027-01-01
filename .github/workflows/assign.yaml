@@ -15,7 +15,7 @@ jobs:
     # trailing space or line break), so other comments never queue here and can't push a waiting command out.
     if: >-
       github.event.issue.pull_request == null &&
-      contains(fromJSON('["/assign", "/assign ", "/assign\n", "/assign\r\n", "/unassign", "/unassign ", "/unassign\n", "/unassign\r\n"]'), github.event.comment.body)
+      contains(fromJSON('["/assign", "/assign ", "/assign\n", "/assign\r\n", "/unassign", "/unassign ", "/unassign\n", "/unassign\r\n", "C:/Program Files/Git/assign", "C:/Program Files/Git/assign\n", "C:/Program Files/Git/unassign", "C:/Program Files/Git/unassign\n"]'), github.event.comment.body)
     # Per job, so only runs that pass the condition above share the queue.
     concurrency:
       group: claim-${{ github.event.issue.number }}

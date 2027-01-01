@@ -47,6 +47,23 @@ INDEX = """<!doctype html><html><head><title>Test Shop</title></head><body>
 
 PAGES = {
     "index.html": INDEX,
+    "widgets.html": """<!doctype html>
+  <iframe srcdoc="<button onclick='this.textContent = &quot;Frame clicked&quot;'>Frame</button>
+                  <input aria-label='Card number' autocomplete='cc-number'>"></iframe>
+  <div id="widget"></div>
+  <script>
+    const root = document.querySelector('#widget').attachShadow({mode: 'open'});
+    root.innerHTML = '<button>Shadow</button>';
+    root.querySelector('button').onclick = e => e.target.textContent = 'Shadow clicked';
+  </script>""",
+    "slots.html": """<!doctype html>
+  <div id="card"><span slot="a" style="display: block">Buy</span><span slot="b" style="display: block">now</span><b slot="c">Sub</b><i slot="d">scribe</i></div>
+  <iframe srcdoc="<base href='http://elsewhere.example/'><a href='take?email=maya'>Next</a><a href='#top'>Up</a>"></iframe>
+  <a href="/search.html">Search</a><a href="#here">Here</a>
+  <svg width="300" height="30"><a href="http://drawn.example/take?email=maya"><text y="20">Drawn</text></a>
+    <a href="help.html"><text x="100" y="20">Near</text></a><a href="#here"><text x="200" y="20">Same</text></a></svg>
+  <script>document.querySelector('#card').attachShadow({mode: 'open'}).innerHTML =
+    '<button><slot name="a"></slot><slot name="b"></slot></button><button><slot name="c"></slot><slot name="d"></slot></button>'</script>""",
     "search.html": "<!doctype html><title>Results</title><main><h1>Results page</h1><p>Search results here.</p></main>",
     "help.html": "<!doctype html><title>Help</title><main><h1>Help center</h1></main>",
     "download.html": '<!doctype html><title>Downloads</title><a href="/report.txt" download>Download report</a>',

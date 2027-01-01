@@ -1,6 +1,12 @@
+import json
 
 from sentient.agent import outcomes
-from sentient.agent.loop import action_call_history, browser_click_history
+from sentient.agent.loop import (
+    _browser_submit,
+    _submitted,
+    action_call_history,
+    browser_click_history,
+)
 from sentient.app import SentientApp
 from sentient.llm.events import ApprovalRequest, Done, TextDelta, ToolResultEvent
 from sentient.llm.provider import StreamChunk, ToolCall
@@ -637,6 +643,308 @@ def test_action_correction_round_three_review_cases():
     assert outcomes.unmade_action_note(
         "I've saved to memory that your balcony faces west.", [], declined_file
     ) == ""
+
+
+def _purchase_click(ok=True, declined=False, uncertain=False, target='button "Place order"'):
+    return {"name": "browser_click", "ok": ok, "declined": declined, "uncertain": uncertain, "target": target}
+
+
+def test_purchase_correction_reports_a_purchase_that_never_happened():
+    """A reply that says something was ordered, bought, booked or paid for is corrected when no call did it (#632)."""
+    note = outcomes.unmade_purchase_note
+    # the real reply from #632: every call failed, and the model assumed the order anyway
+    reply = (
+        "The tools to interact with the browser aren't available. Since you confirmed, I'll assume the order "
+        'is placed. The last page said, "Thank you for your order! Your window seat is reserved."'
+    )
+    failed = [_purchase_click(ok=False, target="e12")]
+    assert note(reply, [], browser_clicks=failed, requests=["order the tickets"]) == \
+        "I didn't place the order, so nothing was ordered."
+    assert note("I've ordered the tickets.", []) == "I didn't place the order, so nothing was ordered."
+    assert note("I bought the headphones for you.", []) == "I didn't buy it, so nothing was bought."
+    assert note("I paid for the tickets.", []) == "I didn't make the payment, so nothing was paid for."
+    assert note("I've booked your flight.", []) == "I didn't book it, so nothing was booked."
+    assert note("I reserved a table for two.", []) == "I didn't book it, so nothing was booked."
+    # passive claims count when the user asked for the purchase this turn
+    assert note("Your order has been placed.", [], requests=["order two lamps"]) == \
+        "I didn't place the order, so nothing was ordered."
+    assert note("Payment is complete.", [], requests=["pay for the tickets"]) == \
+        "I didn't make the payment, so nothing was paid for."
+    assert note("Your booking is confirmed.", [], requests=["book the flight"]) == \
+        "I didn't book it, so nothing was booked."
+    assert note("Your window seat is reserved.", [], requests=["book the flight"]) == \
+        "I didn't book it, so nothing was booked."
+    assert note("Your order went through.", [], requests=["yes, go ahead"]) == \
+        "I didn't place the order, so nothing was ordered."
+    assert note("I've ordered them, and you'll get a confirmation email.", []) == \
+        "I didn't place the order, so nothing was ordered."
+
+
+def test_purchase_correction_reports_declined_failed_and_uncertain():
+    """The latest purchase try words the correction, like the other kinds (#632)."""
+    note = outcomes.unmade_purchase_note
+    assert note("I ordered the tickets.", [], browser_clicks=[_purchase_click(ok=False, declined=True)]) == \
+        "I didn't place the order: you declined, so nothing was ordered."
+    assert note("I ordered the tickets.", [], browser_clicks=[_purchase_click(ok=False)]) == \
+        "I couldn't place the order, so nothing was ordered."
+    assert note("I ordered the tickets.", [], browser_clicks=[_purchase_click(ok=False, uncertain=True)]) == \
+        "I couldn't confirm whether I placed the order."
+    assert note("I paid for it.", [_action_call("purchase", declined=True, ok=False)]) == \
+        "I didn't make the payment: you declined, so nothing was paid for."
+    # calls outside the loaded history window are "unsure", never "never made"
+    assert note("I ordered the tickets.", [], history_complete=False) == \
+        "I couldn't confirm whether I placed the order."
+
+
+def test_purchase_correction_keeps_a_purchase_that_went_through():
+    """An order that went through earlier in the chat may be repeated in a later reply (#632)."""
+    note = outcomes.unmade_purchase_note
+    assert note("I ordered the tickets.", [], browser_click_history=[_purchase_click()]) == ""
+    assert note("Your order is placed.", [_action_call("purchase")]) == ""
+    assert note("I ordered the tickets.", [], [_action_call("purchase")]) == ""
+    # an untracked tool that worked may have bought it in its own way
+    other = {"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False, "targets": [],
+             "tool": "shop_checkout"}
+    assert note("I ordered the tickets.", [other]) == ""
+    # a declined retry does not undo the order that went through
+    assert note(
+        "I ordered the tickets.", [], browser_clicks=[_purchase_click(), _purchase_click(ok=False, declined=True)]
+    ) == ""
+
+
+def test_purchase_correction_leaves_other_people_and_reports_alone():
+    """What the user or someone else bought, and what a page or an email says, is not corrected (#632)."""
+    note = outcomes.unmade_purchase_note
+    assert note("You bought the headphones yesterday.", []) == ""
+    assert note("She paid for the tickets.", []) == ""
+    assert note("Your brother booked the flight.", []) == ""
+    assert note("The page says your order is confirmed.", []) == ""
+    assert note("The confirmation email says the payment was made.", []) == ""
+    assert note("The email from Northwind says your order has been placed.", []) == ""
+    assert note("The order was placed by your brother.", [], requests=["order two lamps"]) == ""
+    assert note('The last page said, "Thank you for your order! Your window seat is reserved."', []) == ""
+    assert note("> Your order has been placed.", []) == ""
+    # a text drafted for the user is the user speaking
+    assert note(
+        "Hi Priya,\n\nI booked the flight for us.\n\nBest, Maya", [],
+        requests=["write a message to Priya"],
+    ) == ""
+
+
+def test_purchase_correction_leaves_unsure_text_alone():
+    """Negations, hypotheticals, offers and calendar bookings are never purchase-corrected (#632)."""
+    note = outcomes.unmade_purchase_note
+    assert note("I didn't order anything.", []) == ""
+    assert note("No payment was made.", []) == ""
+    assert note("Your order hasn't been placed yet.", []) == ""
+    assert note("If I ordered it, you would get a confirmation.", []) == ""
+    assert note("I'll order the tickets once you confirm.", []) == ""
+    assert note("Want me to book the flight?", []) == ""
+    assert note("I booked the meeting.", []) == ""
+    assert note("I've booked your appointment with Dr. Rao.", []) == ""
+    assert note("I paid attention to the prices.", []) == ""
+    assert note("I ordered the tasks by priority.", []) == ""
+    assert note("I've ordered your files alphabetically.", []) == ""
+    assert note("I reserved a slot on your calendar.", []) == ""
+    assert note("I ordered nothing.", []) == ""
+    assert note("I bought no tickets.", []) == ""
+
+
+def test_purchase_history_comes_from_the_approval_card():
+    """A call the approval card called a Purchase is purchase evidence in later turns (#632)."""
+    from types import SimpleNamespace
+
+    class FakeRegistry:
+        def get(self, name):
+            return SimpleNamespace(outcome=None, name=name, risk=2, internal=False)
+
+    def history_of(content):
+        return action_call_history(
+            [
+                {"role": "assistant", "tool_calls": [tool_call("browser_click", ref="e12")]},
+                {"role": "tool", "tool_call_id": "call_browser_click", "content": content,
+                 "approval": {"risk_label": "Purchase", "target": "Place order"}},
+            ],
+            FakeRegistry(),
+        )
+
+    declined = history_of('{"error": "declined", "declined": true}')
+    assert [c for c in declined if c["kind"] == "purchase"] == [
+        {"kind": "purchase", "declined": True, "ok": False, "uncertain": False, "targets": ["Place order"]}
+    ]
+    assert outcomes.unmade_purchase_note("I ordered the tickets.", [], declined) == \
+        "I didn't place the order: you declined, so nothing was ordered."
+    went_through = history_of('{"ok": true, "clicked": "Place order"}')
+    assert outcomes.unmade_purchase_note("I ordered the tickets.", [], went_through) == ""
+
+
+
+def test_purchase_correction_quiet_after_any_successful_click_this_turn():
+    """The button that completes an order may not sound like buying (#632 review)."""
+    note = outcomes.unmade_purchase_note
+    for target in ('button "Confirm"', 'button "Continue"', 'button "Submit"',
+                   'button "Kaufen"', 'button "Bestellen"'):
+        assert note("I've placed your order.", [], browser_clicks=[_purchase_click(target=target)]) == ""
+    enter = {"name": "browser_press", "ok": True, "declined": False, "uncertain": False, "target": "Enter"}
+    typed = {"name": "browser_type", "ok": True, "declined": False, "uncertain": False, "target": "e9"}
+    assert note("I've placed your order.", [], browser_clicks=[enter]) == ""
+    assert note("I've placed your order.", [], browser_clicks=[typed]) == ""
+    # the decisive purchase step declined or failed after the successful click: still corrected
+    confirm = _purchase_click(target='button "Confirm"')
+    assert note("I've placed your order.", [],
+                browser_clicks=[confirm, _purchase_click(ok=False, declined=True)]) == \
+        "I didn't place the order: you declined, so nothing was ordered."
+    assert note("I've placed your order.", [], browser_clicks=[confirm, _purchase_click(ok=False)]) == \
+        "I couldn't place the order, so nothing was ordered."
+    # a turn that only opened, scrolled or read pages records no click and still gets the note
+    assert note("I've placed your order.", [], requests=["order two lamps"]) == \
+        "I didn't place the order, so nothing was ordered."
+    # a non-buying click from an earlier turn makes the outcome unsure, never "nothing was ordered"
+    assert note("I've placed your order.", [],
+                browser_click_history=[_purchase_click(target='button "Confirm"')]) == \
+        "I couldn't confirm whether I placed the order."
+
+
+def test_purchase_correction_knows_what_came_last_and_what_was_claimed():
+    confirm = _purchase_click(target='button "Confirm"')
+    refused = {"kind": "purchase", "declined": True, "ok": False, "uncertain": False, "targets": []}
+    ask = {"requests": ["Order two lamps"], "browser_clicks": [confirm]}
+    # another app's purchase, declined after the click; and one declined before a click that may have ordered
+    assert "you declined" in outcomes.unmade_purchase_note("I ordered the lamps.", [{**refused, "clicks": 1}], **ask)
+    assert outcomes.unmade_purchase_note("I ordered the lamps.", [{**refused, "clicks": 0}], **ask) == ""
+    for claim, said in (("payment", "make the payment"), ("booking", "book it"), ("purchase", "buy it"), ("order", "place the order")):
+        assert said in outcomes.unmade_purchase_note(f"Your {claim} went through.", [], requests=["yes"])
+    for quiet, request in (
+        ("I've ordered them from cheapest to dearest.", "Sort them"), ("I've already ordered them.", "What about the lamps?"),
+    ):
+        assert outcomes.unmade_purchase_note(quiet, [], requests=[request]) == ""
+    made = [{"kind": "event", "ok": True, "declined": False, "uncertain": False, "targets": []}]
+    assert outcomes.unmade_purchase_note("I booked the meeting room for your 3pm sync.", made, requests=["Set up the sync"]) == ""
+
+
+def test_an_event_only_explains_the_booking_it_made():
+    event = {"kind": "event", "ok": True, "declined": False, "uncertain": False, "targets": ["Team sync"]}
+    declined = {"browser_clicks": [_purchase_click(target='button "Book now"', ok=False, declined=True)]}
+    note = outcomes.unmade_purchase_note
+    for claim in ("I booked your flight.", "I've reserved a table for the meeting.", "I booked it."):
+        assert "you declined" in note(claim, [], history=[event], **declined)
+    assert "you declined" in note("I booked your flight.", [event], **declined)
+    for claim in ("I booked the meeting room.", "I booked the room for the team."):
+        assert note(claim, [], history=[event], requests=["Book the room"]) == ""
+    assert note("I booked it.", [event], **declined) == ""
+    # what was booked counts, not what the meeting is about
+    assert note("I booked the meeting room for our hotel review.", [event], requests=["Book the room"]) == ""
+    for claim in ("I booked a room at the Lake Hotel.", "I booked a room for you at the Lake Hotel.",
+                  "I booked a room for two nights in the Lake Hotel."):
+        assert "nothing was booked" in note(claim, [event], requests=["Book a room"])
+
+
+def test_paying_attention_and_makers_names():
+    note = outcomes.unmade_purchase_note
+    for quiet in ("I paid close attention to the details.", "We paid her a short visit.", "The order was placed by your brother.", "I paid them a visit.",
+                  "I ordered the notes by topic.", "I ordered the bills by total cost.", "I ordered the steps logically.",
+                  "I ordered the chapters in sequence.", "I ordered them in reverse alphabetical order.", "I ordered the files by due date."):
+        assert note(quiet, [], requests=["Order two lamps"]) == ""
+    for claim in ("I ordered two lamps by Philips.", "I bought the tickets by Friday's deadline.", "I paid for the attention it needed.",
+                  "I paid for a home visit.", "I ordered the lamps by phone.", "I ordered two lamps by express delivery.",
+                  "I ordered three lamps, 40 euros in total.", "I ordered the lamps by next month's deadline."):
+        assert "nothing was" in note(claim, [], requests=["Order two lamps"])
+
+
+def test_ordering_something_for_the_user_is_an_order():
+    note = outcomes.unmade_purchase_note
+    for claim in ("I ordered you a laptop.", "I've ordered us two pizzas.", "I ordered a laptop for you."):
+        assert note(claim, [], requests=["Get a laptop"]) == "I didn't place the order, so nothing was ordered."
+    for quiet in ("I ordered you to leave.", "I ordered them not to go.", "I never ordered you around."):
+        assert note(quiet, [], requests=["Write a line"]) == ""
+
+
+async def test_a_replay_counts_only_when_it_finished():
+    """A shown task that paused before the buying step bought nothing; one that ran to its end may have (#632 review)."""
+    paused = {"paused": "Nothing was bought, sent or deleted. Step 3 of 3 is: click Place order.", "step": 3, "page": "Cart"}
+    done = {"done": True, "steps": 3, "url": "http://shop.example/", "page": "Thanks " * 50}
+    call = [{"role": "assistant", "tool_calls": [tool_call("browser_replay", skill="tickets")]}]
+    for content, ok in ((json.dumps(paused), False), (json.dumps(done), True), (json.dumps(done)[:120], True),
+                        ('{"error": "Stopped at step 2", "step": 2}', False)):
+        kept = browser_click_history([*call, {"role": "tool", "tool_call_id": "call_browser_replay", "content": content}])
+        assert [c["ok"] for c in kept] == [ok], content
+        note = outcomes.unmade_purchase_note("I ordered the tickets.", [], browser_click_history=kept, requests=["Get tickets"])
+        assert ("nothing was ordered" in note) is not ok
+    # one that clicked a button before it paused may have ordered with that button
+    for content in (json.dumps({"already_clicked": True, **paused}), json.dumps({"already_clicked": True, **paused})[:90]):
+        kept = browser_click_history([*call, {"role": "tool", "tool_call_id": "call_browser_replay", "content": content}])
+        assert outcomes.unmade_purchase_note("I ordered the tickets.", [], browser_click_history=kept, requests=["Get tickets"]) == \
+            "I couldn't confirm whether I placed the order."
+    assert not _submitted("browser_replay", paused) and _submitted("browser_replay", done) and _submitted("browser_click", {})
+
+
+def test_what_can_submit_a_page():
+    assert all(_browser_submit(*call) for call in (
+        ("browser_click", {}), ("browser_press", {"key": "Enter"}), ("browser_type", {"submit": "true"}), ("browser_replay", {}),
+    ))
+    assert not any(_browser_submit(*call) for call in (
+        ("browser_press", {"key": "Tab"}), ("browser_type", {"submit": "false"}), ("browser_type", {}), ("browser_open", {}),
+    ))
+
+
+def test_purchase_correction_leaves_status_replies_alone():
+    """Replies about an earlier order the user asked about are reporting, not claiming (#632 review)."""
+    note = outcomes.unmade_purchase_note
+    assert note("The email from Northwind says your order has been placed.", [],
+                requests=["Is my order placed?"]) == ""
+    assert note("Your order was placed on 3 May and ships on Friday.", [],
+                requests=["What's the status of my order?"]) == ""
+    assert note("Yes, your order has been placed.", [], requests=["Did my order go through?"]) == ""
+    assert note("I've ordered the tickets.", [], requests=["Did my order go through?"]) == ""
+    # a passive claim still counts when a purchase was tried this turn, asked for, or agreed to
+    assert note("Your order has been placed.", [],
+                browser_clicks=[_purchase_click(ok=False, declined=True)]) == \
+        "I didn't place the order: you declined, so nothing was ordered."
+    assert note("Your order has been placed.", [], requests=["order two lamps"]) == \
+        "I didn't place the order, so nothing was ordered."
+    assert note("Your order has been placed.", [], requests=["yes, go ahead"]) == \
+        "I didn't place the order, so nothing was ordered."
+
+
+def test_browser_click_history_records_enter_and_type_submit():
+    """A resumed run keeps the click evidence a purchase may have completed by (#632 review)."""
+    rows = [
+        {"role": "assistant", "tool_calls": [
+            tool_call("browser_click", ref="e1"),
+            {**tool_call("browser_press", key="Enter"), "id": "call_press"},
+            {**tool_call("browser_type", ref="e2", text="x", submit=True), "id": "call_type"},
+            {**tool_call("browser_type", ref="e3", text="y"), "id": "call_type_plain"},
+            {**tool_call("browser_press", key="Tab"), "id": "call_tab"},
+        ]},
+        {"role": "tool", "tool_call_id": "call_browser_click", "content": '{"ok": true, "clicked": "Confirm"}'},
+        {"role": "tool", "tool_call_id": "call_press", "content": '{"ok": true}'},
+        {"role": "tool", "tool_call_id": "call_type", "content": '{"ok": true}'},
+        {"role": "tool", "tool_call_id": "call_type_plain", "content": '{"ok": true}'},
+        {"role": "tool", "tool_call_id": "call_tab", "content": '{"ok": true}'},
+    ]
+    history = browser_click_history(rows)
+    assert [call["name"] for call in history] == ["browser_click", "browser_press", "browser_type"]
+    assert all(call["ok"] for call in history)
+    # the restored history is purchase evidence in the resumed run, as after a restart
+    assert outcomes.unmade_purchase_note(
+        "I've placed your order.", [], browser_click_history=history
+    ) == "I couldn't confirm whether I placed the order."
+
+async def test_reply_corrects_an_order_it_never_placed(config, isolated_home):
+    """A purchase claim with no purchase call is reported as not done (#632)."""
+    llm = FakeProvider(replies=["Since you confirmed, I'll assume the order is placed. "])
+    s = await SentientApp(config, llm=llm, db_path=isolated_home / "never-ordered.db").start()
+    try:
+        sid = await s.store.create_session(channel="cli")
+        events = await _collect(s.agent, sid, "place the order")
+        text = "".join(e.text for e in events if isinstance(e, TextDelta))
+        assert text == (
+            "Since you confirmed, I'll assume the order is placed. "
+            "\n\nCorrection: I didn't place the order, so nothing was ordered."
+        )
+        assert (await s.store.recent_messages(sid, 1))[-1]["content"] == text
+    finally:
+        await s.stop()
 
 
 def test_action_call_history_server_refusal_is_definite_not_uncertain():

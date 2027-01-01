@@ -3174,7 +3174,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     steps, url, page, recorded_values_used?}`, or it stops at a step: `{paused, step, then, page}` before a click or an Enter
     that would be `send` (it never does those itself, unless `browser.confirm_purchases` is off: `paused` names the `browser_click` or `browser_press` to call, which asks
     the user), `{error, step, then, page}` when a step's element isn't there or can't be told apart, or `{error, needs_user,
-    step, then}` where the user has to sign in or fill in a private field. `then` says how to go on (`from_step`). Without `skill` it does nothing and, after a stop in the same chat or task run, repeats that `then`. When the user allowed the step it paused at and it was done, the engine puts the arguments of that `then` in before the call is saved and approved. An unknown
+    step, then}` where the user has to sign in or fill in a private field. `then` says how to go on (`from_step`). `already_clicked: true` comes with a stop after it had clicked a button or pressed Enter: that may have sent something. Without `skill` it does nothing and, after a stop in the same chat or task run, repeats that `then`. When the user allowed the step it paused at and it was done, the engine puts the arguments of that `then` in before the call is saved and approved. An unknown
     input, or a placeholder such as `<To>`, is an error. Counts as typing for the outside-content rules (ADR 0018).
   - `browser_ask_user(step)` read: gives the user the browser for a step only they can do on the open page (signing in, a
     code, a CAPTCHA, card details) → `{ok, note, url, title, text}`, the page as they left it, or `{error}` ("The user's turn").
