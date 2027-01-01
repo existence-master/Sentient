@@ -9,7 +9,9 @@ function localTime(value: string): string {
   const at = new Date(value)
   if (Number.isNaN(at.getTime())) return ''
   const two = (n: number): string => String(n).padStart(2, '0')
-  return `${String(at.getFullYear()).padStart(4, '0')}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`
+  const ms = at.getMilliseconds()
+  const seconds = ms || at.getSeconds() ? `:${two(at.getSeconds())}${ms ? `.${String(ms).padStart(3, '0')}` : ''}` : ''
+  return `${String(at.getFullYear()).padStart(4, '0')}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}${seconds}`
 }
 
 export function startValues(fields: QuestionField[]): FormValues {

@@ -107,6 +107,11 @@ def form_fields(schema: Any, message: str = "") -> list[dict]:
                 raise NotAskable("it offers too many choices")
             row["options"] = options
         for key, value in (("min", low), ("max", high)):
+            # a limit nothing in this form can meet. One that everything meets, like a maximum of 10**400, says nothing
+            beyond = isinstance(value, int | float) and (
+                value > (MAX_TEXT if row["kind"] == "text" else MAX_NUMBER) if key == "min" else value < -MAX_NUMBER)
+            if beyond:
+                raise NotAskable("it asks for something that can't be filled in")
             if _is_number(value):
                 row[key] = value
         if spec.get("default") is not None:

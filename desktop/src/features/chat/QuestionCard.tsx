@@ -135,7 +135,7 @@ function QuestionInput({ field, value, disabled, onChange }: { field: QuestionFi
         <Input
           id={id}
           type={field.kind !== 'text' ? 'number' : field.format === 'date' ? 'date' : field.format === 'date-time' ? 'datetime-local' : field.format === 'email' ? 'email' : field.format === 'uri' ? 'url' : 'text'}
-          step={field.kind === 'number' ? 'any' : undefined}
+          step={field.kind === 'number' || field.format === 'date-time' ? 'any' : undefined}
           min={field.kind !== 'text' ? field.min : undefined}
           max={field.kind !== 'text' ? field.max : undefined}
           value={text}

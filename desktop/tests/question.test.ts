@@ -29,6 +29,9 @@ test('a default moment is shown in this computer’s time, and goes back as the 
   const start = startValues(when)
   assert.match(String(start.when), /^\d{4}-\d\d-\d\dT\d\d:\d\d$/)
   assert.equal(toAnswer(when, start).when, '2027-01-01T12:30:00.000Z')
+  for (const exact of ['2027-01-01T12:30:45.000Z', '2027-01-01T12:30:45.120Z', '2027-01-01T12:30:00.007Z']) {
+    assert.equal(toAnswer(when, startValues([{ ...when[0], default: exact }])).when, exact)
+  }
   const broken = startValues([{ ...when[0], default: 'soon' }])
   assert.equal(missing(when, broken), true)
 })

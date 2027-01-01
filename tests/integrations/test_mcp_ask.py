@@ -224,6 +224,8 @@ def test_odd_values_are_an_answer_problem_not_a_crash():
     ("value", {"type": "string"}, "What is your password?"), ("x", {"type": "string", "description": "Card number"}, ""),
     ("place", {"type": "object"}, ""), ("value", {"type": "integer"}, "What is your verification code?"),
     ("value", {"type": "number"}, "Type your PIN code"),
+    ("people", {"type": "integer", "minimum": 10**20}, ""), ("people", {"type": "number", "maximum": -(10**400)}, ""),
+    ("note", {"type": "string", "minLength": 10**9}, ""), ("note", {"type": "string", "maxLength": -(10**20)}, ""),
 ])
 def test_forms_that_are_not_shown(name, spec, message):
     with pytest.raises(NotAskable):
