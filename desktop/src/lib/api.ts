@@ -564,6 +564,11 @@ export const api = {
     revokeGrant: (id: string) => http.delete<OkResponse>(`/api/approvals/grants/${enc(id)}`)
   },
 
+  /** Answer what an MCP server asked during a tool call (#579). */
+  questions: {
+    answer: (question_id: string, action: 'accept' | 'decline', content?: Record<string, unknown>) =>
+      http.post<{ done: boolean }>('/api/questions', { question_id, action, content })
+  },
   /** §10 Undo, or send now, an email, message or post waiting in its undo window (#142). */
   undo: {
     respond: (undo_id: string, action: UndoAction) => http.post<{ done: boolean; action: UndoAction }>('/api/undo', { undo_id, action })
