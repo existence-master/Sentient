@@ -1388,8 +1388,12 @@ class FactMemory:
             return
         if until is not None:
             # not when anything changed while the model thought: also the user saying there is no end, and new words
-            # given while it was approved (those come before the new ``updated_at``)
-            await self._write_end(fid, until, "updated_at = ? AND content = ? AND act_until IS NULL", [row["updated_at"], text])
+            # given while it was approved (those come before the new ``updated_at``). One that was replaced needs no
+            # time, and its ``updated_at`` stands still, so it couldn't show what the user said meanwhile
+            await self._write_end(
+                fid, until, "updated_at = ? AND content = ? AND act_until IS NULL AND COALESCE(state, '') != 'superseded'",
+                [row["updated_at"], text],
+            )
 
     async def _write_end(self, fid: int, until: str | None, where: str, params: list) -> None:
         """It is kept for at least a day after that time: gone before it would be no use. ``updated_at`` changes with
@@ -1590,7 +1594,7 @@ class FactMemory:
         over = await self.store.fetchall(
             f"SELECT id, content, act_until, updated_at FROM facts WHERE {IN_USE} AND act_until <= ?", (now,))
         # also one whose time was set since then, to a time before it: it was never cleaned up
-        new = [r["content"] for r in over if r["act_until"] > since or r["updated_at"] > since]
+        new = [r["content"] for r in over if r["act_until"] > since or r["updated_at"] >= since]
         # one that was over before keeps no line in either
         return await self._erased(new, [int(r["id"]) for r in over]) if new else None
 
