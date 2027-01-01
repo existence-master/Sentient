@@ -484,7 +484,7 @@ export function RunResult({
       {(links.length > 0 || (result.files_created?.length ?? 0) > 0) && (
         <div className="grid gap-3 @5xl:grid-cols-2">
           {(result.files_created?.length ?? 0) > 0 && (
-            <div className="rounded-xl border border-border bg-surface">
+            <div className="min-w-0 rounded-xl border border-border bg-surface">
               <div className="border-b border-border px-3 py-1.5 text-2xs font-semibold uppercase tracking-wider text-fg-subtle">Files created</div>
               <ul className="divide-y divide-border">
                 {result.files_created.map((f) => (
@@ -493,8 +493,8 @@ export function RunResult({
                       <IconFile size={14} />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-mono text-xs text-fg">{f.filename}</div>
-                      {f.description && <div className="truncate text-2xs text-fg-subtle">{f.description}</div>}
+                      <div className="truncate font-mono text-xs text-fg" title={f.filename}>{f.filename}</div>
+                      {f.description && <div className="truncate text-2xs text-fg-subtle" title={f.description}>{f.description}</div>}
                     </div>
                     <Button size="xs" variant="ghost" onClick={() => void openOutputFile(f.filename, f.filename.replace(/\\/g, '/'))} rightIcon={<IconExternalLink size={12} />}>
                       Open
@@ -505,7 +505,7 @@ export function RunResult({
             </div>
           )}
           {links.length > 0 && (
-            <div className="rounded-xl border border-border bg-surface">
+            <div className="min-w-0 rounded-xl border border-border bg-surface">
               <div className="border-b border-border px-3 py-1.5 text-2xs font-semibold uppercase tracking-wider text-fg-subtle">Links</div>
               <ul className="divide-y divide-border">
                 {links.map((l, i) => (
@@ -513,8 +513,8 @@ export function RunResult({
                     <button type="button" onClick={() => open(l.url)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-hover">
                       {l.created ? <IconLink size={14} className="shrink-0 text-accent-text" /> : <IconWorldSearch size={14} className="shrink-0 text-info" />}
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium text-fg">{l.description || l.url}</div>
-                        <div className="truncate text-2xs text-fg-subtle">
+                        <div className="truncate text-xs font-medium text-fg" title={l.description || l.url}>{l.description || l.url}</div>
+                        <div className="truncate text-2xs text-fg-subtle" title={l.url}>
                           {l.created ? 'Created' : 'Found'} · {l.url.replace(/^https?:\/\//, '')}
                         </div>
                       </div>
