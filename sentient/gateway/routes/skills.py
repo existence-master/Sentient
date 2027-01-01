@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Request
 
 from sentient.evolution.log import log_event, read_log
 from sentient.gateway.deps import AUTH, get_core
 from sentient.skills import checks as skill_checks
-from sentient.skills import vet
+from sentient.skills import share, vet
 from sentient.skills.loader import slugify, valid_name
 
 router = APIRouter(prefix="/api/skills", tags=["skills"], dependencies=AUTH)
@@ -68,14 +70,23 @@ async def list_skills(request: Request):
 
 @router.post("/import")
 async def import_skill(request: Request, body: dict):
-    """Add a skill from a web address (a SKILL.md, or a GitHub page, folder or repository that holds one). It waits in
-    pending with its safety check until the user approves it."""
+    """Add a skill from a web address (a SKILL.md, or a GitHub page, folder or repository that holds one), or from a
+    file (#184: ``text`` of a SKILL.md or a ``zip``). It waits in pending with its safety check until the user approves
+    it."""
     s = get_core(request)
     url = str(body.get("url") or "").strip()
-    if not url:
+    given, zipped = (body.get(k) if isinstance(body.get(k), str) else None for k in ("text", "zip"))
+    from_file = bool(given or zipped)
+    filename = str(body.get("filename") or "")[:200]
+    if not url and not from_file:
         raise HTTPException(400, "Paste the web address of a skill.")
     try:
-        text, final = await vet.fetch_skill_text(url)
+        if from_file:
+            files = await asyncio.to_thread(share.read_file, given, zipped)
+            text, final = share.skill_text(files), filename.split(".")[0]
+        else:
+            text, final = await vet.fetch_skill_text(url)
+            files = {"SKILL.md": text.encode("utf-8")}
     except vet.SkillImportError as exc:
         raise HTTPException(400, str(exc)) from exc
     base = slugify(vet.suggested_name(text, final))
@@ -86,13 +97,14 @@ async def import_skill(request: Request, body: dict):
         n += 1
         name = f"{base[:55]}-imported" if n == 2 else f"{base[:52]}-imported-{n - 1}"
     try:
-        folder = vet.stage_text(s.skills.pending_dir, text, name)
+        folder = share.stage(s.skills.pending_dir, files, name) if from_file else vet.stage_text(s.skills.pending_dir, text, name)
     except vet.SkillImportError as exc:
         raise HTTPException(400, str(exc)) from exc
-    report = vet.vet_folder(folder, source="link", origin=url)
+    source, origin = ("file", filename or None) if from_file else ("link", url)
+    report = vet.vet_folder(folder, source=source, origin=origin)
     await vet.record_import(s.store, name, report)
     await _changed(s, name, "pending_review")
-    await log_event(s.store, "skill_imported", {"name": name, "source": "link", "origin": url,
+    await log_event(s.store, "skill_imported", {"name": name, "source": source, "origin": origin,
                                                 "verdict": report["verdict"], "pending": True})
     return await _skill(s, name)
 
@@ -143,6 +155,19 @@ async def create_skill(request: Request, body: dict):
     await _changed(s, name, "active")
     await log_event(s.store, "skill_created", {"name": name, "author": "user"})
     return await _skill(s, name)
+
+
+@router.get("/{name}/file")
+async def save_skill_file(request: Request, name: str):
+    """The skill as a file to share (#184): ``{filename, text}`` or, when it brings more files, ``{filename, zip}``."""
+    s = get_core(request)
+    skill = s.skills.get_any(name)
+    if skill is None:
+        raise HTTPException(404, "No such skill")
+    try:
+        return await asyncio.to_thread(share.export_skill, skill.dir, skill.name)
+    except vet.SkillImportError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/{name}")

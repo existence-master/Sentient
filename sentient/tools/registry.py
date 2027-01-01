@@ -40,6 +40,10 @@ class ToolRegistry:
         write tools of Read only connections)."""
         self._blocked = fn
 
+    def is_disabled(self, t: Tool) -> bool:
+        """The user turned the tool or its plugin off."""
+        return t.name in self._disabled or t.plugin in self._disabled
+
     def is_blocked(self, t: Tool) -> bool:
         return self._blocked is not None and bool(self._blocked(t))
 

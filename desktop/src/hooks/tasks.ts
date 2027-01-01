@@ -47,6 +47,11 @@ export function useAwayActions() {
   }
 }
 
+/** The ready tasks (#184), with which of their apps are connected. */
+export function useTaskTemplates(enabled: boolean) {
+  return useQuery({ queryKey: qk.tasks.templates, queryFn: api.tasks.templates, enabled, staleTime: 0 })
+}
+
 export function useTask(id: string | undefined) {
   return useQuery({ queryKey: qk.tasks.detail(id ?? ''), queryFn: () => api.tasks.get(id as string), enabled: !!id })
 }

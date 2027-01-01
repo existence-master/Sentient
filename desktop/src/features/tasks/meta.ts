@@ -22,6 +22,7 @@ import {
   IconUser,
   IconMessageCircle,
   IconBulb,
+  IconFileImport,
   IconMailForward,
   IconRadar,
   type Icon
@@ -111,13 +112,14 @@ export function taskKind(task: Pick<Task, 'task_type' | 'schedule'>): TaskKind {
 }
 
 // ---------------------------------------------------------------------------- sources
-export type TaskSource = 'you' | 'chat' | 'proactive' | 'email'
+export type TaskSource = 'you' | 'chat' | 'proactive' | 'email' | 'file'
 
 export const SOURCE_META: Record<TaskSource, { label: string; icon: Icon }> = {
   you: { label: 'You', icon: IconUser },
   chat: { label: 'Chat', icon: IconMessageCircle },
   proactive: { label: 'Proactive', icon: IconBulb },
-  email: { label: 'Email', icon: IconMailForward }
+  email: { label: 'Email', icon: IconMailForward },
+  file: { label: 'A file', icon: IconFileImport }
 }
 
 export function taskSource(task: Pick<Task, 'original_context'>): TaskSource {
@@ -125,6 +127,7 @@ export function taskSource(task: Pick<Task, 'original_context'>): TaskSource {
   if (s === 'chat') return 'chat'
   if (s === 'proactive' || s === 'trigger') return 'proactive'
   if (s === 'email') return 'email'
+  if (s === 'file') return 'file'
   return 'you'
 }
 

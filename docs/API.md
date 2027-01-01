@@ -1063,6 +1063,16 @@ A run that called no tool and answers nothing still fails. Chat replies (`done.c
 - `GET /api/tasks` → `[Task]`
 - `GET /api/tasks/{id}` → `Task`
 - `POST /api/tasks` `{prompt, is_swarm?: bool, assignee?: "ai", model?, browser_profile?, memory_scope?}` → `Task` (status `planning`; refinement + planning continue in the background and arrive as `task.updated`)
+- `GET /api/tasks/templates` → `[{id, category, icon, title, summary, prompt, blanks: [{id, label, value?, example?}],
+  needs: [{id, name, connected}]}]`: the ready tasks of the gallery ("Task files and ready tasks" below)
+- `GET /api/tasks/{id}/file` → `{filename, text}`: the task as a file to pass on. 409 with a plain
+  `detail` when the file couldn't be opened again: parallel agents, a task that is too long, a check script that does
+  what one from outside may not
+- `POST /api/tasks/file/check` `{text, filename}` → `{task: {name, description, priority, schedule, plan, script}, vetting,
+  apps: [{id, name, connected}]}`: what a task file would add, with its safety check. Saves nothing. 400 with a plain
+  reason when it isn't a task file
+- `POST /api/tasks/file` `{text, filename, accept_risk?: bool}` → `Task`: add it. 409 when the check says `high` and
+  `accept_risk` isn't true
 - `POST /api/tasks/preview` `{prompt}` → `{name, description, priority, schedule}` (v2 generate-plan)
 - `PATCH /api/tasks/{id}` any of `{name, description, priority, schedule, plan, enabled, status, model, script, browser_profile, memory_scope, deliver_to, notepad, keep_running, setup}` → `Task`
   (`setup`: the routine's checklist answers, see "Setup checklist" below; 400 for a one-off task or a value it can't take)
@@ -1155,6 +1165,19 @@ Behaviour notes:
 - Disconnecting an integration sets `enabled: false` on tasks whose plan or trigger uses it (instead of v2's delete) and sends a notification.
 
 ### Try it first (#142, ADR 0026)
+**Task files and ready tasks** (#184, `sentient/tasks/share.py`). A task file (`<name>.task.json`) is JSON:
+`{"sentient_task": 1, name, instructions, priority?, schedule?, plan?: [{tool, description}], script?: {code, condition,
+then}}`. It holds what the task is, never what it did or whose it is: no runs, notes, chat, model, browser profile, memory
+scope, delivery or time zone (the schedule runs in the time zone of whoever opens it). The window shows the whole text
+before it is saved. Opening one works like adding a skill from outside: the same rules read every text in it (`vetting`,
+with `files` `Instructions` and `Check script`; a check script is always pointed out), and the task waits as
+`approval_pending` whatever the approval settings say, or is planned first when the file has no plan. It has
+`source: "file"`, and its runs ask like those of a task another app made.
+The ready tasks are the files in `sentient/tasks/templates/`: `id`, `order`, `category`, `icon`, `title`, `summary`,
+`prompt` with `{blank}` in it, `blanks` (`value` fills the field, `example` is only shown in it) and `needs` (ids of apps).
+They are part of Sentient: the window puts the values in and sends the words to `POST /api/tasks` like typed ones. To add
+one, add a file; `tests/tasks/test_share.py` checks it.
+
 A **try run** (`POST /api/tasks/{id}/dry-run`) runs the task's plan once with every call that would send, post, buy,
 delete, change or run something noted instead of made. Look-ups (effective risk `read`) run for real, so it works on
 real data. Decided in code from each call's effective risk (`sentient/agent/dry_run.py`), after Never rules and Read
@@ -2396,6 +2419,12 @@ didn't overwrite it" and `payload.user_edited: true`, and review, repair and cur
 - `GET /api/skills` → `{active: [Skill & {user_edited, can_reset, lint: [Lint finding]}], pending: [Skill & {reason, origin, proposed_at, user_edited, changed_since_proposal, lint, vetting: Vetting|null}], archived: [Skill & {lint}], broken: [{folder, state: "active|pending_review|archived", path, lint}]}`
   (`broken` lists SKILL.md files in the skills folder that can't load, with why; pending `user_edited` is about the active skill it would replace, `changed_since_proposal` means that skill changed after the proposal was drafted, so approving would undo those changes; `active` includes skills whose `state` is `stale`; a pending entry whose name also appears in `active` is a proposed update, see `/diff`; `origin` is `{session_id?, task_id?, run_id?, curator?, merged_from?, repair?: true}` or `null`)
 - `GET /api/skills/{name}` → `Skill & {body, lint, vetting: Vetting|null, user_edited?, can_reset?}` (active, else pending, else archived copy; 404 if none; `user_edited`/`can_reset` on active skills; `vetting` only for skills from outside)
+- `GET /api/skills/{name}/file` (#184) → `{filename, text}` (`<name>.SKILL.md`) or, for a skill with more files,
+  `{filename, zip}` (`<name>.skill.zip` in base64): the skill as a file to pass on. 404 unknown skill; 409 when it is
+  too large to be opened again
+- `POST /api/skills/import` with `{text, filename}` or `{zip, filename}` instead of `url` (#184) adds a skill from such a
+  file, the same way: checked, made unique by name, pending until the user approves it, `source: "file"`. 400 when it isn't
+  a skill or is too large. Files in a zip that point outside the skill's own folder, and hidden ones, are left out
 - `POST /api/skills/import` `{url}` → `Skill & {body, lint, vetting}` (pending, `author: "community"`). `url` is a
   SKILL.md address or a GitHub file, folder or repository link (`github.com/<o>/<r>/blob|tree/<ref>/<path>` and
   `github.com/<o>/<r>` read `raw.githubusercontent.com/<o>/<r>/<ref>/<path>/SKILL.md`). Only the SKILL.md is
@@ -4531,3 +4560,47 @@ written to disk. After the recording the `primary` model writes the notes.
   `meeting_search` gives the checked decisions and actions instead of the summary, which can guess who promised what.
 - The desktop app records the computer's sound on Windows only for now; elsewhere it sends the `you` stream alone.
 - Event `meetings.updated` (section 1).
+
+---
+
+## 26. Cards and MCP Apps in the chat (owner: core, #190)
+
+Small pages in the chat: ones the assistant writes (`show_card`) and the pages MCP servers send for their results
+([MCP Apps](https://modelcontextprotocol.io/extensions/apps)). Neither is trusted ([ADR 0040](adr/0040-cards-run-in-a-frame-with-no-way-out.md)).
+
+- **The frame.** `GET /cards/frame?connect=<address>&resources=<address>` (both repeatable) → an empty page. It needs no
+  token, because it holds nothing. Its headers give it an origin of its own (`sandbox allow-scripts allow-forms`), no
+  network, no forms that send, no WebRTC (`Connection-Allowlist`; Chromium has no other rule for it). `connect` and `resources` open single web addresses (`https:`, for `connect`
+  also `wss:`) for an MCP App that asks for them; an address on this computer or the home network, or one that is not a
+  plain host, is left out. For an app's page Sentient also looks the names up, and leaves out one that leads to such an
+  address, or nowhere, at that moment (`*.example.com` has no single name to look up). The page posts `{sentientFrame: "ready"}` to the window, takes `{sentientPage: html}` once and
+  becomes that page. No frame can go to another address. After a load, or `{sentientFrame: "leaving"}`, the window
+  asks `{sentientPing: true}` a few times and closes a frame that stops answering `{sentientFrame: "here"}`.
+- **`show_card(title, html)`** (plugin `cards`, risk `read`, internal): only in a chat in the window, at most 200,000
+  characters. The call waits up to 8 seconds for the window to run the card: `{shown: true}`, `{error}` with the script
+  errors (the user doesn't see that card), or `{shown: true, note}` when no window ran it. A card with
+  nothing to use in it is turned down with an example of a `mermaid` block when its title says it is a diagram
+  ("flowchart", "diagram", "mind map", "org chart", "gantt") or it uses Mermaid itself; any other drawing is shown.
+- `POST /api/cards/{call_id}/report` `{session_id?, errors: [str]}` → `{ok: true}`. `session_id` is the chat, left out only
+  while a new chat has none: two chats can have a call with the same id. The window sends it once when the card has run.
+  Errors that come later, from a button for example, go into the stored result as `errors_when_used`, so the model sees
+  them with the next message. At most 3 errors of 300 characters are kept.
+- In the card: `--fg`, `--muted`, `--accent`, `--surface` and `--border` follow the window's look. A link asks the user
+  before it opens, `alert()`, `confirm()` and `prompt()` count as errors, and there is no storage.
+- **MCP Apps.** Sentient tells servers it can show `text/html;profile=mcp-app`. A tool in `GET /api/integrations/mcp` has
+  `app: true` when its results have a page (`_meta.ui.resourceUri`). Tools for the page only (`visibility: ["app"]`) are
+  not offered to the model and not listed.
+- `GET /api/mcp-apps/{tool_name}` → `{html, server, connect, resources, border}`; 404 when it has none or the server isn't
+  connected.
+- `GET /api/mcp-apps/{tool_name}/result?call_id=&session_id=` → what the server answered to that call, whole: with pictures
+  and `_meta`, which the model and the stored message don't get, and `structuredContent`, which they get as `structured`
+  when it says more than the text. Kept with its message (up to 5
+  million characters), copied when the chat is continued in a new one, and forgotten with it. 404 when it wasn't kept; the page then gets the stored result.
+- `POST /api/mcp-apps/{tool_name}/call` `{name, arguments}` → the MCP result. `name` is the server's own name of a tool.
+  404 when the server has no such tool, when its page may not use it, or when the app isn't connected. 403 for a tool
+  with another risk than `read`, one that is off or set to never, and one Sentient asks about first: an "ask" or "only if
+  I asked" rule, or approvals mode "always" without an "allow" rule (on the tool, or on its server).
+- The window answers `ui/initialize`, `ping`, `tools/call`, `ui/open-link` (the user sees the whole address and agrees
+  first) and `ui/request-display-mode` (always `inline`), and sends the tool's input, result and changes of the look. It
+  refuses everything else, `ui/message` too: a page can't write in the chat.
+- **Diagrams.** A `mermaid` code block in a reply is drawn by the window and shown as an image.

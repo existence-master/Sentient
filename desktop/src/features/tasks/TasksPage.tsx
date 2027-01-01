@@ -16,10 +16,11 @@ import {
   IconListDetails,
   IconRefresh,
   IconRoute,
+  IconTemplate,
   IconUsersGroup
 } from '@tabler/icons-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { Button, EmptyState, SegmentedControl, Skeleton } from '@/components/ui'
 import { AwayBanner } from '@/features/tasks/AwayBanner'
@@ -31,6 +32,8 @@ import { applyFilters, useNow, useTaskUrlState, useUserTimezone, type TasksView 
 import { ListView } from '@/features/tasks/ListView'
 import { needsAttention } from '@/features/tasks/meta'
 import { TaskComposer } from '@/features/tasks/TaskComposer'
+import { OpenTaskDialog } from '@/features/tasks/gallery/TaskFiles'
+import { TemplateGallery } from '@/features/tasks/gallery/TemplateGallery'
 import { TaskToolbar } from '@/features/tasks/TaskToolbar'
 import { useTasks } from '@/hooks/tasks'
 import { errorMessage, isNotImplemented } from '@/lib/api'
@@ -45,6 +48,7 @@ export function TasksPage() {
 
 function TasksHome() {
   const url = useTaskUrlState()
+  const [dialog, setDialog] = useState<'templates' | 'file' | null>(null)
   const tasks = useTasks()
   const tz = useUserTimezone()
   const now = useNow(30_000)
@@ -101,7 +105,7 @@ function TasksHome() {
       />
     )
   } else if (!all.length) {
-    content = <FirstTask />
+    content = <FirstTask onTemplates={() => setDialog('templates')} />
   } else if (url.view === 'calendar') {
     content = url.day ? (
       <DayView tasks={nonArchived} tz={tz} now={now} day={url.day} onDayChange={(day) => url.set({ day })} onBack={() => url.set({ day: null })} onSelectTask={select} />
@@ -119,7 +123,7 @@ function TasksHome() {
       <div className="@container flex min-w-0 flex-1 flex-col">
         <header className="shrink-0 px-8 pb-3 pt-6">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-60 flex-1">
               <h1 className="text-xl font-semibold tracking-tight text-fg">Tasks</h1>
               <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sm text-fg-muted">
                 {all.length === 0 ? (
@@ -141,6 +145,9 @@ function TasksHome() {
                 )}
               </p>
             </div>
+            <Button size="sm" variant="secondary" leftIcon={<IconTemplate size={15} />} onClick={() => setDialog('templates')}>
+              Ready tasks
+            </Button>
             <SegmentedControl<TasksView>
               aria-label="View"
               value={url.view}
@@ -182,6 +189,8 @@ function TasksHome() {
           </motion.aside>
         )}
       </AnimatePresence>
+      <TemplateGallery open={dialog === 'templates'} onOpenChange={(o) => setDialog(o ? 'templates' : null)} onOpenFile={() => setDialog('file')} />
+      <OpenTaskDialog open={dialog === 'file'} onOpenChange={(o) => setDialog(o ? 'file' : null)} />
       <NavigateGuard onMissing={() => navigate('/tasks', { replace: true })} />
     </div>
   )
@@ -243,7 +252,7 @@ const STARTERS = [
   { icon: IconUsersGroup, title: 'With parallel agents', prompt: 'Research these 5 note-taking apps and compare pricing, sync and offline support' }
 ]
 
-function FirstTask() {
+function FirstTask({ onTemplates }: { onTemplates: () => void }) {
   return (
     <div className="mx-auto max-w-3xl py-10 text-center">
       <h2 className="text-lg font-semibold tracking-tight text-fg">Hand off your first task</h2>
@@ -268,6 +277,9 @@ function FirstTask() {
           </button>
         ))}
       </div>
+      <Button className="mt-5" variant="secondary" leftIcon={<IconTemplate size={15} />} onClick={onTemplates}>
+        See all ready tasks
+      </Button>
     </div>
   )
 }
