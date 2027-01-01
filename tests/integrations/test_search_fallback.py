@@ -75,7 +75,10 @@ async def test_your_own_searxng_is_never_replaced(app, ctx, ddg):
 def engines(monkeypatch):
     """What each keyless engine answers: rows, or what it raises. Without an answer: nothing found."""
     import ddgs
+    from ddgs.engines import ENGINES
 
+    for engine in search.KEYLESS:  # ddgs switches engines off and on between versions
+        monkeypatch.setitem(ENGINES["text"], engine, object)
     answers, asked = {}, []
 
     class FakeDDGS:
@@ -106,7 +109,6 @@ async def test_an_engine_the_library_switched_off_is_left_out(app, ctx, engines,
     """ddgs takes an engine it doesn't have as "choose yourself", and would ask ones we never named."""
     from ddgs.engines import ENGINES
 
-    assert set(search.KEYLESS) <= set(ENGINES["text"])  # the version we ship has them all
     monkeypatch.delitem(ENGINES["text"], "mojeek")
     await app.registry.get("web_search").call(ctx, {"query": "x"})
     assert engines[1] == ["duckduckgo", "brave", "startpage"]

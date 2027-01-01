@@ -3723,7 +3723,7 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   memory functions (`memory_*`) or returns `{"alert": ...}` with a `changed`/`noteworthy` condition, or reads a key the
   tool's result never has (#366; `sentient.tasks.scripts.RESULT_KEYS`/`ITEM_KEYS`: `web_fetch` →
   `{url, title, content, truncated}`, `web_search` → `{query, provider, results: [{title, url, snippet}], note?}` (`provider`: who answered; a search without a
-  key asks `duckduckgo`, then `brave`, `mojeek` and `startpage` until one does, #656),
+  key asks `duckduckgo`, then `brave`, `mojeek` and `startpage` until one does, without those the installed `ddgs` has switched off, #656),
   `news_search`/`news_top_headlines` → `{provider, query|country+category, articles: [{title, source, url,
   published_at, summary}]}`; for example `tools.web_fetch(...)["html"]`, or a string key on the `results` list). The
   planner prompt lists the same shapes. With the user's request (the original prompt, their messages in the task's

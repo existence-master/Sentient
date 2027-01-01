@@ -690,7 +690,7 @@ class IntegrationsConfig(BaseModel):
     search_provider: Literal["duckduckgo", "youcom", "brave", "google_cse", "searxng"] = Field(
         "duckduckgo",
         description="Who web searches go to. DuckDuckGo and You.com need no key. When DuckDuckGo has no answer, Brave, "
-        "Mojeek and Startpage are asked, one at a time.",
+        "Mojeek and Startpage are asked, one at a time, if they work at the moment.",
     )
     searxng_url: str = Field("", description="Base URL of a SearXNG instance when search_provider is searxng.")
     weather_provider: Literal["open_meteo", "accuweather"] = Field(
