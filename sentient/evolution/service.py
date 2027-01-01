@@ -1136,6 +1136,9 @@ class EvolutionService(Service):
             " ORDER BY created_at, id LIMIT 8",  # in watermark order, so the limit never jumps over a summary
             (*params, *personal_params),
         )
+        # before the next line: when this run is cut off, the next one looks at the same hours again
+        if (over := await app.memory.over_since(since, nowiso)) is not None:
+            app.workspace.scrub([], cfg.assistant.user_name, over)
         await store.set_meta("evolution.profile_last_run", nowiso)
         # saved after every read, also an empty one: the next read starts where this one did, never at this run's time
         await store.set_meta(PROFILE_FACTS_MARK, next_watermark(facts_mark, new_facts, "updated_at", "id"))

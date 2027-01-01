@@ -1374,7 +1374,7 @@ class FactMemory:
     async def _note_end(self, fid: int) -> None:
         """Work out until when a new or changed memory is something to act on (#651). Files and imports are left out:
         their "Friday" was written some other week."""
-        row = await self.store.fetchone("SELECT content, source FROM facts WHERE id = ?", (fid,))
+        row = await self.store.fetchone("SELECT content, source, updated_at FROM facts WHERE id = ?", (fid,))
         if row is None or str(row["source"]).partition(":")[0] in {"file", "import"}:
             return
         text, now, tz = row["content"], datetime.now(UTC), self._tz()
@@ -1387,14 +1387,17 @@ class FactMemory:
             log.warning("no time to act on a memory until: %s", exc)
             return
         if until is not None:
-            await self._write_end(fid, until, "content = ? AND act_until IS NULL", [text])
+            # not when anything changed while the model thought: also the user saying there is no end
+            await self._write_end(fid, until, "updated_at = ? AND act_until IS NULL", [row["updated_at"]])
 
     async def _write_end(self, fid: int, until: str | None, where: str, params: list) -> None:
-        """It is kept for at least a day after that time: gone before it would be no use."""
+        """It is kept for at least a day after that time: gone before it would be no use. ``updated_at`` changes with
+        it, so a merge that read the memory before sees that it is another one now."""
         keep = (datetime.fromisoformat(until) + timedelta(days=1)).isoformat() if until else None
         await self.store.execute(
-            "UPDATE facts SET act_until = ?, expires_at = CASE WHEN expires_at < ? THEN ? ELSE expires_at END"
-            f" WHERE id = ? AND {where}", (until, keep, keep, fid, *params),
+            "UPDATE facts SET act_until = ?, expires_at = CASE WHEN expires_at < ? THEN ? ELSE expires_at END,"
+            " updated_at = CASE WHEN state = 'superseded' THEN updated_at ELSE ? END"
+            f" WHERE id = ? AND {where}", (until, keep, keep, now_iso(), fid, *params),
         )
 
     async def set_act_until(self, fid: int, value: Any) -> dict:
@@ -1405,8 +1408,6 @@ class FactMemory:
         if row is None:
             raise KeyError(fid)
         await self._write_end(fid, until, "1", [])
-        await self.store.execute(
-            "UPDATE facts SET updated_at = ? WHERE id = ? AND state != 'superseded'", (now_iso(), fid))
         self.publish("UPDATE", fid, row["content"], reason="act_until")
         fact = await self.get_fact(fid)
         assert fact is not None
@@ -1581,6 +1582,13 @@ class FactMemory:
         gone = set(ids)
         remaining = [(int(r["id"]), str(r["content"])) for r in rows if int(r["id"]) not in gone]
         return origins.Erased(texts, remaining, self.config.assistant.user_name)
+
+    async def over_since(self, since: str, now: str) -> origins.Erased | None:
+        """What the memories say whose time to act on them passed in between (#651), for the files that go into every
+        prompt: a line there can't say that it is over. None when there are none."""
+        rows = await self.store.fetchall(
+            f"SELECT id, content FROM facts WHERE {IN_USE} AND act_until > ? AND act_until <= ?", (since, now))
+        return await self._erased([r["content"] for r in rows], [int(r["id"]) for r in rows]) if rows else None
 
     async def _note_summary_vecs(self, pending: int, vec_ids: list) -> None:
         """Merge summary vector row IDs into a pending erase's payload (#462), so a retry can still reach the

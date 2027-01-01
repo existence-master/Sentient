@@ -42,6 +42,25 @@ def test_only_a_memory_that_names_a_day_is_asked_about(text, ask):
     ("The visit is from 9 January to 15 January.", "event", "2027-01-09", "2027-01-15 23:59"),  # the last day
     ("The trip is from 28 December to 3 January.", "event", "2027-12-28", "2028-01-03 23:59"),
     ("The exam is on 05/03/2027.", "event", "2027-03-05", "2027-03-05 23:59"),
+    # a number is a day only where it is written as one
+    ("Dad's flight lands at 6 pm on Friday.", "event", "2027-01-06", None),
+    ("Dinner for 6 people on Friday.", "event", "2027-01-06", None),
+    ("The visit lasts until the 11th.", "event", "2027-01-11", "2027-01-11 23:59"),
+    ("The course runs 9 to 15 January.", "event", "2027-01-15", "2027-01-15 23:59"),
+    ("The course runs January 9-15.", "event", "2027-01-09", "2027-01-15 23:59"),
+    ("The fair is from Friday to Sunday.", "event", "2027-01-08", "2027-01-10 23:59"),
+    ("The fair is from 5 pm Friday to 9 pm Sunday.", "event", "2027-01-08", "2027-01-10 21:00"),
+    # another date in the note is not the end of this one
+    ("Maya must submit the report by 9 January before the conference on 15 January.", "deadline", "2027-01-09", "2027-01-09 23:59"),
+    # "in 3 days" is one day, whatever the model counted
+    ("Maya has a call in 3 days.", "event", "2027-01-07", "2027-01-07 23:59"),
+    ("Maya has a call in 3 days.", "event", "2027-01-08", "2027-01-07 23:59"),
+    ("Maya has a call in a few days.", "event", "2027-01-08", None),
+    # each time belongs to the day next to it
+    ("The flight departs at 11 pm on 8 January and lands at 6 am on 9 January.", "event", "2027-01-09", "2027-01-09 06:00"),
+    ("The flight departs on 8 January at 11 pm and lands on 9 January at 6 am.", "event", "2027-01-09", "2027-01-09 06:00"),
+    ("The flight leaves on Friday at 11 pm, arriving Saturday.", "event", "2027-01-09", "2027-01-09 23:59"),
+    ("The party on Saturday is from 9 pm to 1 am.", "event", "2027-01-09", "2027-01-10 01:00"),
     ("Maya starts a job on 12 January.", "start", "2027-01-12", None),
     ("Dad's flight lands at 6 pm on Friday.", "event", "2027-01-20", None),  # a day the words don't name
     ("Dad's flight landed at 9 am today.", "event", "2027-01-04", None),  # over already
@@ -119,9 +138,48 @@ async def test_new_words_get_a_new_time_and_the_users_own_wins(app):
     assert fact["act_until"] is None
     await app.memory.set_act_until(fid, "2099-01-01T09:00")  # the user's timezone
     mine = (await app.memory.get_fact(fid))["act_until"]
-    await app.memory._write_end(fid, _end(1), "content = ? AND act_until IS NULL", ["Dad lives in Pune."])  # a slow model
-    assert (await app.memory.get_fact(fid))["act_until"] == mine
-    assert (await app.memory.set_act_until(fid, None))["act_until"] is None
+    assert mine is not None
+
+
+@pytest.mark.parametrize("value", ["2099-01-01T09:00", None])
+async def test_what_the_user_says_while_the_model_thinks_wins(app, monkeypatch, value):
+    """Also "no end", which leaves the field as empty as it was."""
+    fid = await add_fact(app.memory, "The flight lands on Friday.")
+    day = datetime.now(app.memory._tz()).date()
+    day += timedelta(days=(4 - day.weekday()) % 7)
+
+    async def slow(role, messages, **kw):
+        await app.memory.set_act_until(fid, value)
+        return {"kind": "event", "day": day.isoformat()}
+
+    monkeypatch.setattr(app.llm, "complete_json", slow)
+    await app.memory._note_end(fid)
+    got = (await app.memory.get_fact(fid))["act_until"]
+    assert (got is None) if value is None else got.startswith("2099")
+
+
+async def test_a_merge_sees_that_a_time_came_in(app, monkeypatch):
+    a, b = await add_fact(app.memory, "The flight lands on Friday."), await add_fact(app.memory, "Dad lands on Friday.")
+    embed = app.memory._embed
+
+    async def slow(texts):
+        await app.memory._write_end(a, _end(9), "act_until IS NULL", [])
+        return await embed(texts)
+
+    monkeypatch.setattr(app.memory, "_embed", slow)
+    assert await app.memory.merge_facts(a, "Dad's flight lands on Friday.", [b]) is None  # another night
+    assert (await app.memory.get_fact(a))["act_until"] is not None
+
+
+async def test_what_is_over_leaves_memory_md_without_a_new_memory(app):
+    fid = await add_fact(app.memory, "Dad's flight AI101 lands in Pune on Friday.")
+    await app.memory.set_act_until(fid, _end(2))
+    await app.evolution.update_profile(force=True)
+    app.workspace.write("memory", "# Long-term memory\n\n- Dad's flight AI101 lands in Pune on Friday.\n- Maya likes tea.\n")
+    asked = len(app.llm.text_calls)
+    await app.evolution.update_profile(datetime.now(UTC) + timedelta(hours=3), force=True)
+    assert app.workspace.memory.read_text(encoding="utf-8") == "# Long-term memory\n\n- Maya likes tea.\n"
+    assert len(app.llm.text_calls) == asked  # in code
 
 
 async def test_files_and_imports_get_none(app):
