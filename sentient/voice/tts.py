@@ -447,6 +447,7 @@ ELEVENLABS_DEFAULT_VOICE = "OZ0L6eISlOejga3XjDFt"  # Talia, when available on th
 
 class OpenAITTS(TTSProvider):
     name = "openai"
+    any_language = True
     SAMPLE_RATE = 24000  # response_format=pcm is raw 24 kHz 16-bit mono
 
     def __init__(self, voice: str = "", speed: float = 1.0, model: str = "", api_base: str | None = None):
@@ -485,6 +486,7 @@ class OpenAITTS(TTSProvider):
 
 class ElevenLabsTTS(TTSProvider):
     name = "elevenlabs"
+    any_language = True
     SAMPLE_RATE = 22050
 
     def __init__(self, voice: str = "", speed: float = 1.0, model: str = "", api_base: str | None = None):

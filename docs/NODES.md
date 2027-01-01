@@ -83,8 +83,8 @@ The first message after connecting, within 15 seconds.
 - `kind`: `phone` | `glasses` | `watch` | `custom` (`desktop` is reserved for the desktop app).
 - Exactly one of `token` / `pair_code` (a `pair_code` is used if the token is rejected).
 - `state` is optional (same fields as §4.3).
-- `subscribe` is optional: a list of extra message types the device wants. `"tasks"` is the only one (§4.7); anything
-  else, or a value that is not a list, is ignored.
+- `subscribe` is optional: a list of extra message types the device wants. `"tasks"` (§4.7) and
+  `"captions"` (§4.8); anything else, or a value that is not a list, is ignored.
 
 ```json
 {"type": "welcome", "protocol": 1, "node_id": "9c1e0f3a2b4d6e71", "name": "Maya's glasses",
@@ -191,6 +191,21 @@ task changes (several changes within half a second go out as one message):
 is empty when there are none. `activity` is the task's latest step in a few words (a tool it is using, or a short
 note), or null before its first step. The web app and the desktop app (for its tray) subscribe; a device that does not
 subscribe never receives `tasks`.
+
+### 4.8 Captions of a translated conversation
+Glasses can interpret: say "translate to Spanish" in a voice session, and "stop translating" to end
+([API.md](API.md) section 9). They have no screen, so a device that sent `"subscribe": ["captions"]` gets what is said:
+
+```json
+{"type": "captions", "id": "5b0c", "on": true, "device": "Maya's glasses", "languages": ["en", "es"]}
+{"type": "captions", "id": "5b0c", "on": true, "device": "Maya's glasses", "languages": ["en", "es"],
+ "line": {"id": 1, "from": "en", "to": "es", "text": "Where is the station?", "translation": "¿Dónde está la estación?", "ms": 1400}}
+{"type": "captions", "id": "5b0c", "on": false, "device": "Maya's glasses", "languages": []}
+```
+
+`line.note`, when there, is a sentence for the user. `{"type": "stop_translation", "id": "5b0c"}` ends the translation.
+Captions are never stored, so a device that connects later doesn't get the earlier ones. The device that translates gets
+them in its own voice session instead (`translating` and `translation`).
 
 ## 5. Capabilities
 
