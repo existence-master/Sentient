@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from sentient.integrations.mcp import mcp_tool_name
 from tests.conftest import FakeProvider
 
 SERVER = Path(__file__).with_name("mcp_echo_server.py")
+LEAKY_SERVER = Path(__file__).with_name("mcp_leaky_server.py")
 
 
 def test_tool_name_sanitizing():
@@ -84,3 +86,23 @@ async def test_mcp_add_with_env_secret_and_broken_server(app, keychain):
     await app.integrations.mcp.remove("broken")
     await app.integrations.mcp.remove("echo2")
     assert "mcp:echo2" not in keychain
+
+
+async def test_mcp_server_stderr_is_logged_without_its_key(app, keychain, caplog):
+    """#614: what a stdio server prints goes through the key filter before it reaches the log."""
+    token = "sk-leaky-test-1234567890"
+    with caplog.at_level(logging.INFO, logger="sentient.integrations.mcp"):
+        added = await app.integrations.mcp.add(
+            "leaky", {"transport": "stdio", "command": sys.executable, "args": [str(LEAKY_SERVER)],
+                      "env": {"LEAKY_TOKEN": token}},
+            wait_s=60)
+        assert added["status"] == "connected"
+        # the reader thread logs asynchronously; give it a moment to drain the pipe
+        for _ in range(100):
+            if "starting with key" in caplog.text:
+                break
+            await asyncio.sleep(0.1)
+    assert token not in caplog.text
+    assert "mcp server leaky: starting with key <secret>" in caplog.text
+    assert "x" * 5000 not in caplog.text and "[truncated]" in caplog.text  # very long lines are cut
+    await app.integrations.mcp.remove("leaky")

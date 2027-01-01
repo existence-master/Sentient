@@ -29,13 +29,15 @@ import hashlib
 import ipaddress
 import json
 import logging
+import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
-from sentient import cards
+from sentient import cards, secrets
 from sentient.integrations import mcp_vet
 from sentient.integrations.base import IntegrationError, JsonSchemaTool
 from sentient.integrations.common import delete_secret, load_secret_json, store_secret_json
@@ -81,6 +83,91 @@ SIGN_IN_MESSAGES = {
     "headers": "The server didn't accept the saved headers. Change their values with the key button on the server.",
     "oauth": "Sign in to use this server.",
 }
+# A stdio server's stderr is drained through a pipe (see _ServerErrLog) so a saved key it prints
+# never reaches the log (#614). One line and one connection are both capped, so a chatty or broken
+# server can neither block on a full pipe nor flood the log.
+MAX_SERVER_LOG_LINE = 2000
+MAX_SERVER_LOG_TOTAL = 100_000
+MIN_REDACTED_VALUE = 8  # shorter env values are ordinary words, not keys (#561 uses the same floor)
+
+
+class _ServerErrLog:
+    """The ``errlog`` stream handed to ``stdio_client`` for one stdio server.
+
+    The MCP library passes this stream's file descriptor to the server process as its stderr, so it
+    must be a real pipe, not an in-memory stream. A daemon thread reads the other end line by line,
+    hides saved keys, and writes each line to the log with the server's name in front. Reading never
+    stops while the server runs, so the server cannot block on a full pipe; lines past the caps are
+    still read and thrown away.
+
+    The parent keeps the pipe's write end open for the life of the connection. ``close()`` runs after
+    the client context has stopped the server, so closing that end is what gives the reader its EOF
+    on every platform, Windows included. A grandchild that keeps stderr open can delay the EOF, so
+    the join is bounded and the thread is a daemon.
+    """
+
+    def __init__(self, name: str, env: dict) -> None:
+        self.name = name
+        self._values = sorted({str(v) for v in env.values() if len(str(v)) >= MIN_REDACTED_VALUE},
+                              key=len, reverse=True)
+        self._read_fd, write_fd = os.pipe()
+        self.stream = os.fdopen(write_fd, "w", encoding="utf-8", errors="replace")
+        self._thread = threading.Thread(target=self._pump, name=f"mcp-errlog:{name}", daemon=True)
+        self._written = 0
+        self._capped = False
+
+    def start(self) -> _ServerErrLog:
+        self._thread.start()
+        return self
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            self.stream.close()
+        self._thread.join(timeout=2)
+
+    def _redact(self, line: str) -> str:
+        # secrets.redact (#561) hides every key the engine has read; until it lands, the values this
+        # server was actually given are the ones it can print, so hide those by exact match.
+        redact = getattr(secrets, "redact", None)
+        if callable(redact):
+            line = redact(line)
+        for value in self._values:
+            line = line.replace(value, "<secret>")
+        return line
+
+    def _emit(self, line: str, *, truncated: bool = False) -> None:
+        line = self._redact(line.rstrip("\r\n"))
+        if not line.strip():
+            return
+        if truncated or len(line) > MAX_SERVER_LOG_LINE:
+            line = line[:MAX_SERVER_LOG_LINE] + "… [truncated]"
+        if self._written >= MAX_SERVER_LOG_TOTAL:
+            if not self._capped:
+                self._capped = True
+                log.info("mcp server %s: further output is not logged (limit reached)", self.name)
+            return
+        self._written += len(line)
+        log.info("mcp server %s: %s", self.name, line)
+
+    def _pump(self) -> None:
+        limit = MAX_SERVER_LOG_LINE * 4  # bytes; a line longer than this is cut and the rest discarded
+        discarding = False
+        try:
+            with os.fdopen(self._read_fd, "rb") as stream:
+                while True:
+                    raw = stream.readline(limit + 1)
+                    if not raw:
+                        break
+                    if discarding:
+                        discarding = not raw.endswith(b"\n")
+                        continue
+                    if len(raw) > limit and not raw.endswith(b"\n"):
+                        discarding = True
+                        self._emit(raw.decode("utf-8", "replace"), truncated=True)
+                    else:
+                        self._emit(raw.decode("utf-8", "replace"))
+        except (OSError, ValueError):  # the pipe went away with the server; nothing left to drain
+            pass
 
 
 def sanitize(value: str) -> str:
@@ -939,11 +1026,20 @@ class MCPManager:
             ):
                 yield client
             return
+        from mcp.client.stdio import stdio_client
+
         env = dict(spec.get("env") or {})
         env.update(load_secret_json(f"mcp:{name}") or {})
         params = StdioServerParameters(command=spec["command"], args=list(spec.get("args") or []), env=env or None)
-        async with Client(params, read_timeout_seconds=timeout, extensions=[_apps_extension()]) as client:
-            yield client
+        # errlog is ours, not the process stderr: what the server prints is filtered before it is
+        # logged, so a saved key in its own traceback stays out of the log (#614).
+        errlog = _ServerErrLog(name, env).start()
+        try:
+            async with Client(stdio_client(params, errlog=errlog.stream), read_timeout_seconds=timeout,
+                              extensions=[_apps_extension()]) as client:
+                yield client
+        finally:
+            await asyncio.to_thread(errlog.close)
 
     def _stored_sign_in(self, name: str, url: str) -> SentientOAuthProvider:
         """OAuth for background connections: uses and refreshes the stored sign-in, never opens a browser."""
