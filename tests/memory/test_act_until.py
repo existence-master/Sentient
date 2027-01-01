@@ -61,6 +61,8 @@ def test_only_a_memory_that_names_a_day_is_asked_about(text, ask):
     ("The flight departs on 8 January at 11 pm and lands on 9 January at 6 am.", "event", "2027-01-09", "2027-01-09 06:00"),
     ("The flight leaves on Friday at 11 pm, arriving Saturday.", "event", "2027-01-09", "2027-01-09 23:59"),
     ("The party on Saturday is from 9 pm to 1 am.", "event", "2027-01-09", "2027-01-10 01:00"),
+    ("The party is on Friday from 11 pm to 1 am Saturday.", "event", "2027-01-09", "2027-01-09 01:00"),
+    ("The party is on Friday from 11 pm to 1 am Saturday.", "event", "2027-01-08", "2027-01-09 01:00"),
     ("Maya starts a job on 12 January.", "start", "2027-01-12", None),
     ("Dad's flight lands at 6 pm on Friday.", "event", "2027-01-20", None),  # a day the words don't name
     ("Dad's flight landed at 9 am today.", "event", "2027-01-04", None),  # over already
@@ -158,6 +160,20 @@ async def test_what_the_user_says_while_the_model_thinks_wins(app, monkeypatch, 
     assert (got is None) if value is None else got.startswith("2099")
 
 
+async def test_new_words_given_on_approval_get_no_answer_about_the_old_ones(app, monkeypatch):
+    fid = await add_fact(app.memory, "The flight lands on Friday.")
+    day = datetime.now(app.memory._tz()).date()
+    day += timedelta(days=(4 - day.weekday()) % 7)
+
+    async def slow(role, messages, **kw):  # what approve writes first, before its new updated_at
+        await app.store.execute("UPDATE facts SET content = 'Dad lives in Pune.', act_until = NULL WHERE id = ?", (fid,))
+        return {"kind": "event", "day": day.isoformat()}
+
+    monkeypatch.setattr(app.llm, "complete_json", slow)
+    await app.memory._note_end(fid)
+    assert (await app.memory.get_fact(fid))["act_until"] is None
+
+
 async def test_a_merge_sees_that_a_time_came_in(app, monkeypatch):
     a, b = await add_fact(app.memory, "The flight lands on Friday."), await add_fact(app.memory, "Dad lands on Friday.")
     embed = app.memory._embed
@@ -180,6 +196,19 @@ async def test_what_is_over_leaves_memory_md_without_a_new_memory(app):
     await app.evolution.update_profile(datetime.now(UTC) + timedelta(hours=3), force=True)
     assert app.workspace.memory.read_text(encoding="utf-8") == "# Long-term memory\n\n- Maya likes tea.\n"
     assert len(app.llm.text_calls) == asked  # in code
+
+
+async def test_a_memory_that_was_over_before_keeps_no_line(app):
+    """Two with the same words and another time: neither keeps the line once both are over."""
+    said = "Dad's flight AI101 lands in Pune on Friday."
+    a, b = await add_fact(app.memory, said), await add_fact(app.memory, said + " ")
+    await app.memory.set_act_until(a, _end(1))
+    await app.memory.set_act_until(b, _end(5))
+    now = datetime.now(UTC)
+    first = await app.memory.over_since(now.isoformat(), (now + timedelta(hours=2)).isoformat())
+    assert not first(said)  # the other one is still to come
+    second = await app.memory.over_since((now + timedelta(hours=2)).isoformat(), (now + timedelta(hours=6)).isoformat())
+    assert second(said)
 
 
 async def test_files_and_imports_get_none(app):

@@ -1387,8 +1387,9 @@ class FactMemory:
             log.warning("no time to act on a memory until: %s", exc)
             return
         if until is not None:
-            # not when anything changed while the model thought: also the user saying there is no end
-            await self._write_end(fid, until, "updated_at = ? AND act_until IS NULL", [row["updated_at"]])
+            # not when anything changed while the model thought: also the user saying there is no end, and new words
+            # given while it was approved (those come before the new ``updated_at``)
+            await self._write_end(fid, until, "updated_at = ? AND content = ? AND act_until IS NULL", [row["updated_at"], text])
 
     async def _write_end(self, fid: int, until: str | None, where: str, params: list) -> None:
         """It is kept for at least a day after that time: gone before it would be no use. ``updated_at`` changes with
@@ -1586,9 +1587,10 @@ class FactMemory:
     async def over_since(self, since: str, now: str) -> origins.Erased | None:
         """What the memories say whose time to act on them passed in between (#651), for the files that go into every
         prompt: a line there can't say that it is over. None when there are none."""
-        rows = await self.store.fetchall(
-            f"SELECT id, content FROM facts WHERE {IN_USE} AND act_until > ? AND act_until <= ?", (since, now))
-        return await self._erased([r["content"] for r in rows], [int(r["id"]) for r in rows]) if rows else None
+        over = await self.store.fetchall(f"SELECT id, content, act_until FROM facts WHERE {IN_USE} AND act_until <= ?", (now,))
+        new = [r["content"] for r in over if r["act_until"] > since]
+        # one that was over before keeps no line in either
+        return await self._erased(new, [int(r["id"]) for r in over]) if new else None
 
     async def _note_summary_vecs(self, pending: int, vec_ids: list) -> None:
         """Merge summary vector row IDs into a pending erase's payload (#462), so a retry can still reach the

@@ -141,16 +141,19 @@ def _end_of(text: str, day: date, days: list[_Day]) -> datetime:
         # " and lands at ": the day before such a word belongs to something else
         return len(between) + (100 if re.search(r"[,;]|\b(?:and|then|but)\b", between, re.IGNORECASE) else 0)
 
-    ends, before = [], None
+    ends, before, its_day = [], None, None
     for clock in _clocks(text):
         nearest = min(days, key=lambda x: gap(clock, x), default=None)
-        if nearest is None or day in nearest.days:
-            at = datetime.combine(day, clock[2])
-            # "from 9 pm to 1 am": the next day
-            if before and clock[2] < before[2] and re.fullmatch(_TO, text[before[1]:clock[0]], re.IGNORECASE):
-                at += timedelta(days=1)
-            ends.append(at)
-        before = clock
+        # "from 9 pm to 1 am": the next day
+        overnight = before and clock[2] < before[2] and re.fullmatch(_TO, text[before[1]:clock[0]], re.IGNORECASE)
+        if overnight and nearest is not its_day:  # "on Friday from 11 pm to 1 am Saturday" names it already
+            if day in nearest.days:
+                ends.append(datetime.combine(day, clock[2]))
+            elif day in its_day.days and day + timedelta(days=1) in nearest.days:
+                ends.append(datetime.combine(day + timedelta(days=1), clock[2]))
+        elif nearest is None or day in nearest.days:
+            ends.append(datetime.combine(day + timedelta(days=bool(overnight)), clock[2]))
+        before, its_day = clock, nearest
     return max(ends, default=datetime.combine(day, time(23, 59)))
 
 
