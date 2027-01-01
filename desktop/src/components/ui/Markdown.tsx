@@ -2,10 +2,9 @@ import { IconCheck, IconCopy } from '@tabler/icons-react'
 import { createContext, memo, useContext, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
-import remarkGfm from 'remark-gfm'
 import { getBridge } from '@/lib/bridge'
 import { cn, copyText } from '@/lib/utils'
-import { htmlAsText } from './asWritten'
+import { readingOptions } from './asWritten'
 import { Diagram } from './Diagram'
 
 /** A diagram is drawn once its text is complete. */
@@ -82,8 +81,6 @@ const components: Components = {
   img: ({ src, alt }) => (typeof src === 'string' && /^(https?:|data:image\/)/.test(src) ? <img src={src} alt={alt ?? ''} loading="lazy" /> : null)
 }
 
-const remarkPlugins = [remarkGfm]
-const asWrittenPlugins = [remarkGfm, htmlAsText]
 const rehypePlugins: ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [[rehypeHighlight, { detect: false }]]
 
 export interface MarkdownProps {
@@ -99,13 +96,7 @@ export const Markdown = memo(function Markdown({ children, streaming, className,
   return (
     <Streaming.Provider value={!!streaming}>
       <div className={cn('md', streaming && 'md-streaming', className)}>
-        <ReactMarkdown
-          remarkPlugins={asWritten ? asWrittenPlugins : remarkPlugins}
-          rehypePlugins={rehypePlugins}
-          components={components}
-          disallowedElements={asWritten ? ['img'] : undefined}
-          skipHtml
-        >
+        <ReactMarkdown {...readingOptions(asWritten)} rehypePlugins={rehypePlugins} components={components}>
           {children}
         </ReactMarkdown>
       </div>
