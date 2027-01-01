@@ -37,6 +37,7 @@
  *   model.busy            -> ['models', 'busy'] (the title bar's "model busy" indicator)
  *   backup.updated        -> refetch ['backups'] (Settings > Backups)
  *   meetings.updated      -> refetch ['meetings']; stop capturing when this one is no longer recorded
+ *   lists.updated         -> refetch ['lists']
  *   folders.updated       -> refetch ['folders'] (Settings > Folders: progress of a look through a folder)
  *   import.updated        -> ['import', 'memory', 'job'] (an import from ChatGPT, Claude or OpenClaw; + memory review when it ends)
  *   (most of the above, and a finished chat reply, also refetch ['timeline'] once things settle: the Activity screen)
@@ -380,6 +381,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
       meetingEnded(e.data)
     })
   )
+  offs.push(live.onDomain('lists.updated', () => void qc.invalidateQueries({ queryKey: qk.lists })))
   offs.push(live.onDomain('folders.updated', () => void qc.invalidateQueries({ queryKey: qk.folders })))
   offs.push(
     live.onDomain('import.updated', (e) => {
@@ -396,7 +398,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
   offs.push(
     live.onState((s) => {
       if (s === 'open' && prev === 'reconnecting') {
-        for (const key of [qk.sessions, qk.notifications, qk.tasks.all, qk.integrations.all, qk.bootstrap, qk.stop, qk.sensors, qk.modelBusy, qk.folders, qk.meetings, qk.speechPack, qk.voiceStatus, deviceKeys.all, channelKeys.all, browserKeys.status, browserKeys.profiles]) {
+        for (const key of [qk.sessions, qk.notifications, qk.tasks.all, qk.integrations.all, qk.bootstrap, qk.stop, qk.sensors, qk.modelBusy, qk.folders, qk.lists, qk.meetings, qk.speechPack, qk.voiceStatus, deviceKeys.all, channelKeys.all, browserKeys.status, browserKeys.profiles]) {
           void qc.invalidateQueries({ queryKey: key })
         }
       }

@@ -7,6 +7,7 @@ import {
   IconMessages,
   IconWorldWww,
   IconBrain,
+  IconChecklist,
   IconEdit,
   IconListCheck,
   IconMessageCircle,
@@ -140,6 +141,9 @@ function PaletteBody({ close }: { close: () => void }) {
           </Item>
           <Item icon={IconListCheck} onSelect={() => go('/tasks')}>
             Tasks
+          </Item>
+          <Item icon={IconChecklist} onSelect={() => go('/lists')} keywords={['shopping', 'groceries', 'packing', 'to do', 'things']}>
+            Lists
           </Item>
           <Item icon={IconActivity} onSelect={() => go('/activity')} keywords={['timeline', 'history', 'log', 'what did it do']}>
             Activity

@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from datetime import datetime, time, timedelta
 
 from sentient.agent.fastpath.base import ALARM, ANY, LIGHT, REMINDER, SWITCH, TIMER, Command
+from sentient.lists.names import name_key, split_items
 
 code = "en"
 
@@ -483,6 +484,108 @@ _DEVICES = {
     "plug": (SWITCH, False), "plugs": (SWITCH, True), "socket": (SWITCH, False), "sockets": (SWITCH, True),
 }
 # never a quick home command: settings, Sentient's own things, and locks and alarms (they always ask) go to the model
+# ---------------------------------------------------------------------------- lists (#690)
+_ON_LIST = r"(?:my\s+|the\s+|our\s+)?(?:(?P<name>[\w'-]+(?:\s+[\w'-]+){0,3}?)\s+)?list"
+_LIST_ADD = re.compile(
+    rf"^(?:add|put|stick|write|note)\s+(?:down\s+)?(?P<items>.+?)\s+(?:on\s*to|on|to|in\s*to|in)\s+{_ON_LIST}$", re.I)
+_LIST_TAKE = [
+    re.compile(rf"^(?:take|remove|delete|strike|scratch|cross|tick|check)\s+(?:off\s+)?(?P<items>.+?)\s+(?:off\s+of|off|from)\s+{_ON_LIST}$", re.I),
+    re.compile(rf"^(?:cross|tick|check)\s+(?:off\s+)?(?P<items>.+?)\s+(?:off\s+)?on\s+{_ON_LIST}$", re.I),
+]
+_LIST_CLEAR = re.compile(rf"^(?:clear|empty)\s+(?:out\s+)?{_ON_LIST}$", re.I)
+_LIST_READ = [
+    re.compile(rf"^what(?:'s|\s+is|\s+do\s+i\s+have)\s+(?:left\s+)?(?:on|in)\s+{_ON_LIST}$", re.I),
+    re.compile(rf"^(?:show|read|tell|give|check)\s+(?:me\s+)?(?:what's\s+on\s+)?{_ON_LIST}$", re.I),
+]
+_LIST_GOT = re.compile(r"^(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:just\s+|already\s+)?(?:got|bought|picked\s+up|grabbed)\s+(?P<items>.+?)"
+                       r"(?:\s+(?:now|already))?$", re.I)
+_LIST_NAMES = re.compile(r"^(?:(?:show|read|tell)\s+(?:me\s+)?(?:all\s+)?(?:of\s+)?my\s+lists|(?:what|which)\s+lists\s+do\s+i\s+have|"
+                         r"what\s+are\s+my\s+lists)$", re.I)
+_COMMON_LISTS = {
+    "shopping", "packing", "to do", "wish", "reading", "book", "books", "movie", "movies", "watch", "bucket", "gift", "gifts",
+    "books to read", "movies to watch", "chores", "ideas", "errands",
+}
+_AND_IS_TWO = {"shopping", "packing", "gift", "gifts"}  # "eggs and milk" are two things on these
+# what only the model can turn into things: words that point at something said before, or stand for several things
+_NOT_ITEMS = re.compile(r"\b(?:it|this|that|these|those|them|everything|all|ingredients?|stuff|things?|items?|something|anything|"
+                        r"same|what|which|whatever|from|then|also|but|instead)\b", re.I)
+_ITEM_WHEN = re.compile(r"\b(?:today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|next|by|before|until|at\s+\d)\b", re.I)
+
+
+def _lists(text: str, names: Sequence[str]) -> Command | None:
+    """ "Add eggs, milk and bread to my shopping list", from the words as written: a comma here is between two things."""
+    raw = " ".join((text or "").replace(chr(0x2019), "'").split())
+    s = _strip_polite(re.sub(r"^((?:hey|hi|ok|okay|hello)?\s*[\w]+),\s+", r"\1 ", raw, flags=re.I), names)
+    if _LIST_NAMES.match(s):
+        return Command("list_names")
+    for pattern in _LIST_READ:
+        if m := pattern.match(s):
+            return Command("list_read", list_name=m["name"] or "")
+    if m := _LIST_CLEAR.match(s):
+        return Command("list_take", list_name=m["name"] or "", all=True)
+    if (m := _LIST_GOT.match(s)) and not _NOT_ITEMS.search(m["items"]):
+        return Command("list_got", items=split_items(m["items"]))
+    for action, pattern in [("list_add", _LIST_ADD), *(("list_take", p) for p in _LIST_TAKE)]:
+        m = pattern.match(s)
+        if m is None:
+            continue
+        said = m["items"]
+        if _NOT_ITEMS.search(said) or _ITEM_WHEN.search(said):
+            return None
+        items = split_items(said)
+        if re.search(r"\sand\s", said, re.I) and name_key(m["name"] or "") not in _AND_IS_TWO:
+            if "," in said or not list_is_common(m["name"] or ""):
+                return None
+            items = [said]  # "Pride and Prejudice" and "sign and send the form" are one thing
+        return Command(action, list_name=m["name"] or "", items=items) if items and len(items) <= 20 else None
+    return None
+
+
+def list_is_common(name: str) -> bool:
+    return name_key(name) in _COMMON_LISTS
+
+
+def _list_name(name: str) -> str:
+    """ "your shopping list", "your Goa trip list"."""
+    return f"your {name.lower() if list_is_common(name) else name} list"
+
+
+def _plain_join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + f" and {items[-1]}"
+
+
+def list_added(result: dict) -> str:
+    where, added, already = _list_name(str(result.get("list") or "")), result.get("added") or [], result.get("already_on_it") or []
+    said = f"Added {_plain_join(added)} to {where}." if added else ""
+    if already:
+        said += f"{' ' if said else ''}Already on {'it' if said else where}: {_plain_join(already)}."
+    return said
+
+
+def list_read(result: dict) -> str:
+    if "lists" in result:
+        names = [f"{x['name']} ({x['left_on_list']})" for x in result["lists"]]
+        return f"Your lists: {_plain_join(names)}." if names else 'You have no lists yet. Say "add eggs to my shopping list" to start one.'
+    where, items = _list_name(str(result.get("list") or "")), result.get("items") or []
+    if not items:
+        return f"There is nothing on {where}."
+    more = int(result.get("left_on_list") or 0) - 20
+    return f"On {where}: " + (_plain_join(items) if more <= 0 else ", ".join(items[:20]) + f" and {more} more") + "."
+
+
+def list_taken(result: dict, everything: bool) -> str:
+    where, taken = _list_name(str(result.get("list") or "")), result.get("taken_off") or []
+    if everything:
+        return f"Cleared {where}." if taken else f"There was nothing on {where}."
+    said = [f"Took {_plain_join(taken)} off {where}."] if taken else []
+    if missing := result.get("not_on_it"):
+        said.append(f"{_plain_join(missing)[:1].upper()}{_plain_join(missing)[1:]} {'is' if len(missing) == 1 else 'are'} not on "
+                    f"{'it' if said else where}.")
+    if unclear := result.get("more_than_one_matches"):
+        said.append(f"More than one thing matches {_plain_join(unclear)}. Which one?")
+    return " ".join(said)
+
+
 _NOT_HOME = re.compile(r"\b(?:timers?|reminders?|notifications?|alerts?|approvals?|sentient|wi-?fi|bluetooth|"
                        r"computer|laptop|phone|everything|all of it|alarms?|locks?|unlock(?:ed)?)\b", re.I)
 
@@ -590,6 +693,9 @@ def parse(text: str, now: datetime, names: Sequence[str] = ()) -> Command | None
     s = _strip_polite(_normalize(text), names)
     if not s or len(s) > 300 or "\n" in (text or "").strip():
         return None
+    listed = _lists(text, names)
+    if listed is not None:
+        return listed
     for read in (_timer, _cancel, _list, _calendar):
         cmd = read(s)
         if cmd is not None:
