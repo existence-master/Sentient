@@ -56,6 +56,58 @@ def test_sessions_crud_and_search(client):
     assert client.get("/api/sessions").json() == []
 
 
+def test_chat_search_matches_each_prefix_and_shows_the_passage(client):
+    store = client.app.state.sentient.store
+    sid = client.portal.call(store.create_session)
+    text = "Earlier notes. " * 40 + "The courtyard deposit is due tomorrow."
+    mid = client.portal.call(store.add_message, sid, "user", text)
+    client.portal.call(store.add_message, sid, "assistant", "The courtyard is open.")
+    private = client.portal.call(functools.partial(store.create_session, incognito=True))
+    client.portal.call(store.add_message, private, "user", "courtyard deposit")
+
+    for query in ("court dep", "courtyard deposit"):
+        hits = client.get("/api/sessions/search", params={"q": query}).json()
+        assert [hit["message_id"] for hit in hits] == [mid]
+        assert "courtyard deposit" in hits[0]["snippet"]
+        assert len(hits[0]["snippet"]) <= 240
+
+
+def test_chat_search_treats_fts_operators_as_words_and_ignores_punctuation(client):
+    store = client.app.state.sentient.store
+    sid = client.portal.call(store.create_session)
+    mid = client.portal.call(store.add_message, sid, "user", "courtyard and deposit")
+    client.portal.call(store.add_message, sid, "assistant", "courtyard deposit")
+
+    hits = client.get("/api/sessions/search", params={"q": '"court"* -dep AND:'}).json()
+    assert [hit["message_id"] for hit in hits] == [mid]
+
+
+def test_chat_search_counts_only_visible_hits_toward_the_limit(client):
+    store = client.app.state.sentient.store
+    sid = client.portal.call(store.create_session)
+    client.portal.call(store.add_message, sid, "tool", "deposit")
+    mid = client.portal.call(store.add_message, sid, "assistant", "x" * 300 + " The deposit is due.")
+
+    hits = client.get("/api/sessions/search", params={"q": "dep", "limit": 1}).json()
+    assert [hit["message_id"] for hit in hits] == [mid]
+    assert "deposit" in hits[0]["snippet"]
+    assert len(hits[0]["snippet"]) <= 240
+
+
+def test_chat_search_falls_back_only_when_no_visible_message_matches_all_words(client):
+    store = client.app.state.sentient.store
+    sid = client.portal.call(store.create_session)
+    first = client.portal.call(store.add_message, sid, "user", "Which courtyard?")
+    second = client.portal.call(store.add_message, sid, "assistant", "The deposit is due.")
+    client.portal.call(store.add_message, sid, "tool", "courtyard deposit")
+    private = client.portal.call(functools.partial(store.create_session, incognito=True))
+    client.portal.call(store.add_message, private, "user", "courtyard deposit")
+
+    hits = client.get("/api/sessions/search", params={"q": "court dep"}).json()
+    assert {hit["message_id"] for hit in hits} == {first, second}
+    assert client.get("/api/sessions/search", params={"q": ' " * () !!! '}).json() == []
+
+
 def test_file_upload_and_attachment_reaches_model(client):
     up = client.post("/api/files", files={"file": ("notes.txt", b"the launch code is 42", "text/plain")}).json()
     assert up["name"] == "uploads/notes.txt"
