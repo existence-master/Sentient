@@ -11,11 +11,14 @@ permissions:
 
 jobs:
   claim:
-    # Issues only (a PR comment also fires issue_comment), and only comments that are exactly a command (allowing a
-    # trailing space or line break), so other comments never queue here and can't push a waiting command out.
+    # Issues only (a PR comment also fires issue_comment), and only comments that start like a command, so other
+    # comments never queue here and can't push a waiting command out. The script checks the first line exactly.
     if: >-
       github.event.issue.pull_request == null &&
-      contains(fromJSON('["/assign", "/assign ", "/assign\n", "/assign\r\n", "/unassign", "/unassign ", "/unassign\n", "/unassign\r\n", "C:/Program Files/Git/assign", "C:/Program Files/Git/assign\n", "C:/Program Files/Git/unassign", "C:/Program Files/Git/unassign\n"]'), github.event.comment.body)
+      (startsWith(github.event.comment.body, '/assign') ||
+      startsWith(github.event.comment.body, '/unassign') ||
+      startsWith(github.event.comment.body, 'C:/Program Files/Git/assign') ||
+      startsWith(github.event.comment.body, 'C:/Program Files/Git/unassign'))
     # Per job, so only runs that pass the condition above share the queue.
     concurrency:
       group: claim-${{ github.event.issue.number }}

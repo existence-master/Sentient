@@ -7,6 +7,8 @@ like around it); anything else, or anything that could mean two things, is left 
 
 - a clock time without AM or PM ("at 6") is ambiguous, unless it is written as 24-hour time ("18:00", "06:30");
 - a repeating wish ("every day", "each Monday") is a task, not a one-off reminder;
+- a day or time left over in what to remind about ("call Ravi on Wednesday" at 6 PM) may be when to remind, and "that
+  day" or "about that" points at the chat, which only the model knows;
 - "today at 9 AM" when 9 AM has passed, a day name, "tonight" without a time, "in a bit" all go to the model.
 
 An alarm is the exception to the AM/PM rule, as on a phone: "set an alarm for 6:30" rings at the next 6:30, and
@@ -56,7 +58,34 @@ _POLITE_HEAD = [
     r"(?:can|could|would|will)\s+you(?:\s+please)?\s+",
     r"(?:i\s+(?:want|need|would\s+like)\s+you\s+to|i'd\s+like\s+you\s+to)\s+",
 ]
+_STUCK_UNIT = re.compile(
+    r"(?<=\d)(?=(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|[ap]\.?m|[AP]\.?M)(?![a-zA-Z]))"
+)
 _POLITE_TAIL = r"\s+(?:please|thanks|thank\s+you|for\s+me)$"
+
+# When a reminder's text still names a day or time, or points back to the chat, that may be part of when it is due (#688).
+# "Tomorrow's meeting" only names a thing.
+_PART = r"(?:day|morning|noon|afternoon|evening|night|week|weekend|month|year|time|date)"
+_SPAN = r"(?:seconds?|minutes?|mins?|hours?|hrs?|days?|nights?|weeks?|months?|years?)"
+_LONG_PART = rf"(?:{_PART}|january|february|march|april|may|june|july|august|september|october|november|december)"
+_SHORT_DAY = r"(?:mon|tues?|weds?|thu(?:rs?)?|fri|sat|sun)\.?"
+_NTH = r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|\w+teenth|twentieth|thirtieth|(?:twenty|thirty)[\s-]\w+)"
+_MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_LEFT_OVER_WHEN = re.compile(
+    r"\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|today|tonight|tomorrow|yesterday)\b(?!['\u2019])"
+    rf"|\b(?:that|this|the\s+same|the\s+next|next|coming|following|previous|last)\s+(?:\w+\s+)?{_PART}\b(?!['\u2019])"
+    rf"|\b(?:{_PART}|{_SPAN})\s+(?:before|after|earlier|later|prior|ahead|from\s+now)\b"
+    rf"|\b(?:in|after|within)\s+(?:\w+\s+){{1,3}}{_SPAN}\b"
+    r"|\b(?:at|by|around|before|until|till)\s+(?:\d|noon\b|midnight\b)"
+    # short and spelled-out days only after a word that makes them one: "on Wed", "by the first", never "sat down"
+    rf"|\b(?:on|by|before|until|till|from|since|next|this)\s+(?:{_SHORT_DAY}|the\s+{_NTH})(?=$|\s+(?:of|at|in|to)\b)"
+    rf"|\b(?:end|start|beginning|middle|first|last)\s+(?:day\s+)?of\s+(?:the\s+|this\s+|next\s+)?{_LONG_PART}\b(?!['\u2019])"
+    r"|\b(?:on|before|after|until|till)\s+(?:christmas|easter|diwali|eid|holi|thanksgiving|halloween|new\s+year)\b(?!['\u2019])"
+    r"|\b(?:when|once|if|unless|as\s+soon\s+as)\s+(?:i|we|he|she|it|they|you|the|my)\b"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)\b|\b\d{{1,4}}[/-]\d{{1,2}}\b|\b{_MONTH}\s+\d|\b\d{{1,2}}\s+(?:of\s+)?{_MONTH}\b"
+    r"|\bthen$", re.I,
+)
+_POINTS_BACK = re.compile(r"^(?:\w+\s+){0,2}(?:it|that|this|them|those|these)$", re.I)
 
 _VERB = r"(?:set|start|create|make|put\s+on|run|add|begin|give\s+me)"
 _TIMER_A = re.compile(
@@ -133,7 +162,7 @@ _CALENDAR_NEXT = [
 # ---------------------------------------------------------------------------- text helpers
 def _normalize(text: str) -> str:
     s = (text or "").replace(chr(0x2019), "'").replace(chr(0x2018), "'")
-    s = re.sub(r"(?<=\d)(?=[a-zA-Z])", " ", s)  # "10min" -> "10 min", "6pm" -> "6 pm"
+    s = _STUCK_UNIT.sub(" ", s)  # "10min" -> "10 min", "6pm" -> "6 pm"; "the 7th" and "the 3D print" stay
     s = re.sub(r"\s*,\s*", " ", s)
     s = " ".join(s.split())
     return s.strip(" .!?;:")
@@ -385,7 +414,11 @@ def _reminder(s: str, now: datetime) -> Command | None:
         for link in _LINK.finditer(rest):
             when = parse_when(rest[: link.start()], now)
             if when is not None:
-                return _reminder_command(when, rest[link.end():], link.group(1).lower())
+                connector, message = link.group(1).lower(), rest[link.end():]
+                # "at 6 pm to call Ravi on Wednesday" is unclear; "in 20 minutes" can't mean another day
+                if when[1] is None and _says_when(connector, message):
+                    return None
+                return _reminder_command(when, message, connector)
         return None
     # "remind me to call Ravi at 6 pm"
     m = re.match(r"^(to|that|about)\s+(.+)$", rest, re.I)
@@ -395,14 +428,20 @@ def _reminder(s: str, now: datetime) -> Command | None:
     for split in re.finditer(rf"\s+(?={_WHEN_WORD}\b)", body, re.I):
         when = parse_when(body[split.end():], now)
         if when is not None:
-            return _reminder_command(when, body[: split.start()], connector)
+            message = body[: split.start()]
+            return None if _says_when(connector, message) else _reminder_command(when, message, connector)
     return None
+
+
+def _says_when(connector: str, message: str) -> bool:
+    """Whether what to remind about holds a day or time of its own: "call Ravi on Wednesday", "that" + "day to leave"."""
+    return bool(_LEFT_OVER_WHEN.search(f"{connector} {message}"))
 
 
 def _reminder_command(when: tuple[datetime, float | None], message: str, connector: str) -> Command | None:
     at, seconds = when
     message = _clean_message(message)
-    if connector and not message:
+    if (connector and not message) or _POINTS_BACK.match(message):
         return None
     return Command("reminder", at=at, seconds=seconds, message=message, connector=connector if message else "")
 
