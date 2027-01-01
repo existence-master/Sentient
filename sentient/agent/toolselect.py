@@ -71,9 +71,10 @@ _MONEY = (
     *(
         f"{country}{name}{end}"
         for countries, name in (
-            (("us ", "american ", "australian ", "canadian ", "hong kong ", "new zealand ", "singapore "), "dollar"),
-            (("british ",), "pound"), (("indian ",), "rupee"), (("swiss ",), "franc"), (("mexican ", "philippine "), "peso"),
-            (("czech ", "danish ", "icelandic ", "norwegian ", "swedish "), "crown"), (("israeli ",), "shekel"), ((), "euro"),
+            (("us ", "american ", "australian ", "canadian ", "hong kong ", "new zealand ", "singapore ",
+              "aussie ", "kiwi ", "united states ", "u.s. "), "dollar"),
+            (("british ", "uk "), "pound"), (("indian ",), "rupee"), (("swiss ",), "franc"), (("mexican ", "philippine ", "filipino "), "peso"),
+            (("czech ", "danish ", "icelandic ", "norwegian ", "swedish "), "crown"), (("israeli ", "new ", "israeli new "), "shekel"), ((), "euro"), ((), "buck"),
         )
         for country in ("", *countries) for end in ("", "s")
     ),
@@ -82,7 +83,9 @@ _MONEY = (
     "norwegian kroner", "krone", "kroner", "swedish krona", "swedish kronor", "krona", "kronor", "icelandic króna",
     "icelandic krona", "hungarian forint", "forint", "indonesian rupiah", "rupiah", "malaysian ringgit", "ringgit",
     "polish złoty", "polish zloty", "złoty", "zloty", "romanian leu", "romanian lei", "lei", "thai baht", "baht",
-    "turkish lira", "lira", "south african rand", "rand",
+    "turkish lira", "lira", "south african rand", "rand", "sterling", "pound sterling", "pounds sterling", "quid",
+    "chinese renminbi", "rmb", "leu", "kronur", "icelandic kronur", "kč", "zł", "元", "円",
+    "a$", "au$", "c$", "ca$", "cn¥", "hk$", "jp¥", "mx$", "nz$", "r$", "s$", "sg$", "us$",
 )
 TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
     "currency_": (

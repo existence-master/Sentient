@@ -8,7 +8,7 @@ import respx
 
 from sentient.agent.toolselect import ToolSelector, triggered_prefixes
 from sentient.integrations.base import IntegrationError
-from sentient.integrations.plugins.currency import API, CURRENCIES, currency_code
+from sentient.integrations.plugins.currency import ALIASES, API, CURRENCIES, UNCLEAR, currency_code
 from sentient.tools.rules import brings_untrusted
 
 
@@ -96,7 +96,8 @@ async def test_it_is_a_built_in_whose_facts_are_trusted(app):
 
 @pytest.mark.parametrize("question", [
     "What's 250 US dollars in rupees?", "how much was 100 euros in pounds on 15 August?", "convert 50 GBP to INR",
-    "$40 in yen", "100 USD in SEK", "100 euros in Indian rupees", "20 dollars in ₱", "How many pesos is 20 dollars?", "what's the exchange rate for the euro",
+    "$40 in yen", "100 USD in SEK", "100 euros in Indian rupees", "20 dollars in ₱", "convert 50 euros to quid", "100 euros in bucks",
+    "How many pesos is 20 dollars?", "what's the exchange rate for the euro",
 ])
 async def test_a_small_model_is_offered_it_without_an_embedding_model(app, monkeypatch, question):
     async def no_model(*args, **kwargs):
@@ -106,15 +107,18 @@ async def test_a_small_model_is_offered_it_without_an_embedding_model(app, monke
     assert "currency_convert" in await ToolSelector(app).select(question, model="ollama_chat/qwen3:8b")
 
 
-@pytest.mark.parametrize("code", CURRENCIES)
-def test_every_currency_it_converts_to_is_a_reason_to_offer_it(code):
-    name = CURRENCIES[code][0]
-    for said in (name, *([] if code in {"PHP", "RON", "TRY"} else [code])):  # codes that are also words
-        assert "currency_" in triggered_prefixes(f"What's 100 CHF in {said}?"), said
+# Codes and names that mostly mean something else after "in" or "to".
+EVERYDAY = {"PHP", "RON", "TRY", "real", "won", "ft", "kr", "nis", "rm", "rp", "rs", "rs."}
+
+
+@pytest.mark.parametrize("said", sorted({*CURRENCIES, *ALIASES, *UNCLEAR} - EVERYDAY))
+def test_every_name_it_understands_is_a_reason_to_offer_it(said):
+    assert "currency_" in triggered_prefixes(f"What's 100 CHF in {said}?")
 
 
 @pytest.mark.parametrize("text", [
     "Email Sam that lunch was 50 dollars", "I want to try the new cafe", "Write a script in PHP", "Send it to Ron",
+    "Is that so in real life?", "How many won a prize?",
 ])
 def test_what_is_not_about_exchange_rates(text):
     assert "currency_" not in triggered_prefixes(text)
