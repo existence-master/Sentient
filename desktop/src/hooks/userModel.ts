@@ -1,5 +1,5 @@
 /** React Query hooks for §15: the user model ("About you") and dreams. Live updates arrive via lib/events.ts. */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api, noRetryWhenMissing } from '@/lib/api'
 import type { Dream, Insight, InsightDimension, InsightStatus, UserModel } from '@/lib/types'
 import { qk } from './queryKeys'
@@ -69,10 +69,25 @@ export function upsertDream(list: Dream[] | undefined, d: Dream): Dream[] {
   return cur.some((x) => x.id === d.id) ? cur.map((x) => (x.id === d.id ? d : x)) : [d, ...cur]
 }
 
+/** The engine's last word on a dream. A list asked for before it could still show the dream as it was, so it is asked again. */
+export function putDream(qc: QueryClient, d: Dream) {
+  void qc.cancelQueries({ queryKey: qk.memories.dreams })
+  qc.setQueryData<Dream[]>(qk.memories.dreams, (old) => (old ? upsertDream(old, d) : old))
+  void qc.invalidateQueries({ queryKey: qk.memories.dreams })
+}
+
 export function useRunDream() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => api.memories.dreams.run(),
     onSuccess: (d) => qc.setQueryData<Dream[]>(qk.memories.dreams, (old) => upsertDream(old, d))
+  })
+}
+
+export function useUndoDream() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, change }: { id: string; change?: number }) => api.memories.dreams.undo(id, change),
+    onSuccess: (r) => putDream(qc, r.dream)
   })
 }

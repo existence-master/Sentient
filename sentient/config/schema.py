@@ -1309,6 +1309,15 @@ class DreamingConfig(BaseModel):
     promote_min_recalls: int = Field(
         3, ge=1, le=1000, description="Short-term facts recalled at least this often become long-term."
     )
+    promote_min_queries: int = Field(
+        2, ge=1, le=20,
+        description="Different questions a short-term fact must have come up for before it becomes long-term. The same "
+        "question asked again, like a routine that runs every day, counts once.",
+    )
+    undo_days: int = Field(
+        30, ge=1, le=365,
+        description="How long you can undo what a night changed. Copies of merged memories are kept that long for it.",
+    )
     refresh_user_model: bool = Field(True, description="Refresh the user model as part of each dream.")
     notify: bool = Field(True, description="Send a notification when a dream changed something meaningful.")
 

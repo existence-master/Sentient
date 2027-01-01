@@ -313,7 +313,7 @@ async def test_promotion_purge_user_model_and_journal(app):
     app.config.dreaming.promote_min_recalls = 2
     hot = await add_fact(mem, "Maya is preparing for a marathon in December", memory_type="short-term")
     await store.execute(
-        "UPDATE facts SET expires_at = ?, recall_count = 3 WHERE id = ?",
+        "UPDATE facts SET expires_at = ?, recall_count = 3, recall_keys = '[\"a\", \"b\"]' WHERE id = ?",
         ((datetime.now(UTC) + timedelta(days=2)).isoformat(), hot),
     )
     stale = await add_fact(mem, "Maya has a dentist appointment on Friday", memory_type="short-term")
