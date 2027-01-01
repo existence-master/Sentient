@@ -46,10 +46,14 @@ Rules:
 
 
 # "Calculate the total cost ..." as the last part: nothing to add up until the others are done, and the combined answer
-# does it. Anywhere else, or about anything but money, it is work of its own ("the total rainfall in Pune").
+# does it. Anywhere else, or about anything but money, it is work of its own ("the total rainfall in Pune"), and so is
+# what one thing costs ("the total cost of hotels in Goa"): it has to be about the whole goal or the other parts.
 _TOTAL = re.compile(
     r"(?:calculate|compute|determine|compare|work out|add up|sum up|estimate)\b.*\btotals?\b"
-    r"(?: \w+){0,2} (?:costs?|budgets?|prices?|expenses?|spend(?:ing)?|amount)\b(?! of (?:living|ownership))", re.I)
+    r"(?: \w+){0,2} (?:costs?|budgets?|prices?|expenses?|spend(?:ing)?|amount)\b(?! of (?:living|ownership))"
+    r"(?:\W*$|(?= (?:for|of) (?:(?:the|this|your|my|our) )?(?:(?:whole|entire|full) )?"
+    r"(?:trip|visit|journey|holiday|vacation|plan|goal|project|event|move|itinerary)\b(?! of\b))"
+    r"|(?=.*\b(?:above|these|those|overall|combined|everything|all (?:the |of |parts|costs|expenses))))", re.I)
 
 
 def without_tool_names(text: str) -> str:

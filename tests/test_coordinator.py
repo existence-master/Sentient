@@ -89,6 +89,12 @@ def test_adding_up_is_no_part():
     """It needs what the others find, so it would only guess."""
     parts = ["Find transport from Pune to Goa", "Find a place to stay", "Calculate the total estimated cost for the trip, including transport and stay"]
     assert parts_of({"parts": parts, "afterwards": "Write the plan"}) == parts[:2]
+    for last in ("Calculate the total cost", "Add up the total costs of all the parts", "Estimate the total budget for the whole trip",
+                 "Work out the total cost of these options"):
+        assert parts_of({"parts": [*parts[:2], last]}) == parts[:2], last
+    for last in ("Calculate the total cost of round-trip train tickets from Pune to Goa", "Estimate the total cost of hotels in Goa",
+                 "Estimate the total cost of hotels in Goa, including taxes and fees"):  # one thing's price: nobody else finds it
+        assert parts_of({"parts": [*parts[:2], last]}) == [*parts[:2], last], last
     for own in (["Calculate the total rainfall in Pune", "Find the driest month"],
                 ["Find the driest month", "Find the hottest month", "Calculate the total rainfall in Pune"],
                 ["Compare the total cost of ownership of both cars", "Find their range", "Find where to charge"]):
