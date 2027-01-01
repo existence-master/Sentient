@@ -219,6 +219,41 @@ async def test_one_piece_of_work_is_one_ordinary_helper(config, isolated_home):
         await app.stop()
 
 
+async def test_a_part_that_only_saved_files_found_something():
+    results = [{"goal": "Make the sheet", "status": "completed", "summary": "", "files": ["plan.xlsx", "map.png"]},
+               {"goal": "Look", "status": "completed", "summary": ""}]
+    assert "Saved files: plan.xlsx, map.png" in coordinator.as_list(results) and "No result." in coordinator.as_list(results)
+    llm = FakeProvider()
+    llm.text_replies = ["Done."]
+    await coordinator.combine(llm, "Plan it", "", results)
+    asked = llm.text_calls[0]["messages"][1]["content"]
+    assert "## Report 1: Make the sheet\nSaved files: plan.xlsx, map.png" in asked and asked.count("(nothing found)") == 1
+
+
+async def test_stopping_before_a_helper_has_started_leaves_none_running(config, isolated_home, monkeypatch):
+    app = await start(config, isolated_home, Helpers(json_replies=[{"parts": PARTS}]))
+    try:
+        sid, real, saved, never = await app.store.create_session(channel="desktop"), app.subagents.get, set(), asyncio.Event()
+
+        async def get(sub_id, *, events=True):
+            sub = await real(sub_id, events=events)
+            if sub and sub["kind"] == "worker" and sub_id not in saved:  # its row is there, its task is not
+                saved.add(sub_id)
+                await never.wait()
+            return sub
+
+        async def both_saved():
+            return len(saved) == 2
+
+        monkeypatch.setattr(app.subagents, "get", get)
+        boss = await app.subagents.coordinate("Plan a trip to Goa", session_id=sid, background=True)
+        await until(both_saved)
+        await app.subagents.cancel(boss["subagent_id"])
+        assert [s["status"] for s in await app.subagents.list_for_session(sid)] == ["cancelled"] * 3
+    finally:
+        await app.stop()
+
+
 async def test_stopping_one_helper_and_stopping_all(config, isolated_home):
     llm = Helpers(hold=PARTS[1], json_replies=[{"parts": PARTS}, {"parts": PARTS}])
     llm.text_replies = ["Take the train."]

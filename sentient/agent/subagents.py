@@ -789,7 +789,9 @@ class SubagentManager(Service):
 
         async def stopped() -> None:
             await asyncio.gather(*working, return_exceptions=True)  # each saves what it did first
-            await helpers()
+            for row in (await helpers()).values():
+                if row["status"] == "running" and row["id"] not in self._tasks:  # saved, and stopped before it started
+                    await self.cancel(row["id"])
             await self._finish(sub_id, job, "cancelled", None, result)
 
         working: list[asyncio.Task] = []
@@ -800,7 +802,8 @@ class SubagentManager(Service):
             await asyncio.gather(*working)
             rows = await helpers()
             results = [
-                {"goal": p, "status": rows[p]["status"], "summary": rows[p]["summary"], "error": rows[p]["error"]}
+                {"goal": p, "status": rows[p]["status"], "summary": rows[p]["summary"], "error": rows[p]["error"],
+                 "files": _loads(rows[p]["files_created"], [])}
                 if p in rows else {"goal": p, "status": "error", "summary": "", "error": "It could not be started."}
                 for p in job.parts
             ]

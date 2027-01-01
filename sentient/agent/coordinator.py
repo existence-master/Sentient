@@ -103,10 +103,17 @@ def part_context(goal: str, context: str, parts: list[str], part: str) -> str:
     )))
 
 
+def _said(result: dict) -> str:
+    """What a helper reported; one that only saved files still found something."""
+    text = str(result.get("summary") or "").strip()
+    files = result.get("files") or []
+    return text or (f"Saved files: {', '.join(map(str, files))}" if files else "")
+
+
 def as_list(results: list[dict]) -> str:
     """The reports one after another: what the user gets when no model could put them together."""
     def said(r: dict) -> str:
-        text = str(r.get("summary") or "").strip()
+        text = _said(r)
         if r.get("status") == "completed":
             return text or "No result."
         why = str(r.get("error") or "").strip() or "It was stopped."
@@ -116,11 +123,11 @@ def as_list(results: list[dict]) -> str:
 
 
 async def combine(llm: Any, goal: str, context: str, results: list[dict]) -> str:
-    """One answer from every helper's ``{goal, status, summary, error?}``."""
+    """One answer from every helper's ``{goal, status, summary, error?, files?}``."""
     room = MAX_REPORT_CHARS // max(1, len(results))
     reports = []
     for n, r in enumerate(results, 1):
-        text = str(r.get("summary") or "").strip()
+        text = _said(r)
         if len(text) > room:
             text = text[:room].rstrip() + "..."
         if r.get("status") != "completed":
