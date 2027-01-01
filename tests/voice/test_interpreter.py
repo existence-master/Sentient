@@ -408,6 +408,15 @@ async def test_a_stop_while_sending_never_keeps_the_others_waiting(config, isola
     await asyncio.wait_for(session._send_frames({"n": 3}, [b"three"]), 2)
     assert sent == [{"n": 3}, b"three"]
 
+    await session._send_lock.acquire()
+    late = asyncio.ensure_future(session._send_frames({"n": 4}, [b"four"]))
+    await asyncio.sleep(0.01)
+    session._send_lock.release()  # its turn comes, and only then is it stopped
+    late.cancel()
+    await asyncio.gather(late, return_exceptions=True)
+    await asyncio.sleep(0.01)
+    assert sent == [{"n": 3}, b"three"]
+
 
 async def test_only_a_model_on_this_computer_is_loaded_early():
     llm = FakeProvider()

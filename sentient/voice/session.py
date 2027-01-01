@@ -212,11 +212,12 @@ class VoiceSession:
         way the frames follow, also when the turn is cancelled in between."""
         if self.closed:
             return
-        stopped = False
+        stopped, sender = False, asyncio.current_task()
 
         async def both() -> None:
             async with self._send_lock:
-                if stopped or self.closed:  # while it waited for its turn to send
+                # stopped while it waited for its turn to send. The sender may not have noticed yet: it runs after this
+                if stopped or self.closed or (sender is not None and sender.cancelling()):
                     return
                 try:
                     await self._send_json(header)
