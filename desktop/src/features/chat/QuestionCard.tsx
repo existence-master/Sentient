@@ -9,6 +9,9 @@ import type { QuestionField } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { missing, startValues, toAnswer, type FieldValue } from './question'
 
+/** What the dropdown's own "No answer" is called inside: no app's choice can be this. */
+const NO_ANSWER = '\u0000'
+
 export function QuestionCard({ question }: { question: QuestionView }) {
   const [values, setValues] = useState(() => startValues(question.fields))
   const [sending, setSending] = useState<'accept' | 'decline' | null>(null)
@@ -128,7 +131,15 @@ function QuestionInput({ field, value, disabled, onChange }: { field: QuestionFi
           })}
         </div>
       ) : field.options ? (
-        <Select id={id} value={text || undefined} onValueChange={onChange} disabled={disabled} placeholder="Choose…" options={field.options.filter((o) => o.value)} aria-label={field.label} />
+        <Select
+          id={id}
+          value={text}
+          onValueChange={(v) => onChange(v === NO_ANSWER ? '' : v)}
+          disabled={disabled}
+          placeholder="Choose…"
+          options={[...(field.required || !text ? [] : [{ value: NO_ANSWER, label: 'No answer' }]), ...field.options.filter((o) => o.value)]}
+          aria-label={field.label}
+        />
       ) : field.kind === 'text' && !field.format && (field.max === undefined || field.max > 120) ? (
         <Textarea id={id} autoGrow rows={1} maxHeight={160} value={text} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
       ) : (
