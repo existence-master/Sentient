@@ -230,3 +230,31 @@ def test_the_phone_shows_what_the_glasses_translate_and_can_stop_it(voice_client
             page.send_json({"type": "stop_translation", "id": on["id"]})
             assert page.receive_json()["on"] is False
             assert not collect_until(ws, lambda m: m.get("type") == "translating" and not m["on"])[-1]["on"]
+
+
+def test_times_go_out_in_digits_and_a_lost_one_is_pointed_out(voice_client):
+    client = voice_client()
+    interpreted(client, [("The train leaves at a quarter to nine.", "en"), ("Be there at half past seven.", "en")],
+                ["El tren sale a las nueve y cuarto.", "El tren sale a las 8:45.", "Esté allí pronto.", "Esté allí."])
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        begin(ws)
+        ws.send_json({"type": "translate", "languages": ["en", "es"]})
+        lines = []
+        for _ in range(2):
+            speak(ws)
+            lines.append(collect_until(ws, lambda m: m.get("type") == "translation")[-1])
+            collect_until(ws, lambda m: m.get("type") == "state" and m["state"] == "listening")
+        ws.send_json({"type": "stop"})
+    assert lines[0]["translation"] == "El tren sale a las 8:45." and "note" not in lines[0]  # asked again, and then right
+    assert lines[0]["text"] == "The train leaves at a quarter to nine."
+    assert lines[1]["translation"] == "Esté allí pronto." and lines[1]["note"] == "Check this one: it may not say 7:30."
+    asked = client.core.llm.text_calls
+    assert asked[0]["messages"][1]["content"] == "The train leaves at 8:45." and "8:45" in asked[1]["messages"][0]["content"]
+
+
+async def test_only_a_model_on_this_computer_is_loaded_early():
+    llm = FakeProvider()
+    for model, calls in (("anthropic/claude-haiku", 0), ("ollama_chat/qwen3:8b", 1)):
+        llm.model_for = lambda role, model=model: model
+        await interpreter.warm(llm, ES)
+        assert len(llm.text_calls) == calls

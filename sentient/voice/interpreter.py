@@ -7,10 +7,12 @@ the two people never agreed to be remembered.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass
 from typing import Any
 
+from sentient.llm.jobs import is_local
 from sentient.voice.numbers import missing, with_digits
 
 # code: (English name, ISO 639-2 code, its own letters when no other language here is written in them)
@@ -157,6 +159,13 @@ async def translate(llm: Any, text: str, source: str, target: str) -> tuple[str,
         if len(still) < len(lost):
             said, lost = again, still
     return said, lost
+
+
+async def warm(llm: Any, pair: Pair) -> None:
+    """Have a model on this computer in memory before the first sentence: loading one takes ten seconds or more."""
+    if is_local(llm.model_for("voice")):
+        with contextlib.suppress(Exception):  # the first sentence says what is wrong
+            await translate(llm, "Hello.", pair.mine, pair.theirs)
 
 
 async def _ask(llm: Any, prompt: str, text: str) -> str:

@@ -57,6 +57,7 @@ from sentient.voice.interpreter import (
     asked_to_stop,
     make_pair,
     translate,
+    warm,
 )
 from sentient.voice.text import SentenceSplitter
 from sentient.voice.turns import (
@@ -819,6 +820,7 @@ class VoiceSession:
         voice, so say that it started too."""
         self.interpreting = pair
         self._cancel_follow_up()
+        self.service.track(asyncio.get_running_loop().create_task(warm(self.app.llm, pair), name="voice:warm-translator"))
         await self._translating()
         if aloud:
             mine, theirs = pair.names()
@@ -876,16 +878,17 @@ class VoiceSession:
                     return
                 self._lines += 1
                 line: dict[str, Any] = {"id": self._lines, "from": source, "to": target, "text": text, "translation": said}
+                speaks = bool(said) and await self.service.voice_for(target) is not None
                 if not said:
                     line["note"] = "This couldn't be translated. Say it again."
-                elif await self.service.voice_for(target) is None:
+                elif lost:  # most of all a time or a price: whoever reads along can point at the right one
+                    line["note"] = f"Check this one: it may not say {' and '.join(lost)}."
+                elif not speaks:
                     line["note"] = f"No voice here speaks {LANGUAGES[target][0]}, so the translation is only shown."
-                if said and lost:
-                    line["check"] = lost
                 line["ms"] = _ms(started)
                 await self._translating(line)
                 self._muted = False
-                if "note" not in line:
+                if speaks:
                     await self._say(said, target)
             except VoiceError as exc:
                 await self._error(str(exc))
