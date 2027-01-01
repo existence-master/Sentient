@@ -460,6 +460,12 @@ async def rule_proposals(request: Request, session_id: str, status: str = "pendi
     return await get_core(request).chat_rules.list(session_id, None if status == "all" else status)
 
 
+@router.get("/api/sessions/{session_id}/connect-offer", dependencies=_auth)
+async def connect_offer(request: Request, session_id: str):
+    """The apps the last reply of this chat offers to connect (#668)."""
+    return await get_core(request).connect_offers.current(session_id)
+
+
 class RuleDecisionBody(BaseModel):
     decision: Literal["accept", "decline"]
 

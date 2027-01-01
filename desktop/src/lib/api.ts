@@ -74,6 +74,7 @@ import type {
   ClarificationAnswer,
   ConfigPatchResponse,
   ConnectionAccess,
+  ConnectOffer,
   ConnectResponse,
   DeepPartial,
   DictateResult,
@@ -541,6 +542,12 @@ export const api = {
     messages: (id: string, limit = 500) =>
       http.get<TranscriptMessage[]>(`/api/sessions/${enc(id)}/messages`, { query: { limit } }),
     search: (q: string) => http.get<MessageSearchHit[]>('/api/sessions/search', { query: { q } })
+  },
+
+  /** Apps the last reply of a chat offers to connect (#668). `never`: chats stop offering this app. */
+  connectOffer: {
+    get: (sessionId: string) => http.get<ConnectOffer[]>(`/api/sessions/${enc(sessionId)}/connect-offer`),
+    never: (id: string) => http.post<{ ok: boolean }>(`/api/integrations/${enc(id)}/never-offer`)
   },
 
   /** "Make this a rule?" cards from what was said in a chat (#130). Only `decide` creates a rule. */
