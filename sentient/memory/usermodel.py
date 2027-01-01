@@ -79,12 +79,13 @@ _NO_RE = re.compile(r"^\s*(no|nope|nah|not really|wrong|false|incorrect|never|no
 
 
 # ---------------------------------------------------------------------- tolerant parsing
-_MARKS_RE = re.compile(r"(?<![\w*_])(\*{1,3}|_{1,3})(?=[^\s*_])(.+?)(?<=[^\s*_])\1(?![\w*_])")
+# right against a word, and never across another opening mark: "*.py" and "*args" are not marks
+_MARKS_RE = re.compile(r"""(?<![\w*_])(\*{1,3}|_{1,3})(?=[\w"'\u201c\u2018(])((?:(?!(?<![\w*_])\1\w).)+?)(?<=[^\s*_])\1(?![\w*_])""")
 
 
 def unmarked(text: str) -> str:
     """``text`` without markdown's stars and underscores around words: "About you" shows it as it is."""
-    return _MARKS_RE.sub(r"\2", text)
+    return _MARKS_RE.sub(r"\2", _MARKS_RE.sub(r"\2", text))  # twice: "**loves *Dune***"
 
 
 def _parse_ts(value: Any) -> datetime | None:

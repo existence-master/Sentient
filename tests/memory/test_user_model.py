@@ -283,6 +283,9 @@ async def test_user_model_ask_tool(app):
     ("She is reading *Dune* and **loves** it.", "She is reading Dune and loves it."),
     ("Her dog, _Biscuit_, and ***the cat***", "Her dog, Biscuit, and the cat"),
     ("*Dune*, *Emma* and *Ulysses*", "Dune, Emma and Ulysses"),
+    ("Uses *.py and reads *Dune*.", "Uses *.py and reads Dune."),
+    ("Writes *args and *kwargs, reads *Dune*", "Writes *args and *kwargs, reads Dune"),
+    ("**Really loves *Dune* a lot**", "Really loves Dune a lot"),
     ("Keeps notes in my_long_file_name.txt, runs 5 * 3 * 2 km, rates it 4*", "Keeps notes in my_long_file_name.txt, runs 5 * 3 * 2 km, rates it 4*"),
 ])
 async def test_the_picture_shows_no_markdown_marks(app, said, shown):
