@@ -3003,7 +3003,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     role splits it into 2 to 5 parts that don't need each other, a helper works on each (`subagents.max_concurrent` at a
     time; each also gets the whole goal and hears what the others do), and the `planner` role makes one answer of their
     reports. In a chat it returns `{subagent_id, status: "running", parts: [string]}` once it is split, and the answer is
-    added to the chat like that of a background helper. In a task run, or without a chat, it waits and returns
+    added to the chat like that of a background helper. In a task run, another app's turn (`api`, `mcp`) or without a chat, it waits and returns
     `{subagent_id, status, summary, files_created, parts}`. A goal that is only one piece of work gets one ordinary helper
     and no `parts`. A part that fails is named in the answer; when none is finished the status is `error`.
   - `read_with_reader(tool, fields: {name: kind}, arguments?: dict)` (risk `read`, internal; #144, ADR 0031) runs the
