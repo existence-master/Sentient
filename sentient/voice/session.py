@@ -50,6 +50,7 @@ from sentient.agent import preview
 from sentient.tools.sensitive import mask_in
 from sentient.voice.audio import pcm16_resample, wav_duration_s, wav_to_pcm16
 from sentient.voice.base import VoiceError
+from sentient.voice.farewell import Farewell, match_end_phrase
 from sentient.voice.interpreter import (
     LANGUAGES,
     Pair,
@@ -79,7 +80,7 @@ log = logging.getLogger(__name__)
 
 SendJSON = Callable[[dict[str, Any]], Awaitable[None]]
 SendBytes = Callable[[bytes], Awaitable[None]]
-Abort = Callable[[], Awaitable[None]]
+Abort = Callable[[str], Awaitable[None]]
 
 # How much at the end of a part that was an echo is not taken for one: when its last words were one too, and when not
 CUT_WORD_MS, ECHO_END_MS = 400, 1200
@@ -826,6 +827,12 @@ class VoiceSession:
             if pair is not None:
                 await self.interpret(pair, aloud=True)
                 return
+            cfg = self.app.config
+            lang = cfg.voice.stt_language or cfg.assistant.language
+            farewell = match_end_phrase(text, lang, names=[cfg.assistant.name])
+            if farewell is not None:
+                await self._end_conversation(farewell, started)
+                return
             await self._run_turn(text, started)
         except asyncio.CancelledError:
             raise
@@ -974,6 +981,67 @@ class VoiceSession:
                 await asyncio.sleep(0.05)
         finally:
             self._unfinished = ""
+
+    async def _end_conversation(self, farewell: Farewell, started: float) -> None:
+        """Say a short goodbye without calling the model, emit ``ended``, then go to standby or close."""
+        self._muted = False
+        self._audio_started = False
+        self._audio_end_sent = False
+        self._sentence_index = 0
+        self._approvals = {}
+        sentences = 0
+        t0 = time.perf_counter()
+        try:
+            wav = await self.service.synthesize(farewell.reply)
+        except VoiceError as exc:
+            await self._error(str(exc))
+        else:
+            self.metrics["tts_ms"] = _ms(t0)
+            self.metrics["first_tts_ms"] = _ms(t0)
+            self.metrics["first_audio_ms"] = _ms(started)
+            self._audio_started = True
+            await self.set_state("speaking")
+            header = {
+                "type": "audio",
+                "format": "wav",
+                "sentence_index": 0,
+                "text": farewell.reply,
+                "session_id": self.session_id,
+            }
+            try:
+                await self._deliver_audio(header, wav)
+                sentences = 1
+            except Exception as exc:
+                log.warning("voice goodbye delivery failed: %s", exc)
+                await self._error(f"could not send audio: {exc}")
+        await self.send({"type": "done", "content": farewell.reply, "session_id": self.session_id})
+        self.metrics["total_ms"] = _ms(started)
+        self._audio_end_sent = True
+        await self.send(
+            {"type": "audio_end", "session_id": self.session_id, "sentences": sentences, "metrics": dict(self.metrics)}
+        )
+        await self.send(
+            {
+                "type": "ended",
+                "reason": "end_phrase",
+                "phrase": farewell.phrase,
+                "mode": self.mode,
+                "session_id": self.session_id,
+            }
+        )
+        if self.mode == "wake":
+            if self.vad is not None:
+                self.vad.reset()
+            if self.wake is not None:
+                self.wake.reset()
+            await self.set_state("standby")
+            return
+        await self.service.close_session(self, cancel_turn=False)
+        if self._abort is not None:
+            try:
+                await self._abort("end_phrase")
+            except Exception as exc:
+                log.debug("voice socket close failed: %s", exc)
 
     async def _run_turn(self, text: str, started: float) -> None:
         agent = self.app.agent
@@ -1183,7 +1251,7 @@ class VoiceSession:
         await self.service.close_session(self, cancel_turn=False)
         if self._abort is not None:
             try:
-                await self._abort()
+                await self._abort("mic_stopped")
             except Exception as exc:
                 log.debug("voice socket close failed: %s", exc)
         return True

@@ -514,6 +514,7 @@
         case "audio_end": if (m.interrupted) player.stop(); break;
         case "translating": translation.onState(m); break;
         case "translation": translation.addLine(m); break;
+        case "ended": if (m.mode !== "wake") this.stopMic(false); break;
         case "approval_request": showApproval(m); break;
         case "approval.ack": $("approval").hidden = true; break;
         case "error": if (!m.recoverable) toast("Voice", m.message); break;

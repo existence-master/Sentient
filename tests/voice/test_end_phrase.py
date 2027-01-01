@@ -1,0 +1,324 @@
+"""Tests for spoken end phrases that end a voice conversation (#677)."""
+
+from __future__ import annotations
+
+import pytest
+
+from sentient.voice.base import VoiceError
+from sentient.voice.farewell import END_PHRASES, match_end_phrase
+from sentient.voice.tts import KOKORO_LANG_NAME
+from tests.voice.conftest import (
+    SR,
+    FakeWakeDetector,
+    collect_until,
+    frames,
+    recv,
+    silence,
+    tone,
+    types,
+)
+
+
+def _start(ws, **extra):
+    ws.send_json({"type": "start", "sample_rate": SR, **extra})
+    ready = recv(ws)
+    assert ready["type"] == "ready"
+    state = recv(ws)
+    assert state["type"] == "state"
+    return ready
+
+
+def _speak(ws, ms: int = 700, tail_ms: int = 1000):
+    for f in frames(silence(200) + tone(ms) + silence(tail_ms)):
+        ws.send_bytes(f)
+
+
+def _receive_close(ws, limit: int = 20) -> dict:
+    for _ in range(limit):
+        msg = ws.receive()
+        if msg["type"] == "websocket.close":
+            return msg
+    raise AssertionError("websocket did not close")
+
+
+# ----------------------------------------------------------------------------- unit tests: matching
+def test_covers_every_kokoro_language():
+    kokoro_bases = {code.split("-")[0] for code in KOKORO_LANG_NAME.values()}
+    assert kokoro_bases <= set(END_PHRASES)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("that's all", "that's all"),
+        ("That's all.", "that's all"),
+        ("That’s all!", "that's all"),  # noqa: RUF001
+        ("thats all", "that's all"),
+        ("That's all, thanks.", "that's all"),
+        ("Ok, that's all, thank you!", "that's all"),
+        ("Thanks, that's all.", "that's all"),
+        ("That is all.", "that is all"),
+        ("That's all for now.", "that's all for now"),
+        ("goodbye", "goodbye"),
+        ("Goodbye!", "goodbye"),
+        ("Good bye.", "good bye"),
+        ("Bye", "bye"),
+        ("Bye-bye!", "bye bye"),
+        ("Bye for now.", "bye for now"),
+        ("Okay, goodbye, thanks.", "goodbye"),
+        ("Goodbye, Sentient.", "goodbye"),
+        ("stop listening", "stop listening"),
+        ("Stop listening.", "stop listening"),
+        ("Please stop listening.", "stop listening"),
+        ("Stop listening, please.", "stop listening"),
+        ("we're done", "we're done"),
+        ("We're done!", "we're done"),
+        ("were done", "we're done"),
+        ("We are done.", "we are done"),
+        ("Alright, we're done, thanks.", "we're done"),
+        ("I'm done.", "i'm done"),
+        ("End conversation.", "end conversation"),
+        ("See you later.", "see you later"),
+        ("Talk to you later!", "talk to you later"),
+    ],
+)
+def test_english_end_phrases_match(text, expected):
+    hit = match_end_phrase(text, "en-US", names=["Sentient"])
+    assert hit is not None
+    assert hit.language == "en"
+    assert hit.phrase == expected
+    assert hit.reply == "Goodbye."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "   ",
+        "...",
+        "ok",
+        "okay",
+        "thanks",
+        "thank you",
+        "alright, thanks",
+        "Say goodbye to Priya for me.",
+        "Tell Priya goodbye.",
+        "How do you say goodbye in Japanese?",
+        "Stop listening to that playlist.",
+        "Stop listening to the radio.",
+        "Ok, stop listening to that playlist, thanks.",
+        "Wait, stop listening to me for a second.",
+        "That's all I need to know about Paris.",
+        "That's all the ingredients.",
+        "When we're done, remind me to call Mom.",
+        "Tell me when we're done.",
+        "I'm done with that report.",
+        "Ask Sentient to say goodbye.",
+        "ok, stop listening, wait no",
+        "nothing else",
+        "that's it",
+        "no",
+        "stop",
+    ],
+)
+def test_non_ending_english_sentences_do_not_match(text):
+    assert match_end_phrase(text, "en-US", names=["Sentient"]) is None
+
+
+@pytest.mark.parametrize(
+    ("lang", "text", "reply"),
+    [
+        ("es", "Adiós.", "Hasta luego."),
+        ("es-MX", "Eso es todo, gracias.", "Hasta luego."),
+        ("es", "Deja de escuchar, por favor.", "Hasta luego."),
+        ("fr-FR", "Au revoir.", "Au revoir."),
+        ("fr", "C'est tout, merci.", "Au revoir."),
+        ("fr", "Arrête d'écouter.", "Au revoir."),
+        ("hi-IN", "अलविदा।", "अलविदा।"),
+        ("hi", "बस इतना ही, धन्यवाद।", "अलविदा।"),
+        ("it", "Arrivederci.", "Arrivederci."),
+        ("it-IT", "È tutto, grazie.", "Arrivederci."),
+        ("it", "Smetti di ascoltare.", "Arrivederci."),
+        ("pt-BR", "Tchau.", "Até logo."),
+        ("pt", "Até logo, obrigado.", "Até logo."),
+        ("pt", "Pare de ouvir.", "Até logo."),
+        ("ja", "さようなら。", "またね。"),
+        ("ja", "バイバイ！", "またね。"),  # noqa: RUF001
+        ("ja", "以上です。ありがとう。", "またね。"),
+        ("zh", "再见。", "再见。"),
+        ("zh", "拜拜！", "再见。"),  # noqa: RUF001
+        ("zh", "谢谢，就这样吧。", "再见。"),  # noqa: RUF001
+    ],
+)
+def test_multilingual_end_phrases_match(lang, text, reply):
+    hit = match_end_phrase(text, lang)
+    assert hit is not None
+    assert hit.language == lang.split("-")[0]
+    assert hit.reply == reply
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        ("es", "Di adiós a Ana."),
+        ("es", "gracias"),
+        ("fr", "Dis au revoir à Paul."),
+        ("fr", "salut"),
+        ("hi", "प्रिया को अलविदा कहो।"),
+        ("hi", "नमस्ते"),
+        ("it", "Di arrivederci a Marco."),
+        ("it", "ciao"),
+        ("pt", "Diga tchau para Ana."),
+        ("ja", "プリヤにさようならと言って。"),
+        ("zh", "帮我对小明说再见。"),
+        ("zh", "好吃"),
+    ],
+)
+def test_multilingual_non_ending_and_ambiguous_greetings_do_not_match(lang, text):
+    assert match_end_phrase(text, lang) is None
+
+
+def test_auto_language_matches_any_configured_language():
+    assert match_end_phrase("au revoir", "auto") is not None
+    assert match_end_phrase("さようなら。", "") is not None
+    assert match_end_phrase("goodbye", "es-ES") is not None
+    assert match_end_phrase("goodbye", "de-DE") is not None
+    assert match_end_phrase("au revoir", "en-US") is None
+
+
+# ----------------------------------------------------------------------------- websocket tests
+def test_end_phrase_speaks_goodbye_and_closes_socket(voice_client):
+    client = voice_client(stt_texts=["That's all, thanks."])
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        ready = _start(ws)
+        _speak(ws)
+        items = collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "idle")
+        closed = _receive_close(ws)
+
+    msgs = [m for m in items if isinstance(m, dict)]
+    assert client.core.llm.calls == []
+    assert any(m["type"] == "transcript" and m["text"] == "That's all, thanks." for m in msgs)
+    assert client.tts.texts == ["Goodbye."]
+    audio_idx = next(i for i, m in enumerate(items) if isinstance(m, dict) and m["type"] == "audio")
+    assert items[audio_idx]["format"] == "wav"
+    assert isinstance(items[audio_idx + 1], bytes) and items[audio_idx + 1][:4] == b"RIFF"
+    done = next(m for m in msgs if m["type"] == "done")
+    assert done["content"] == "Goodbye."
+    audio_end = next(m for m in msgs if m["type"] == "audio_end")
+    assert audio_end["sentences"] == 1
+    ended = next(m for m in msgs if m["type"] == "ended")
+    assert ended == {
+        "type": "ended",
+        "reason": "end_phrase",
+        "phrase": "that's all",
+        "mode": "conversation",
+        "session_id": ready["session_id"],
+    }
+    assert closed == {"type": "websocket.close", "code": 1000, "reason": "end_phrase"}
+    assert client.core.voice.sessions == set()
+
+
+def test_sentence_containing_end_phrase_calls_model(voice_client):
+    client = voice_client(stt_texts=["Say goodbye to Priya for me."], replies=["Sure, I can draft that."])
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        _speak(ws)
+        items = collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "listening")
+
+    assert "ended" not in types(items)
+    assert len(client.core.llm.calls) == 1
+    assert client.tts.texts == ["Sure, I can draft that."]
+
+
+def test_end_phrase_in_wake_mode_returns_to_standby(voice_client):
+    wake = FakeWakeDetector()
+    client = voice_client(stt_texts=["We're done."], wake=lambda: wake)
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        ready = _start(ws, mode="wake")
+        ws.send_json({"type": "wake"})
+        collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "listening")
+        _speak(ws)
+        items = collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "standby")
+        ws.send_json({"type": "ping"})
+        pong = collect_until(ws, lambda m: m["type"] == "pong")
+
+    msgs = [m for m in items if isinstance(m, dict)]
+    assert client.core.llm.calls == []
+    assert client.tts.texts == ["Goodbye."]
+    ended = next(m for m in msgs if m["type"] == "ended")
+    assert ended == {
+        "type": "ended",
+        "reason": "end_phrase",
+        "phrase": "we're done",
+        "mode": "wake",
+        "session_id": ready["session_id"],
+    }
+    assert wake.resets >= 1
+    assert pong[-1] == {"type": "pong"}
+
+
+def test_text_message_end_phrase_works_without_stt(voice_client):
+    client = voice_client()
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        ready = _start(ws)
+        ws.send_json({"type": "text", "text": "Stop listening."})
+        items = collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "idle")
+        closed = _receive_close(ws)
+
+    msgs = [m for m in items if isinstance(m, dict)]
+    assert client.stt.calls == []
+    assert client.core.llm.calls == []
+    assert client.tts.texts == ["Goodbye."]
+    ended = next(m for m in msgs if m["type"] == "ended")
+    assert ended["phrase"] == "stop listening" and ended["session_id"] == ready["session_id"]
+    assert closed["reason"] == "end_phrase"
+
+
+def test_end_phrase_works_for_glasses_pcm16(voice_client):
+    client = voice_client(stt_texts=["Goodbye."])
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws, channel="glasses", audio_format="pcm16", output_sample_rate=16000)
+        _speak(ws)
+        items = collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "idle")
+        closed = _receive_close(ws)
+
+    audio_idx = next(i for i, m in enumerate(items) if isinstance(m, dict) and m["type"] == "audio")
+    assert items[audio_idx]["format"] == "pcm16"
+    assert isinstance(items[audio_idx + 1], bytes)
+    assert any(isinstance(m, dict) and m["type"] == "ended" and m["phrase"] == "goodbye" for m in items)
+    assert closed["reason"] == "end_phrase"
+
+
+def test_end_phrase_still_ends_when_tts_fails(voice_client):
+    client = voice_client(stt_texts=["goodbye"])
+
+    async def boom(text, voice=None):
+        raise VoiceError("tts offline")
+
+    client.tts.synthesize = boom
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        _speak(ws)
+        items = collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "idle")
+        closed = _receive_close(ws)
+
+    msgs = [m for m in items if isinstance(m, dict)]
+    assert any(m["type"] == "error" and "tts offline" in m["message"] for m in msgs)
+    assert next(m for m in msgs if m["type"] == "audio_end")["sentences"] == 0
+    assert next(m for m in msgs if m["type"] == "ended")["reason"] == "end_phrase"
+    assert closed["reason"] == "end_phrase"
+
+
+def test_end_phrase_uses_configured_language_reply(voice_client):
+    client = voice_client(stt_texts=["Eso es todo, gracias."])
+    client.core.config.assistant.language = "es-ES"
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        _speak(ws)
+        items = collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "idle")
+        _receive_close(ws)
+
+    msgs = [m for m in items if isinstance(m, dict)]
+    assert client.core.llm.calls == []
+    assert client.tts.texts == ["Hasta luego."]
+    assert next(m for m in msgs if m["type"] == "ended")["phrase"] == "eso es todo"
