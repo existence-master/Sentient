@@ -22,6 +22,7 @@ import { scopeLabel } from '@/features/memory/bits'
 import { ChatScopeMenu } from './ChatScopeMenu'
 import { Composer, type Inject } from './Composer'
 import { useMemorySaveToasts } from './memoryToasts'
+import { ConnectOfferCard } from './ConnectOfferCard'
 import { RuleProposalCard } from './RuleProposalCard'
 import { takeScreenShare } from './screenShare'
 import { EmptyChat, type Suggestion } from './EmptyChat'
@@ -275,6 +276,7 @@ function ChatView({
     [respondApproval, liveSession]
   )
 
+  const lastRow = messages.data?.[messages.data.length - 1]
   const empty = !sessionId && !liveSession
   const notFound = sessionId && isApiError(messages.error) && messages.error.status === 404
   const loadingHistory = !!sessionId && messages.isLoading && !liveSession
@@ -394,6 +396,10 @@ function ChatView({
             )}
             {/* "Make this a rule?" for something the user said in this chat (#130) */}
             {!loadingHistory && proposals.data?.map((p) => <RuleProposalCard key={p.id} proposal={p} />)}
+            {/* "Connect Google Calendar?" under a reply that needed it (#668) */}
+            {sessionId && !streaming && lastRow?.name === 'connect_offer' && (
+              <ConnectOfferCard key={lastRow.id} sessionId={sessionId} rowId={lastRow.id} onAskAgain={canRetry ? onRetry : undefined} />
+            )}
           </Timeline>
           <div className="shrink-0 px-6 pb-4 pt-2">
             <div className="mx-auto w-full max-w-[760px]">

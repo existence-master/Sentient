@@ -300,6 +300,14 @@ export interface RuleProposalTarget {
   label: string
 }
 
+/** An app a reply needed that isn't connected (docs/API.md section 2, #668). */
+export interface ConnectOffer {
+  id: string
+  display_name: string
+  icon: string
+  connected: boolean
+}
+
 /** "Make this a rule?" from something the user said in a chat (docs/API.md section 2, #130). */
 export interface RuleProposal {
   id: string

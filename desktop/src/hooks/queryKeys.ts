@@ -23,6 +23,7 @@ export const qk = {
   allMessages: ['messages'] as const,
   sessionSearch: (q: string) => ['session-search', q] as const,
   ruleProposals: (sessionId: string) => ['rule-proposals', sessionId] as const,
+  connectOffer: (sessionId: string, rowId: string) => ['connect-offer', sessionId, rowId] as const,
 
   providers: ['models', 'providers'] as const,
   localModels: ['models', 'local'] as const,

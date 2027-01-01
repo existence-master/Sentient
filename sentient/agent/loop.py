@@ -43,6 +43,7 @@ from pydantic import ValidationError
 from sentient import paths
 from sentient.agent import (
     chat_summary,
+    connect_offer,
     dry_run,
     fastpath,
     findings,
@@ -2406,6 +2407,12 @@ class Agent:
             system, sources, notes = await self._system_prompt_with_sources(
                 user_text, channel, session, memory_allowed=memory_allowed
             )
+            # an app this message needs that isn't connected: the model says so, and a card offers it (#668)
+            offer: list[str] = []
+            offers = getattr(self.app, "connect_offers", None)
+            if offers is not None and not from_app and (ids := await offers.find(user_text)):
+                offer = await offers.fresh(ids, session_id) if channel == "desktop" else []
+                system += "\n\n" + connect_offer.prompt_note(offers.names(offer or ids), card=bool(offer))
             history = await self.store.recent_messages(session_id, self.config.chat.history_window)
             waiting = await self._waiting_turns(session_id, session, history)
             convo = self.mark_outside_messages(history_to_openai([*waiting, *history], api_turn=bool(api_source)))
@@ -2582,6 +2589,8 @@ class Agent:
                     session_id, "assistant", result.text, thinking=result.thinking or None, memory_sources=memory_sources,
                     sources=used.items(), checks=checks,
                 )
+                if offer:
+                    await offers.note(session_id, offer)
                 yield Done(
                     content=result.text, message_id=message_id, memory_sources=memory_sources, sources=used.items(),
                     checks=checks, **ev,

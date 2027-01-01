@@ -296,6 +296,11 @@ accept or loosen a rule.
   tool, label}], status: "pending"|"accepted"|"declined", created_at, decided_at}`. `said` is the user's matching
   words (at most 300 characters); `label` is `"Gmail > Trash"` for a tool or `"Gmail"` for a whole app; `message_id`
   is the user message (or steer message) it came from.
+- `GET /api/sessions/{id}/connect-offer` → `[{id, display_name, icon, connected}]`: apps the chat's last reply needed
+  that weren't connected (#668). Which ones is decided in code from the user's words. The transcript then ends with a row
+  `{role: "event", name: "connect_offer"}`; the list is `[]` once the user has written again. Each app is offered once
+  per chat, only in the desktop's chats. `POST /api/integrations/{id}/never-offer` → `{ok}` stops offering it anywhere;
+  `404` for an unknown app.
 - `GET /api/sessions/{id}/rule-proposals?status=pending|accepted|declined|all` (default `pending`) → `[RuleProposal]`
   oldest first.
 - `POST /api/rule-proposals/{id}` `{decision: "accept"|"decline"}` → **RuleProposal**. `accept` saves each key in
