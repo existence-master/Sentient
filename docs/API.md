@@ -35,7 +35,7 @@ All carry `session_id` and `turn_id`.
 | `thinking_delta` | `text` |
 | `text_delta` | `text` |
 | `tool_call` | `call_id`, `name`, `arguments` |
-| `tool_progress` | `call_id`, `name`, `kind: stdout\|stderr\|status\|frame\|subagent`, `text?`, `image?`, `data?` (section 10) |
+| `tool_progress` | `call_id`, `name`, `kind: stdout\|stderr\|status\|frame\|subagent\|question`, `text?`, `image?`, `data?` (section 10) |
 | `tool_result` | `call_id`, `name`, `result`, `is_error`, `duration_ms` (a call the user declined has `result: {error, declined: true}`; a call a "Hand it to me" rule handed to the user has `result: HandOff`, section 2, #140), `check?: OutcomeCheck` (what code found the call really did, section 4 "Checking the outcome", #165; absent for calls that aren't checked) |
 | `approval_request` | `approval_id`, `call_id`, `name`, `arguments`, `risk: read\|write\|send\|exec` (effective risk), `reason` (a short plain label for the card: `risk_label` when it says more than the risk itself, such as `"Purchase"` or `"Unlocks a door"`, else `""`; never the tool's description, which is written for the model, #398), `risk_label?`, `target?`, `untrusted?` (section 10), `warning?` (what a second look found off, #143, or the card, bank or ID numbers in the call, masked, #575; section 10), `choices?: string[]` (the answers offered, in order, section 2 "Scoped answers"), `grant_minutes?` (how long `allow_timed` lasts), `preview?: ActionPreview` (what will be sent or changed, the way a person reads it, section 10, #142) |
 | `undo_window` | `undo_id`, `call_id`, `name`, `seconds`, `until` (ISO time it ends), `preview?: ActionPreview`: an email, message or post waits `seconds` before it runs, so it can still be undone (section 10, #142). Its `tool_result` follows when the window ends; after Undo that result is `{error, undone: true}` and nothing was sent |
@@ -467,6 +467,10 @@ accept or loosen a rule.
   /api/approvals/grants/{id}`: section 2.
 - `POST /api/undo` `{undo_id, action: "undo"|"send_now"}` → `{done: true, action}`: the REST form of `undo.respond`
   (section 10, "Previews, undo windows and the trash"); 404 when nothing is waiting with that id.
+- `POST /api/questions` `{question_id, action: "accept"|"decline", content?: {field name: value}}` → `{done: true}`: the
+  user's answer to what an MCP server asks during a tool call ("A server's question", section 5). `content` is for `accept`.
+  404 when nothing is waiting with that id (answered already, too late, or the chat was stopped); 422 with a plain
+  `detail` when a field is missing or doesn't fit, and the question stays open.
 
 ### Files (attachments + assistant outputs)
 - `POST /api/files` multipart `file`, optional form field `source: "upload"|"screen"|"selection"` (default `upload`) →
@@ -1629,6 +1633,22 @@ in Settings > Tasks (`tasks.email`):
   `oauth` and it reconnects; poll `GET /api/integrations/mcp` while `signing_in` is true. A sign-in waits at most 15
   minutes. 404 unknown server; 400 for stdio servers, a server that doesn't support sign-in (no metadata or
   registration), a server that didn't ask for one, or no answer within 30 s.
+- **A server's question** (MCP elicitation, form mode, on both the `initialize` and the 2026-07-28 protocol, #579). A tool
+  can ask the user something while it runs. In a desktop chat the call emits `tool_progress` `kind: "question"` with
+  `data: {question_id, server, message, fields, status: "waiting"}`, then `{question_id, status}` once it is `answered`,
+  `declined` or `expired` (10 minutes, or the call ended). The answer goes through `POST /api/questions`, to that server
+  only, and the model never sees the form. A field is `{name, label, help, required, kind, default?, min?, max?, format?}` with
+  `kind` `text`, `number`, `integer`, `boolean`, `choice` or `choices` (the last two with `options: [{value, label}]`).
+  `min` and `max` limit the number, the text's length or the count of choices; `format` is `email`, `uri`, `date` or
+  `date-time`. Time spent waiting for the user doesn't count toward `integrations.mcp_timeout_s`.
+  - A call that fails because the user didn't answer returns `{error, declined: true}` after Don't answer, and
+    `{error}` when time ran out; the text says so before what the server said.
+  - Outside a desktop chat (a task, a messaging app, a schedule) nobody is asked: the server gets `cancel`, and the
+    result carries `unanswered_question`, the question in words, so the model can ask the user itself.
+  - A form with a text or number field for a password, a key, a code or a card number, or with a field Sentient can't
+    show, is not shown. The server gets `cancel` and `unanswered_question` says why. Questions by link (`mode: "url"`) aren't offered.
+  - An `initialize` server doesn't say which call a question belongs to. When two of its calls run at once it gets
+    `cancel`, because Sentient can't tell which one asked.
 - `POST /api/integrations/mcp/{name}/sign-out` → server object; deletes the stored tokens (the client registration is kept)
   and cancels a pending sign-in. A server with `auth: "oauth"` then shows `needs_sign_in`.
 - Tokens are refreshed with the refresh token before they expire (60 s early) and once after a 401 before asking for a
@@ -2572,6 +2592,7 @@ Client → server:
 - JSON `{"type": "interrupt"}` (barge-in: stop speaking)
 - JSON `{"type": "text", "text"}` (typed input into the voice conversation; skips STT)
 - JSON `{"type": "approval.respond", "approval_id", "decision": "allow"|"allow_session"|"allow_timed"|"allow_always"|"deny"}` (one of the request's `choices`; a wider yes counts as `allow`, section 2) → `approval.ack`
+- JSON `{"type": "translate", "languages": ["en", "es"]}` (the user's own language first) turns the session into an interpreter (#187), `{"type": "translate", "off": true}` ends it → `translating`. Codes are two letters (`es`; `es-MX` and `Spanish` work too); two equal or unknown ones give an `error`. Saying "translate to Spanish" or "translate between English and Spanish", and nothing else, does the same, and "stop translating" ends it.
 - JSON `{"type": "ping"}` → `{"type": "pong"}`
 - JSON `{"type": "stop"}` → cancels any turn in progress, sends `state: idle`, closes the socket
 
@@ -2580,6 +2601,8 @@ Server → client:
 - `{"type": "state", "state": "standby|listening|transcribing|thinking|speaking|idle", "session_id"}`
 - `{"type": "wake", "phrase", "source": "voice"|"client", "score?", "session_id"}` (section 16)
 - `{"type": "transcript", "text", "final": true, "session_id", "stt_ms?"}`
+- `{"type": "translating", "on", "languages": ["en", "es"] (empty when off), "session_id"}` when an interpreter starts or ends (#187)
+- `{"type": "translation", "id", "from", "to", "text", "translation", "note?", "ms", "session_id"}` for every sentence of it, followed by its `audio` and an `audio_end` without `metrics` when a voice speaks that language. `translation` is empty when the model gave none. `note` is a sentence for the user: it couldn't be translated, a time or number seems to be missing, or no voice speaks the language (said once).
 - chat/agent events exactly as on `/ws` (`text_delta`, `thinking_delta`, `tool_call`, `tool_result`, `approval_request`, `usage`, `done` ...)
 - `{"type": "audio", "format": "wav", "sentence_index": 0, "text", "session_id"}` followed by one binary frame (a complete PCM16 mono WAV for that sentence or first clause; `text` is what is spoken, markdown/URLs/code removed)
 - with `audio_format: "pcm16"`: `{"type": "audio", "format": "pcm16", "sample_rate", "bytes", "frames", "sentence_index", "text", "session_id"}` followed by exactly `frames` binary frames of raw PCM16 mono (`bytes` in total)
@@ -2598,6 +2621,7 @@ Behaviour:
 - A new utterance (or `text`) while a turn is still running cancels it (`done` with `cancelled: true`, then the new `transcript`), unless it is one of the three above. An utterance that ends while the previous one is still being transcribed is merged with it.
 - An utterance that stops mid-thought ("Remind me to call Ana and") waits up to `voice.unfinished_wait_ms` (default 1500, 0 = never) for the rest, and both become one `transcript`. Push-to-talk never waits.
 - On `approval_request` the assistant also says "I need your approval to use <tool>. Say yes or no."; a spoken yes/no (or `approval.respond`) answers it. Other speech cancels the turn and starts a new one.
+- While translating (#187) each utterance is recognised in one of the two languages, translated by the `voice` role's model and spoken in the other language, one after another. Nothing reaches the assistant and nothing is saved. Times said in words ("a quarter to nine") go to the model in digits, in the languages `voice/numbers.py` knows; a translation without one of the sentence's times or numbers is asked for once more. Talking doesn't stop the voice (`interrupt` does), and there is no standby: in `wake` mode it comes back afterwards. `start`, `stop` and Stop everything end it.
 - If the socket drops mid-turn, speech stops but the reply finishes so the transcript is persisted.
 - The microphone counts as live (section 24) from the first audio frame until 1.5 s without one, `end_utterance` or
   close; `POST /api/sensors/stop` ends the session and closes the socket.
@@ -2684,7 +2708,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   normal turn) and `app.agent.is_running(session_id) -> bool`.
 
 ### Tool progress, dynamic risk, parallel reads, large results
-- Chat event `tool_progress` `{call_id, name, kind: "stdout"|"stderr"|"status"|"frame"|"subagent", text?, image?, data?}`
+- Chat event `tool_progress` `{call_id, name, kind: "stdout"|"stderr"|"status"|"frame"|"subagent"|"question", text?, image?, data?}`
   streams output of long tools (code runs, browser, subagents) before their `tool_result`.
   Tools emit it through `ctx.progress(payload: dict)`; outside a chat turn it is a no-op. It may be called with or
   without `await`, and from worker threads started with `asyncio.to_thread`. Unknown `kind` becomes `status`; payload
@@ -3313,6 +3337,9 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   activity}]}` after `welcome` and after task changes (coalesced over 0.5 s): the tasks that are `processing` or
   `waiting_for_user`, with their latest step in plain words (#182, docs/NODES.md §4.7). The web device app and the
   desktop tray use it.
+- A device whose `hello` carries `subscribe: ["captions"]` gets server → node `captions` `{id, on, device, languages, line?}`
+  while another device or this computer translates a conversation (#187, docs/NODES.md §4.8); `line` has the fields of
+  `translation` (section 9). node → server `stop_translation` `{id}` ends it. The web device app uses both.
 - Voice from a device: `WS /ws/voice?node_token=<token>` with `start` `{channel: "glasses"|"phone", sample_rate, audio_format?: "wav"|"pcm16"}`.
   On the LAN listener the node token is verified before the voice socket runs.
 - Pairing: `POST /api/nodes/pairing` `{replaces?: string}` → `{code, expires_at, lan_enabled, urls: [string], web_url, fingerprint, qr: "sentient://pair?url=...&code=...&fp=...", qr_svg}`

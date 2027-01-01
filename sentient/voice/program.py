@@ -110,6 +110,17 @@ class ProgramSTT(STTProvider):
                                   pcm16[: len(pcm16) - len(pcm16) % 2], timeout=LOAD_TIMEOUT_S)
         return str(header.get("text") or "")
 
+    async def transcribe_in(self, pcm16: bytes, sample_rate: int, languages: list[str]) -> tuple[str, str | None]:
+        audio = pcm16_to_float(pcm16)
+        if audio.size < MIN_AUDIO_S * sample_rate:
+            return "", None
+        if sample_rate != 16000:
+            pcm16 = float_to_pcm16(resample(audio, sample_rate, 16000))
+        # a speech pack from before #187 doesn't know ``languages``: it finds out by itself and doesn't say which
+        header = await self._call("hear", {"kind": "pcm", "language": None, "languages": languages, "beam": 1},
+                                  pcm16[: len(pcm16) - len(pcm16) % 2], timeout=LOAD_TIMEOUT_S)
+        return str(header.get("text") or ""), header.get("language")
+
     async def transcribe_file(self, path: str | Path) -> str:
         self._folder()  # say what is missing before reading the file
         data = await asyncio.to_thread(Path(path).read_bytes)

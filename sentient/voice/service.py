@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 from sentient.services import Service, cancel_tasks
 from sentient.speech.pack import SpeechPack, shipped_pack
 from sentient.speech.process import SpeechProgram
+from sentient.voice import interpreter
 from sentient.voice.audio import MAX_AUDIO_BYTES, audio_suffix
 from sentient.voice.base import (
     LocalSpeechMissing,
@@ -31,6 +32,7 @@ from sentient.voice.base import (
     VoiceError,
 )
 from sentient.voice.dictation import Cleanup, clean_dictation
+from sentient.voice.interpreter import Pair
 from sentient.voice.program import ProgramKokoro, ProgramSTT
 from sentient.voice.session import Abort, SendBytes, SendJSON, VoiceSession
 from sentient.voice.stt import FasterWhisperSTT, build_stt, stt_language
@@ -422,6 +424,35 @@ class VoiceService(Service):
         except Exception as exc:
             raise VoiceError(f"transcription failed: {exc}") from exc
 
+    async def transcribe_in(self, pcm16: bytes, sample_rate: int, pair: Pair) -> tuple[str, str]:
+        """Spoken translation (#187): what was said, and in which of the two languages."""
+        try:
+            text, said = await self.stt.transcribe_in(pcm16, sample_rate, [pair.mine, pair.theirs])
+            code = interpreter.language(said)
+            if text and code not in (pair.mine, pair.theirs):
+                code = await interpreter.which(self.app.llm, text, pair)
+            return text, code or pair.mine
+        except VoiceError:
+            raise
+        except Exception as exc:
+            raise VoiceError(f"transcription failed: {exc}") from exc
+
+    async def voice_for(self, code: str) -> str | None:
+        """A voice that speaks the language ``code``, or None when the speech engine has none (#187)."""
+        tts = self.tts
+        if tts.any_language:
+            return tts.voice
+        try:
+            voices = await tts.voices()
+        except Exception as exc:
+            log.debug("voice listing failed: %s", exc)
+            voices = []
+        chosen = [v for v in voices if v.get("id") == tts.voice]  # the user's own voice first
+        found = interpreter.voice_for([*chosen, *voices], code)
+        if found is None and not chosen and code == interpreter.language(self.app.config.assistant.language):
+            return tts.voice  # the default one reads the replies already
+        return found
+
     async def transcribe_file(self, path: str | Path, *, stt: STTProvider | None = None) -> str:
         try:
             return await (stt or self.stt).transcribe_file(path)
@@ -527,11 +558,33 @@ class VoiceService(Service):
     def publish_state(self, session_id: str | None, state: str) -> None:
         self.app.bus.publish("voice.state", {"state": state, "session_id": session_id})
 
+    # ------------------------------------------------------------------ spoken translation (#187)
+    def publish_caption(self, session: VoiceSession, line: dict[str, Any] | None) -> None:
+        """What is being translated, for the user's phone: glasses have no screen."""
+        pair, node = session.interpreting, session.node or {}
+        nodes = getattr(self.app, "nodes", None)
+        if nodes is None or not session.session_id:
+            return
+        nodes.push_captions({
+            "type": "captions", "id": session.session_id, "on": pair is not None,
+            "device": str(node.get("name") or "This computer"),
+            "languages": [pair.mine, pair.theirs] if pair else [], **({"line": line} if line else {}),
+        }, skip=str(node.get("node_id") or ""))  # fmt: skip
+
+    async def stop_interpreting(self, session_id: str) -> bool:
+        """Stop a translation from another device: the phone that shows its captions."""
+        for session in list(self.sessions):
+            if session.session_id == session_id and await session.stop_interpreting():
+                return True
+        return False
+
     # ------------------------------------------------------------------ the microphone indicator (#170)
     def mic_purpose(self, session: VoiceSession) -> str:
         if session.state == "standby":
             phrase = " ".join(self.config.wake_word.split()).title() or "the wake word"
             return f"Listening for '{phrase}'"
+        if session.interpreting is not None:
+            return "Translating"
         return "Voice chat"
 
     def mic_on(self, session: VoiceSession) -> None:

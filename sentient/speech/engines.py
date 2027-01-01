@@ -69,6 +69,14 @@ def run_whisper(model: Any, audio: Any, language: str | None, beam_size: int) ->
     return " ".join(p for p in parts if p).strip()
 
 
+def run_whisper_in(model: Any, audio: Any, languages: list[str], beam_size: int) -> tuple[str, str]:
+    """``(text, language)`` of 16 kHz samples in one of ``languages``: the likelier one, whatever else it sounds like."""
+    _best, _share, every = model.detect_language(audio)
+    share = dict(every)
+    language = max(languages, key=lambda code: share.get(code, 0.0))
+    return run_whisper(model, audio, language, beam_size), language
+
+
 def resolve_kokoro_voice(kokoro: Any, voice: str) -> str:
     wanted = (voice or "").strip()
     available = set(kokoro.get_voices())

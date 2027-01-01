@@ -1202,7 +1202,24 @@ export interface UserInterjectionEvent extends TurnScoped {
   type: 'user_interjection'
   text: string
 }
-export type ToolProgressKind = 'stdout' | 'stderr' | 'status' | 'frame' | 'subagent'
+export type ToolProgressKind = 'stdout' | 'stderr' | 'status' | 'frame' | 'subagent' | 'question'
+
+/** One field of a question an MCP server asks during a tool call (#579). */
+export interface QuestionField {
+  name: string
+  label: string
+  help: string
+  kind: 'text' | 'number' | 'integer' | 'boolean' | 'choice' | 'choices'
+  required: boolean
+  default?: string | number | boolean | string[]
+  options?: { value: string; label: string }[]
+  /** Smallest and largest number, length or count of choices. */
+  min?: number
+  max?: number
+  format?: 'email' | 'uri' | 'date' | 'date-time'
+}
+
+export type QuestionStatus = 'waiting' | 'answered' | 'declined' | 'expired'
 /** §10 Streaming output of long tools (code runs, browser, subagents) before their `tool_result`. */
 export interface ToolProgressEvent extends TurnScoped {
   type: 'tool_progress'
@@ -3038,6 +3055,9 @@ export type VoiceServerMessage =
   | { type: 'audio_end'; session_id?: string; sentences?: number; metrics?: VoiceAudioMetrics; interrupted?: boolean; reason?: 'client' | 'barge_in' | 'cancelled' }
   /** The user talks over a reply whose turn is over but which is still playing: stop the sound. */
   | { type: 'audio_stop'; session_id?: string; reason: 'barge_in' }
+  /** A spoken translation (#187) began or ended; `languages` are two codes such as "es", the user's own first. */
+  | { type: 'translating'; on: boolean; languages: string[]; session_id?: string }
+  | { type: 'translation'; id: number; from: string; to: string; text: string; translation: string; note?: string; ms?: number; session_id?: string }
   /** `code: "mic_stopped"`: the microphone was turned off from the indicator (#170); the socket closes next. */
   | { type: 'error'; message: string; recoverable?: boolean; session_id?: string; code?: string }
   | ApprovalAckEvent

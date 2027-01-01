@@ -5,7 +5,7 @@
  *   assistant rows (with tool_calls) + their tool rows becomes ONE assistant turn.
  * - `applyAgentEvent` reduces live events into the same `AssistantTurnView`.
  */
-import type { ActionPreview, AgentEvent, AnswerSource, ApprovalDecision, ContextMeter, MemorySource, OutcomeCheck, Risk, TranscriptMessage, UsageEvent } from './types'
+import type { ActionPreview, AgentEvent, AnswerSource, ApprovalDecision, ContextMeter, MemorySource, OutcomeCheck, QuestionField, QuestionStatus, Risk, TranscriptMessage, UsageEvent } from './types'
 import { safeJsonParse } from './utils'
 
 export type ToolStatus = 'running' | 'awaiting_approval' | 'awaiting_result' | 'done' | 'error' | 'denied' | 'cancelled'
@@ -17,6 +17,16 @@ export interface ToolProgressView {
   status?: string
   frame?: { image: string; url?: string; title?: string }
   subagent?: { subagentId?: string; messages: string[] }
+  questions?: QuestionView[]
+}
+
+/** What a connected app asks during this call (#579), live only. */
+export interface QuestionView {
+  questionId: string
+  server: string
+  message: string
+  fields: QuestionField[]
+  status: QuestionStatus
 }
 
 /** An email, message or post waiting in its undo window (#142), live only. */
@@ -350,6 +360,16 @@ export function applyAgentEvent(turn: AssistantTurnView, ev: AgentEvent): Assist
       } else if (ev.kind === 'frame' && ev.image) {
         const d = ev.data ?? {}
         next = { ...p, frame: { image: ev.image, url: typeof d.url === 'string' ? d.url : p.frame?.url, title: typeof d.title === 'string' ? d.title : p.frame?.title } }
+      } else if (ev.kind === 'question' && typeof ev.data?.question_id === 'string') {
+        const d = ev.data
+        const known = p.questions ?? []
+        const status = d.status as QuestionStatus
+        next = {
+          ...p,
+          questions: known.some((q) => q.questionId === d.question_id)
+            ? known.map((q) => (q.questionId === d.question_id ? { ...q, status } : q))
+            : [...known, { questionId: d.question_id as string, server: String(d.server ?? ''), message: String(d.message ?? ''), fields: (d.fields as QuestionField[]) ?? [], status }]
+        }
       } else if (ev.kind === 'subagent') {
         const d = ev.data ?? {}
         const message = typeof d.message === 'string' ? d.message : ev.text

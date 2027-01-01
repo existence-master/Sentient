@@ -95,6 +95,9 @@ class Worker:
         audio: Any = io.BytesIO(body)
         if req.get("kind") != "file":
             audio = np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768.0
+            if req.get("languages"):  # spoken translation (#187)
+                text, language = engines.run_whisper_in(model, audio, [str(c) for c in req["languages"]], int(req.get("beam") or 1))
+                return {"text": text, "language": language}, b""
         return {"text": engines.run_whisper(model, audio, req.get("language") or None, int(req.get("beam") or 1))}, b""
 
     def _voice(self, req: dict[str, Any]) -> Any:
