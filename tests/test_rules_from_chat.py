@@ -452,6 +452,9 @@ def test_prefilter_skips_plain_dont_right_after_a_question():
     assert standing_text("Don't make a new card.") == "Don't make a new card."
     # a lasting clause next to a soft "don't" after a question keeps the sentence (fail safe)
     assert standing_text("What went wrong? Don't make a new card, never touch Trello.") == "Don't make a new card, never touch Trello."
+    # conditional and hand-off hints after a question are still kept
+    assert standing_text("What happened? Don't send emails unless asked.") == "Don't send emails unless asked."
+    assert standing_text("What happened? Don't send it, let me press send.") == "Don't send it, let me press send."
 
 
 def test_disconnected_apps_need_to_be_named_explicitly():
@@ -478,6 +481,9 @@ def test_disconnected_apps_need_to_be_named_explicitly():
     # naming Trello explicitly still works before you connect it
     found_named = candidate_tools("Never use Trello.", tools, names, hidden=hidden)
     assert [t.name for t in found_named] == ["trello_create_card"]
+    # naming an exact tool of a disconnected app still offers it
+    found_exact = candidate_tools("Do not call trello_create_card.", tools, names, hidden=hidden)
+    assert "trello_create_card" in [t.name for t in found_exact]
     # narrow_app_keys also drops unnamed disconnected apps and tools
     assert narrow_app_keys(["trello", "cards"], "Don't make a new card.", tools, names, hidden=hidden) == ["cards"]
     assert narrow_app_keys(["trello_create_card"], "Don't make a new card.", tools, names, hidden=hidden) == []

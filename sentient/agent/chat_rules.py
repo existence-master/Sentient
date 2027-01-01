@@ -222,6 +222,7 @@ def _standing_sentences(text: str, hints: tuple[re.Pattern[str], ...]) -> list[s
             and sentences[i - 1].rstrip().endswith("?")
             and _SOFT_DONT.search(plain)
             and not _STANDING_MARK.search(plain)
+            and not any(h.search(plain) for h in hints if h is not _NEGATION)
         ):
             continue
         plain = _BENIGN.sub(" ", plain)
@@ -403,6 +404,7 @@ def candidate_tools(
     terms = _terms(text)
     if not terms:
         return []
+    exact = set(re.findall(r"[a-z0-9_]+", _plain(text)))
     hidden_set = frozenset(hidden)
     scored: list[tuple[int, int, str, Tool]] = []
     named: set[str] = set()
@@ -410,7 +412,8 @@ def candidate_tools(
         tokens = _tokens(t, app_names.get(t.plugin, ""))
         app = {_stem(w) for w in _WORD.findall(_plain(f"{t.plugin.replace('_', ' ')} {app_names.get(t.plugin, '')}"))}
         by_app = sum(1 for term in terms if any(_match(term, tok) for tok in app))
-        if t.plugin in hidden_set and not by_app:
+        by_tool = "_" in t.name and t.name in exact
+        if t.plugin in hidden_set and not by_app and not by_tool:
             continue
         score = sum(1 for term in terms if any(_match(term, tok) for tok in tokens))
         if by_app:
