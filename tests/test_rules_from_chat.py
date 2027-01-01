@@ -440,6 +440,51 @@ def test_prefilter_leaves_out_limits_on_this_request_only():
     assert standing_text("Never delete my emails, not even old ones.") == "Never delete my emails, not even old ones."
 
 
+def test_prefilter_skips_plain_dont_right_after_a_question():
+    """#658: "What went wrong with the button? Don't make a new card." is about this answer, not a lasting rule."""
+    assert standing_text("What went wrong with the button? Don't make a new card.") == ""
+    assert standing_text("Why did that fail? Do not send it.") == ""
+    # lasting markers after a question still count
+    assert standing_text("What went wrong? Never delete my emails.") == "Never delete my emails."
+    assert standing_text("What went wrong? From now on, don't make a new card.") == "From now on, don't make a new card."
+    assert standing_text("What went wrong? Don't post to Slack without asking me.") == "Don't post to Slack without asking me."
+    # a plain "don't" without a preceding question is kept (keep the change narrow)
+    assert standing_text("Don't make a new card.") == "Don't make a new card."
+    # a lasting clause next to a soft "don't" after a question keeps the sentence (fail safe)
+    assert standing_text("What went wrong? Don't make a new card, never touch Trello.") == "Don't make a new card, never touch Trello."
+
+
+def test_disconnected_apps_need_to_be_named_explicitly():
+    """#658: an app that isn't connected is only offered when the words name the app itself (or its exact tool)."""
+    @tool("trello_create_card", risk=Risk.write)
+    async def trello_create_card(ctx: ToolContext, title: str) -> dict:
+        """Create a Trello card."""
+        return {}
+
+    @tool("cards_show", risk=Risk.write)
+    async def cards_show(ctx: ToolContext, body: str) -> dict:
+        """Show an interactive card."""
+        return {}
+
+    trello_create_card.plugin = "trello"
+    cards_show.plugin = "cards"
+    tools = [trello_create_card, cards_show]
+    names = {"trello": "Trello", "cards": "Cards"}
+    hidden = {"trello"}
+
+    # "card" matches Cards (connected), never Trello (disconnected and unnamed)
+    found = candidate_tools("Don't make a new card.", tools, names, hidden=hidden)
+    assert [t.name for t in found] == ["cards_show"]
+    # naming Trello explicitly still works before you connect it
+    found_named = candidate_tools("Never use Trello.", tools, names, hidden=hidden)
+    assert [t.name for t in found_named] == ["trello_create_card"]
+    # narrow_app_keys also drops unnamed disconnected apps and tools
+    assert narrow_app_keys(["trello", "cards"], "Don't make a new card.", tools, names, hidden=hidden) == ["cards"]
+    assert narrow_app_keys(["trello_create_card"], "Don't make a new card.", tools, names, hidden=hidden) == []
+    assert narrow_app_keys(["trello"], "Never use Trello.", tools, names, hidden=hidden) == ["trello"]
+    assert narrow_app_keys(["trello"], "Do not call trello_create_card.", tools, names, hidden=hidden) == ["trello_create_card"]
+
+
 @pytest.mark.parametrize(
     ("text", "reply", "keys"),
     [
