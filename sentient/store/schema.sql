@@ -192,9 +192,9 @@ CREATE TABLE IF NOT EXISTS skill_stats (
 CREATE TABLE IF NOT EXISTS subagents (
     id             TEXT PRIMARY KEY,
     session_id     TEXT,                          -- chat that spawned it (NULL outside chats)
-    parent_call_id TEXT,                          -- tool call id of delegate_task / delegate_tasks
+    parent_call_id TEXT,                          -- tool call id of delegate_task / delegate_tasks / coordinate_goal; a coordinator's helpers: its id
     goal           TEXT NOT NULL,
-    kind           TEXT NOT NULL DEFAULT 'worker',  -- worker (delegate_task) | reader (read_with_reader: no tools, #144)
+    kind           TEXT NOT NULL DEFAULT 'worker',  -- worker (delegate_task) | reader (read_with_reader: no tools, #144) | coordinator (coordinate_goal, #109)
     context        TEXT,
     tools          TEXT,                          -- JSON list of requested tool names, or NULL
     status         TEXT NOT NULL DEFAULT 'running',   -- running | completed | error | cancelled
