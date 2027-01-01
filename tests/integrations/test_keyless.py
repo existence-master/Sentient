@@ -103,16 +103,23 @@ async def test_weather_for_a_region(app, ctx, monkeypatch):
         "Singapore": [{"name": "Singapore", "latitude": 1.29, "longitude": 103.85, "country": "Singapore", "country_code": "SG",
                        "feature_code": "PPLC"}],
         "Smallville": [{"name": "Smallville", "latitude": 1.0, "longitude": 2.0, "country": "Nowhere"}]}
+
+    def by_name(q: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": towns[q.url.params["name"]]})
+
     with respx.mock() as router:
         n = router.get("https://nominatim.openstreetmap.org/search").mock(
             side_effect=lambda q: httpx.Response(200, json=osm[q.url.params["q"]]))
-        router.get("https://geocoding-api.open-meteo.com/v1/search").mock(
-            side_effect=lambda q: httpx.Response(200, json={"results": towns[q.url.params["name"]]}))
+        search = router.get("https://geocoding-api.open-meteo.com/v1/search").mock(side_effect=by_name)
         f = router.get("https://api.open-meteo.com/v1/forecast").mock(return_value=httpx.Response(200, json={}))
         now, week = app.registry.get("weather_current"), app.registry.get("weather_forecast")
         for args in ({"location": "Goa"}, {"location": " goa "}):
             assert "Goa, India is a whole region" in (await week.call(ctx, args))["error"]
         assert n.call_count == 1 and f.call_count == 0  # looked up once
+        weather_mod._places.clear()
+        search.side_effect = httpx.ReadTimeout("slow")  # the region is known: never back to Genoa
+        assert "Goa, India is a whole region" in (await now.call(ctx, {"location": "Goa"}))["error"]
+        search.side_effect = by_name
         app.config.assistant.location = "Goa"  # the user's home: there is nobody to name a town
         home = await now.call(ctx, {})
         assert home["location"] == "Goa, India" and "Put your town in Settings" in home["note"]

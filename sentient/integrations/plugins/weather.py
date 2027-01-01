@@ -46,13 +46,17 @@ async def geocode(location: str) -> dict:
         return _places[key]
     try:
         place = await _openstreetmap(location)
-        if place and place["region"]:
-            place = await _town_named(place["region"], place["country"]) or place
     except Exception as exc:  # down, slow or answering something else: the other search still works
         log.info("OpenStreetMap could not look up a place for the weather: %s", type(exc).__name__)
         place = None
     if place is None:
         return await _open_meteo_place(location)
+    if place["region"]:
+        try:
+            place = await _town_named(place["region"], place["country"]) or place
+        except Exception as exc:  # the region is still right, and not kept: next time the city may be found
+            log.info("Could not look for a city called %s: %s", place["region"], type(exc).__name__)
+            return place
     if len(_places) >= 200:
         _places.pop(next(iter(_places)))
     _places[key] = place
