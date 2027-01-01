@@ -2,9 +2,9 @@ import { IconCheck, IconCopy } from '@tabler/icons-react'
 import { createContext, memo, useContext, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
-import remarkGfm from 'remark-gfm'
 import { getBridge } from '@/lib/bridge'
 import { cn, copyText } from '@/lib/utils'
+import { readingOptions } from './asWritten'
 import { Diagram } from './Diagram'
 
 /** A diagram is drawn once its text is complete. */
@@ -81,21 +81,22 @@ const components: Components = {
   img: ({ src, alt }) => (typeof src === 'string' && /^(https?:|data:image\/)/.test(src) ? <img src={src} alt={alt ?? ''} loading="lazy" /> : null)
 }
 
-const remarkPlugins = [remarkGfm]
 const rehypePlugins: ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [[rehypeHighlight, { detect: false }]]
 
 export interface MarkdownProps {
   children: string
   streaming?: boolean
   className?: string
+  /** For text about the user: show what looks like HTML as text, and load no pictures. */
+  asWritten?: boolean
 }
 
 /** GFM markdown with highlighted code, copy buttons and links opened in the system browser. */
-export const Markdown = memo(function Markdown({ children, streaming, className }: MarkdownProps): ReactNode {
+export const Markdown = memo(function Markdown({ children, streaming, className, asWritten }: MarkdownProps): ReactNode {
   return (
     <Streaming.Provider value={!!streaming}>
       <div className={cn('md', streaming && 'md-streaming', className)}>
-        <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} skipHtml>
+        <ReactMarkdown {...readingOptions(asWritten)} rehypePlugins={rehypePlugins} components={components}>
           {children}
         </ReactMarkdown>
       </div>
