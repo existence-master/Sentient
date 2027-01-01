@@ -11,6 +11,7 @@ memory in them would have run out.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -28,6 +29,31 @@ def _ids(r: Any) -> set[int]:
 
 def _over(expires_at: str | None) -> bool:
     return bool(expires_at) and str(expires_at) <= now_iso()
+
+
+class TaskLock:
+    """An ``asyncio.Lock`` the task that holds it may take again: removing a source deletes memories, and each deletion
+    takes the lock too."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._owner: asyncio.Task | None = None
+        self._depth = 0
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    async def __aenter__(self) -> None:
+        if self._owner is not asyncio.current_task():
+            await self._lock.acquire()
+            self._owner = asyncio.current_task()
+        self._depth += 1
+
+    async def __aexit__(self, *_: object) -> None:
+        self._depth -= 1
+        if not self._depth:
+            self._owner = None
+            self._lock.release()
 
 
 class DreamChanges:
@@ -56,14 +82,18 @@ class DreamChanges:
         )
         return int(cur.lastrowid)
 
-    async def done(self, change: int | None) -> None:
+    async def done(self, change: int | None, **wrote: Any) -> None:
+        """``wrote``: what the change itself wrote, so an edit that came right after it is never taken for it."""
         if change is None:
             return
         row = await self.store.fetchone("SELECT kind, fact_id FROM dream_changes WHERE id = ?", (change,))
         if row is None:
             return
-        kept = (await self._now([int(row["fact_id"])])).get(int(row["fact_id"])) or {}
-        after = await self.snapshot([int(row["fact_id"])]) if row["kind"] == "merged" else {"updated_at": kept.get("updated_at")}
+        after: dict[str, Any] = wrote
+        if row["kind"] == "merged":
+            after = await self.snapshot([int(row["fact_id"])])
+            for fact in after["facts"]:
+                fact.update(wrote)
         await self.store.execute("UPDATE dream_changes SET after = ? WHERE id = ?", (json.dumps(after), change))
 
     # ------------------------------------------------------------------ forgetting
@@ -162,9 +192,9 @@ class DreamChanges:
         return {int(r["id"]): dict(r) for r in rows}
 
     async def _live(self) -> list[Any]:
-        """The merges of two languages still in place: only the last one of a copy can be taken back."""
+        """The changes still in place: of those that build on each other, only the last one can be taken back."""
         return await self.store.fetchall(
-            "SELECT id, others FROM dream_changes WHERE undone_at IS NULL AND after IS NOT NULL AND kind = 'language'"
+            "SELECT id, kind, fact_id, others FROM dream_changes WHERE undone_at IS NULL AND after IS NOT NULL"
         )
 
     @staticmethod
@@ -178,10 +208,14 @@ class DreamChanges:
             copy = now.get(others[0])
             if copy is None or copy["status"] != "merged" or copy["merged_into"] != r["fact_id"]:
                 return "changed"
-            if any(x["id"] > r["id"] and x["others"] == r["others"] for x in live):  # brought back since, and merged again
+            if any(x["id"] > r["id"] and x["kind"] == "language" and x["others"] == r["others"] for x in live):  # brought back since, and merged again
                 return "changed"
             return "expired" if _over(copy["expires_at"]) else None
         if kept is None or kept["status"] != "active" or kept["state"] != "current":
+            return "changed"
+        # by order, not by date: two in the same clock tick share one
+        if r["kind"] in {"merged", "contradiction"} and any(
+                x["id"] > r["id"] and x["kind"] == r["kind"] and x["fact_id"] == r["fact_id"] for x in live):
             return "changed"
         if r["kind"] == "merged":
             after = json.loads(r["after"])["facts"][0]

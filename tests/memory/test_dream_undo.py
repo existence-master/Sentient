@@ -323,6 +323,85 @@ async def test_an_edit_during_an_undo_wins(app, monkeypatch):
     assert set(now) == {a} and now[a]["content"] == "Maya likes green tea"
 
 
+async def test_a_source_forgotten_during_a_merge_is_gone(app, monkeypatch):
+    """The dream can't fold a source's memory into another one between the diary's clean-up and the removal."""
+    mem = app.memory
+    a = await add_fact(mem, "Maya likes tea")
+    b = await add_fact(mem, "Maya enjoys tea", source="file:notes")
+    dream = await night(app)
+    cleaned, go, clean = asyncio.Event(), asyncio.Event(), mem.dream_changes.forget_source
+
+    async def slow(source):
+        await clean(source)
+        cleaned.set()
+        await go.wait()
+
+    monkeypatch.setattr(mem.dream_changes, "forget_source", slow)
+    purge = asyncio.create_task(mem.purge_source("file:notes"))
+    await cleaned.wait()
+    merge = asyncio.create_task(mem.merge_facts(a, "Maya likes tea", [b], dream_id=dream))
+    await asyncio.sleep(0.2)
+    go.set()
+    assert (await purge)["deleted"] == 1 and await merge is None
+    assert set(await rows(app)) == {a} and "enjoys" not in await logged(app)
+    assert not any(source == "file:notes" for _, source, *_ in await sources(app))
+
+
+async def test_a_recall_during_a_merge_counts(app, monkeypatch):
+    mem = app.memory
+    a, b = await add_fact(mem, "Maya likes tea"), await add_fact(mem, "Maya enjoys tea")
+    await app.store.execute("UPDATE facts SET recall_count = 1, recall_keys = '[\"old\"]'")
+    dream = await night(app)
+    started, go = held(mem, monkeypatch)
+    merge = asyncio.create_task(mem.merge_facts(a, "Maya likes tea", [b], dream_id=dream))
+    await started.wait()
+    await app.store.execute("UPDATE facts SET recall_count = 2, recall_keys = '[\"old\", \"new\"]' WHERE id = ?", (b,))
+    go.set()
+    assert await merge
+    now = (await rows(app))[a]
+    assert now["recall_count"] == 3 and sorted(json.loads(now["recall_keys"])) == ["new", "old"]
+
+
+async def test_an_edit_right_after_a_merge_is_not_taken_for_it(app, monkeypatch):
+    mem = app.memory
+    a, b = await add_fact(mem, "Maya likes tea"), await add_fact(mem, "Maya enjoys tea")
+    dream, done = await night(app), mem.dream_changes.done
+
+    async def edited_first(change, **wrote):
+        await app.store.execute("UPDATE facts SET content = 'Maya likes green tea', updated_at = '2030-01-01' WHERE id = ?", (a,))
+        await done(change, **wrote)
+
+    monkeypatch.setattr(mem.dream_changes, "done", edited_first)
+    await mem.merge_facts(a, "Maya likes tea", [b], dream_id=dream)
+    assert await mem.dream_changes.undo(await last(app)) == "changed"
+    assert (await rows(app))[a]["content"] == "Maya likes green tea"
+
+
+async def test_changes_in_the_same_clock_tick_go_newest_first(app, monkeypatch):
+    mem = app.memory
+    a, b, c = [await add_fact(mem, t) for t in ("Maya likes tea", "Maya enjoys tea", "Tea is what Maya likes")]
+    dream = await night(app)
+    monkeypatch.setattr("sentient.memory.facts.now_iso", lambda: "2027-01-01T00:00:00+00:00")
+    await mem.merge_facts(a, "Maya likes tea", [b], dream_id=dream)
+    first = await last(app)
+    await mem.merge_facts(a, "Maya likes tea", [c], dream_id=dream)
+    assert await mem.dream_changes.undo(first) == "changed"
+    assert await mem.dream_changes.undo(await last(app)) is None and await mem.dream_changes.undo(first) is None
+    assert set(await rows(app)) == {a, b, c}
+
+
+async def test_settled_contradictions_go_newest_first(app):
+    mem = app.memory
+    a, b, c = [await add_fact(mem, f"Maya lives in {t}") for t in ("Mumbai", "Pune", "Delhi")]
+    before, dream = await rows(app), await night(app)
+    await mem.supersede(a, b, dream_id=dream)
+    first = await last(app)
+    await mem.supersede(a, c, dream_id=dream)
+    assert await mem.dream_changes.undo(first) == "changed"
+    assert await mem.dream_changes.undo(await last(app)) is None and await mem.dream_changes.undo(first) is None
+    assert await rows(app) == before
+
+
 async def test_a_merge_kept_for_good_since_is_left_alone(app):
     mem = app.memory
     a, b = [await add_fact(mem, t, memory_type="short-term") for t in ("Maya likes tea", "Maya enjoys tea")]
