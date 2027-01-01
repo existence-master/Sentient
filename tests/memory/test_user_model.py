@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from sentient.memory.usermodel import normalize_dimension, parse_confidence, parse_operations
 from sentient.tools.base import Risk
 from tests.memory.helpers import add_fact, drain
@@ -275,3 +277,14 @@ async def test_user_model_ask_tool(app):
     prompt = app.fake.text_calls[-1]["messages"][1]["content"]
     assert "window seats" in prompt and "Which seat" in prompt
     assert app.registry.get("user_model_ask").risk == Risk.read
+
+
+@pytest.mark.parametrize(("said", "shown"), [
+    ("She is reading *Dune* and **loves** it.", "She is reading Dune and loves it."),
+    ("Her dog, _Biscuit_, and ***the cat***", "Her dog, Biscuit, and the cat"),
+    ("*Dune*, *Emma* and *Ulysses*", "Dune, Emma and Ulysses"),
+    ("Keeps notes in my_long_file_name.txt, runs 5 * 3 * 2 km, rates it 4*", "Keeps notes in my_long_file_name.txt, runs 5 * 3 * 2 km, rates it 4*"),
+])
+async def test_the_picture_shows_no_markdown_marks(app, said, shown):
+    await app.store.set_meta("user_model.summary", said)
+    assert (await app.user_model.get_state())["summary"] == shown
