@@ -128,11 +128,13 @@ from sentient.tools.rules import (
     EVENT_ROLE,
     FAILED_EVENT,
     HAND_OFF,
+    HELPERS_SOURCE,
     IF_ASKED,
     NEVER,
     OPENS_HOME,
     OTHER_ROLE,
     PURCHASE_LABEL,
+    REPORT_NAME,
     SELECTION_SOURCE,
     TASK_ASKS,
     TRUSTED_EVENT,
@@ -150,6 +152,7 @@ from sentient.tools.rules import (
     is_screen_capture,
     is_selection,
     never_message,
+    only_started,
     opens_home,
     outside_source,
     pending_card_message,
@@ -2094,7 +2097,7 @@ class Agent:
         if tc.name == "memory_remember":  # a near-duplicate it skipped or a fact sent to Review worked too (#526)
             result.memory_saves.append({"ok": ran and not is_error and not err and outcomes.result_problem(res) is None})
         if ran and p.tool is not None and not ctx.untrusted:
-            if brings_untrusted(p.tool):
+            if brings_untrusted(p.tool) and not only_started(p.tool, res):
                 ctx.untrusted = untrusted_source(p.tool, self.registry)
             elif not is_error and not err and (saved := saved_outside_source(tc.name, tc.arguments)):
                 ctx.untrusted = saved  # a saved result or a download read back counts like the tool that brought it (#336)
@@ -2174,7 +2177,7 @@ class Agent:
         ``chat.mark_outside_content`` is on (ADR 0023)."""
         if not self.config.chat.mark_outside_content:
             return content
-        if brings_untrusted(tool):
+        if brings_untrusted(tool) and not only_started(tool, content):
             return mark_outside(content, untrusted_source(tool, self.registry))
         source = saved_outside_source(tool.name, arguments) or result_outside_source(content)
         return mark_outside(content, source) if source else content
@@ -2478,6 +2481,8 @@ class Agent:
             # outside content read earlier in this chat still counts until a new chat starts (ADR 0018); an API
             # turn keeps its own mark even if the user trusted the stored chat during this turn
             ctx.untrusted = api_source or await self._chat_untrusted(session_id, session)
+            # a helper's report or a group message may have come in between reading the chat and its messages (#666)
+            ctx.untrusted = ctx.untrusted or await self.chat_mark(session_id)
             if channel == "mcp" and not ctx.untrusted:
                 # the app's name, when it gave one, so the user sees who is asking; it is the
                 # app's own text, so it is cleaned (capped, no control characters) first
@@ -2880,6 +2885,22 @@ class Agent:
         self._publish_mark(session_id, source)
         return source
 
+    async def add_outside_report(self, session_id: str, text: str) -> None:
+        """Add what a background helper reported after it read outside content (#666). The chat is marked first, and
+        nobody can trust it in between, so a report is never there without its mark."""
+        async with self._mark_locks.setdefault(session_id, asyncio.Lock()):
+            session = await self.store.get_session(session_id)
+            if session is None:
+                return
+            if not session.get("untrusted"):
+                await self.store.execute("UPDATE sessions SET untrusted = ? WHERE id = ?", (HELPERS_SOURCE, session_id))
+                self._publish_mark(session_id, HELPERS_SOURCE)
+            await self.store.add_message(session_id, "assistant", text, name=REPORT_NAME)
+
+    async def mark_helper_read(self, session_id: str) -> str:
+        """Mark a chat before its helper's report: the helper read outside content and saved a file this chat can read."""
+        return await self._mark_chat(session_id, HELPERS_SOURCE)
+
     async def last_message_id(self, session_id: str) -> str | None:
         """The id of the newest message stored in a chat, None when it has none."""
         row = await self.store.fetchone(
@@ -2888,16 +2909,17 @@ class Agent:
         return str(row["id"]) if row else None
 
     async def _newer_outside(self, session_id: str, upto: str) -> tuple[str, str] | None:
-        """(source, writer) of the newest outside content after ``upto``: a group member, API input or a tool result.
+        """(source, writer) of the newest outside content after ``upto``: a group member, API input, a tool result
+        or a helper's report.
         None when there is none. ValueError for a message that isn't in this chat."""
         row = await self.store.fetchone("SELECT rowid FROM messages WHERE id = ? AND session_id = ?", (upto, session_id))
         if row is None:
             raise ValueError("that message isn't in this chat")
         rows = await self.store.fetchall(
             "SELECT role, name, content FROM messages WHERE session_id = ? AND rowid > ?"
-            " AND (role IN (?, 'tool') OR (role = 'user' AND name = ?))"
+            " AND (role IN (?, 'tool') OR (role = 'user' AND name = ?) OR (role = 'assistant' AND name = ?))"
             " ORDER BY rowid DESC",
-            (session_id, row[0], OTHER_ROLE, API_SOURCE),
+            (session_id, row[0], OTHER_ROLE, API_SOURCE, REPORT_NAME),
         )
         for r in rows:
             if r["role"] == OTHER_ROLE:

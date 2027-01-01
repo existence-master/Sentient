@@ -2814,6 +2814,11 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   `TRUSTED_PLUGINS` (`memory`, `files`, `skills`, `time`, `tasks`, `task_questions`, `subagents`, `devices`,
   `weather`, `charts`) count; internal tools, writes and sends do not. Marked explicitly: every browser tool,
   `execute_code`, every MCP server tool, `delegate_task`/`delegate_tasks`/`coordinate_goal`, `device_take_photo`, `device_capture_screen`.
+- A helper only started in the background (`{status: "running"}`, `rules.only_started`) marks nothing: nobody has read
+  anything yet (#666). Its report marks the chat (source `rules.HELPERS_SOURCE`, `"Helpers"`) when the helper, or the
+  turn that started it, had read outside content (`subagents.untrusted`; for a coordinator, any of its helpers). The
+  mark is saved before the report, and a file such a helper saves marks the chat at once. The report is an `assistant`
+  message with `name` `rules.REPORT_NAME`, so trusting the chat doesn't cover a report the user hasn't seen.
 - A chat turn with an attachment under `screens/` (`rules.is_screen_capture`, section 2 Files) starts marked with
   `rules.SCREEN_SOURCE` (`"your screen"`), and one under `selections/` (`rules.is_selection`) with
   `rules.SELECTION_SOURCE` (`"another app"`); the mark is saved on the session before the first model call, because
@@ -2835,7 +2840,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   outside event started them (the trigger's app, e.g. `"Webhooks"`) or when their transcript already holds such a
   result (`rules.untrusted_in(messages, registry)`; a result whose tool is no longer registered counts, as
   `"a tool that is no longer available"`, except the engine's own "unknown tool" refusal). A chat whose
-  `sessions.untrusted` is still `NULL` (created before this mark) is classified once from its stored tool results the
+  `sessions.untrusted` is still `NULL` (created before this mark) is classified once from its stored tool results and helpers' reports the
   same way and saved (`""` = clean). Subagents inherit it (`delegate(..., untrusted=)`).
 - Memory: while it is set, what the run learns waits for the user's review instead of being remembered (section 7,
   "Memories waiting for review").

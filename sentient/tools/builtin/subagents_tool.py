@@ -9,6 +9,7 @@ from sentient.agent import reader
 from sentient.llm import claude_code
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, effective_risk, is_unprompted, tool
 from sentient.tools.rules import (
+    HELPERS_SOURCE,
     OUTSIDE_KEY,
     address_carries_data,
     address_host,
@@ -35,7 +36,8 @@ def _progress(ctx: ToolContext):
     return on_update
 
 
-# a subagent's summary can carry what it read on the web or in mail, so it counts as outside content (ADR 0018)
+# a subagent's summary can carry what it read on the web or in mail, so it counts as outside content (ADR 0018); one that was only
+# started in the background doesn't yet, its report marks the chat (#666, ``rules.only_started``)
 @tool("delegate_task", risk=Risk.write, internal=True, untrusted_output=True)
 async def delegate_task(
     ctx: ToolContext,
@@ -186,7 +188,7 @@ async def read_with_reader(ctx: ToolContext, tool: str, fields: dict[str, str], 
 
 class SubagentsPlugin(ToolPlugin):
     id = "subagents"
-    display_name = "Subagents"
+    display_name = HELPERS_SOURCE
     description = "Hand self-contained work to subagents that run alongside the chat, in parallel or in the background."
     category = "core"
     icon = "IconAffiliate"

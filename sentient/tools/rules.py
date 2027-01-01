@@ -225,6 +225,20 @@ def brings_untrusted(tool: Tool) -> bool:
     return Risk(tool.risk) == Risk.read
 
 
+def only_started(tool: Tool, result: Any) -> bool:
+    """True for the answer of a helper that has only been started in the background (#666): nobody has read anything
+    yet. ``result`` is the dict or its stored JSON; anything that can't be read as such an answer is not one. Its
+    report marks the chat later (``Agent.add_outside_report``)."""
+    if tool.plugin != "subagents":
+        return False
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return False
+    return isinstance(result, dict) and result.get("status") == "running" and not result.get("summary")
+
+
 def sends_out(tool: Tool, risk: Risk, arguments: dict | None = None, ctx: Any = None) -> bool:
     """True when the call can send data out or act for the user: effective risk ``send``/``exec``, or a tool
     marked ``exfiltrates`` (typing into a web page, writes to an MCP server, a calendar invite to other people).
@@ -293,10 +307,13 @@ def untrusted_source(tool: Tool, registry: Any = None) -> str:
 UNAVAILABLE_SOURCE = "a tool that is no longer available"
 # API user rows keep this engine-owned name so later trust checks and history reads retain their provenance.
 API_SOURCE = "another app (API)"
+# What a background helper reported after reading outside content: an assistant message with this name (#666).
+REPORT_NAME = "helper_report"
+HELPERS_SOURCE = "Helpers"
 
 
 def untrusted_in(messages: list[dict] | None, registry: Any) -> str:
-    """The source of the first API message or tool result that brought outside content in, else "".
+    """The source of the first API message, tool result or helper's report that brought outside content in, else "".
 
     A result whose tool is no longer registered (an MCP server that was removed) counts as outside content, since
     its kind can't be checked any more; only the engine's own "unknown tool" refusal for a made-up name does not.
@@ -334,6 +351,8 @@ def outside_source(message: Any, registry: Any) -> str:
         return ""
     if message.get("role") == "user" and message.get("name") == API_SOURCE:
         return API_SOURCE
+    if message.get("role") == "assistant" and message.get("name") == REPORT_NAME:
+        return HELPERS_SOURCE
     if message.get("role") != "tool":
         return ""
     name = str(message.get("name") or "")
@@ -343,7 +362,7 @@ def outside_source(message: Any, registry: Any) -> str:
             return UNAVAILABLE_SOURCE
         return ""
     if brings_untrusted(t):
-        return untrusted_source(t, registry)
+        return "" if only_started(t, message.get("content")) else untrusted_source(t, registry)
     return result_outside_source(message.get("content"))
 
 

@@ -51,6 +51,7 @@ from sentient.llm.jobs import detached
 from sentient.services import Service, cancel_tasks
 from sentient.store.db import new_id, now_iso
 from sentient.tools.base import MEMORY_TOOLS, Risk, Tool
+from sentient.tools.rules import HELPERS_SOURCE
 
 log = logging.getLogger(__name__)
 
@@ -607,6 +608,8 @@ class SubagentManager(Service):
     async def _save(self, sub_id: str, job: _Job, ctx: Any, result: LoopResult, budget: Budget, before: int) -> None:
         """Save how far a worker got, so a restart loses nothing it finished (#577)."""
         job.untrusted = ctx.untrusted
+        if job.untrusted and job.files and job.background and job.session_id:
+            await self.app.agent.mark_helper_read(job.session_id)  # its files can be read before its report arrives (#666)
         job.steps, job.tokens, job.cost_usd = budget.steps, budget.tokens, budget.cost_usd
         job.tool_calls = before + result.tool_calls
         await self._update(
@@ -638,6 +641,7 @@ class SubagentManager(Service):
         result = LoopResult()
         before = job.tool_calls
         status, error = "completed", None
+        ctx = None
         out_of_steps = f"Stopped after {cfg.max_rounds} steps without finishing."
         if job.messages and job.steps >= cfg.max_rounds:  # cut off in its last step
             await asyncio.shield(self._finish(sub_id, job, "error", out_of_steps, result))
@@ -752,6 +756,8 @@ class SubagentManager(Service):
             log.exception("subagent %s failed", sub_id)
             status, error = "error", f"{type(exc).__name__}: {exc}"
         job.tool_calls = before + result.tool_calls
+        if ctx is not None:  # also what it read just before it was stopped
+            job.untrusted = ctx.untrusted or job.untrusted
         await self._finish(sub_id, job, status, error, result)
 
     async def _run_coordinator(self, sub_id: str, job: _Job, on_update: UpdateFn | None) -> None:
@@ -801,6 +807,9 @@ class SubagentManager(Service):
             working = [asyncio.create_task(work(part, before.get(part))) for part in job.parts]
             await asyncio.gather(*working)
             rows = await helpers()
+            # what a helper read counts for the answer made of it; one that can't say counts as having read something
+            job.untrusted = job.untrusted or next(
+                (r["untrusted"] or HELPERS_SOURCE for r in rows.values() if r["untrusted"] != ""), "")
             results = [
                 {"goal": p, "status": rows[p]["status"], "summary": rows[p]["summary"], "error": rows[p]["error"],
                  "files": _loads(rows[p]["files_created"], [])}
@@ -845,13 +854,15 @@ class SubagentManager(Service):
                 files_created=json.dumps(files),
                 events=json.dumps(events[-MAX_EVENTS:], default=str),
                 finished_at=now_iso(),
+                untrusted=job.untrusted,
                 messages=None,  # finished: nothing to carry on
                 state=None,
             )
             sub = await self.get(sub_id, events=False)
             self._publish(sub)
             if job.background and job.session_id and status != "cancelled":
-                await self._report_to_chat(sub_id, job.goal, job.session_id, status, summary, error, files)
+                await self._report_to_chat(sub_id, job.goal, job.session_id, status, summary, error, files,
+                                           untrusted=job.untrusted)
         except Exception:
             log.exception("could not record the end of subagent %s", sub_id)
 
@@ -936,8 +947,10 @@ class SubagentManager(Service):
         return out
 
     async def _report_to_chat(
-        self, sub_id: str, goal: str, session_id: str, status: str, summary: str, error: str | None, files: list[str]
+        self, sub_id: str, goal: str, session_id: str, status: str, summary: str, error: str | None, files: list[str],
+        *, untrusted: str = "",
     ) -> None:
+        """``untrusted``: whose content the helper, or whoever started it, had read. The report then marks the chat."""
         short_goal = goal if len(goal) <= 120 else goal[:117] + "..."
         if status == "completed":
             body = f"**Background work finished:** {short_goal}\n\n{summary or '(no summary)'}"
@@ -951,7 +964,10 @@ class SubagentManager(Service):
             body += "\n\nFiles: " + ", ".join(files[:20])
         if await self.app.store.get_session(session_id) is None:
             return
-        await self.app.store.add_message(session_id, "assistant", body)
+        if untrusted:
+            await self.app.agent.add_outside_report(session_id, body)
+        else:
+            await self.app.store.add_message(session_id, "assistant", body)
         with contextlib.suppress(Exception):
             await self.app.notify(
                 "info",
