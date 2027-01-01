@@ -150,10 +150,16 @@ class _ServerErrLog:
         return line
 
     def _emit(self, line: str, *, truncated: bool = False) -> None:
-        line = self._redact(line.rstrip("\r\n"))
+        line = line.rstrip("\r\n")
         if truncated:  # the line was cut while reading, perhaps in the middle of a value: its first part goes too
-            cut = max((n for v in self._values for n in range(1, len(v)) if line.endswith(v[:n])), default=0)
-            line = line[:len(line) - cut]
+            # looked for before anything is replaced: a shorter value inside that part would hide it from this
+            end = len(line) - max((n for v in self._values for n in range(1, len(v) + 1) if line.endswith(v[:n])), default=0)
+            for v in self._values:  # and a whole value that reaches into it goes with it
+                at = line.find(v, max(0, end - len(v) + 1))
+                if 0 <= at < end:
+                    end = at
+            line = line[:end]
+        line = self._redact(line)
         if not line.strip():
             return
         if truncated or len(line) > MAX_SERVER_LOG_LINE:

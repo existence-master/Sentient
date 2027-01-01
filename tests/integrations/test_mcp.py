@@ -8,6 +8,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from sentient import paths
 from sentient.app import SentientApp
 from sentient.integrations import mcp as mcp_module
@@ -125,6 +127,22 @@ def test_a_key_cut_by_the_read_limit_leaves_nothing(caplog):
         errlog.close()
     assert "[truncated]" in caplog.text and "next line" in caplog.text
     assert "sk-" not in caplog.text
+
+
+@pytest.mark.parametrize(("values", "line", "kept"), [
+    # a short value is how a longer one starts: hiding the short one first would leave the longer one's middle
+    (["token-short", "token-short-and-a-much-longer-tail"], "key token-short-and-a-mu", "key "),
+    # the last letters of a whole value are also how another one starts
+    (["first-secret-ab", "ab-second-secret"], "key first-secret-ab", "key "),
+    (["first-secret-ab", "ab-second-secret"], "key first-secret-ab-sec", "key "),
+])
+def test_overlapping_keys_leave_nothing_at_the_cut(caplog, values, line, kept):
+    caplog.set_level(logging.INFO, logger="sentient.integrations.mcp")
+    log = _ServerErrLog("s", {str(n): v for n, v in enumerate(values)})
+    log._emit(line, truncated=True)
+    log.stream.close()
+    os.close(log._read_fd)
+    assert caplog.messages == [f"mcp server s: {kept}… [truncated]"]
 
 
 def test_a_process_the_server_left_running_does_not_keep_the_reader(caplog):
