@@ -192,6 +192,7 @@ class VoiceSession:
         self.interpreting: Pair | None = None
         self._interpret_lock = asyncio.Lock()  # one sentence at a time, in the order they were said
         self._lines = 0
+        self._no_voice: set[str] = set()  # languages the user was told no voice here speaks
 
     # ------------------------------------------------------------------ sending
     async def send(self, obj: dict[str, Any]) -> None:
@@ -819,13 +820,15 @@ class VoiceSession:
         """From now on, say what is said in one of the two languages in the other one. ``aloud``: it was asked for by
         voice, so say that it started too."""
         self.interpreting = pair
+        self._no_voice = set()
         self._cancel_follow_up()
-        self.service.track(asyncio.get_running_loop().create_task(warm(self.app.llm, pair), name="voice:warm-translator"))
         await self._translating()
         if aloud:
             mine, theirs = pair.names()
             self._muted = False
             await self._say(f"Translating between {mine} and {theirs}. Say stop translating to end.", "en")
+        # after that, so it isn't slowed down
+        self.service.track(asyncio.get_running_loop().create_task(warm(self.app.llm, pair), name="voice:warm-translator"))
         await self.set_state("listening")
 
     async def stop_interpreting(self) -> bool:
@@ -883,7 +886,8 @@ class VoiceSession:
                     line["note"] = "This couldn't be translated. Say it again."
                 elif lost:  # most of all a time or a price: whoever reads along can point at the right one
                     line["note"] = f"Check this one: it may not say {' and '.join(lost)}."
-                elif not speaks:
+                elif not speaks and target not in self._no_voice:  # said once, not under every sentence
+                    self._no_voice.add(target)
                     line["note"] = f"No voice here speaks {LANGUAGES[target][0]}, so the translation is only shown."
                 line["ms"] = _ms(started)
                 await self._translating(line)

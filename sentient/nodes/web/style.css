@@ -132,7 +132,7 @@ main { max-width: 520px; margin: 0 auto; }
 .translate-form button { grid-column: 1 / -1; margin-top: 14px; }
 .translate-form[hidden] { display: none; }
 #translate-stop { width: 100%; }
-.captions { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 14px; max-height: 50vh; overflow-y: auto; }
+.captions { list-style: none; margin: 12px 0 14px; padding: 0; display: grid; gap: 14px; max-height: 50vh; overflow-y: auto; }
 .captions[hidden] { display: none; }
 .captions li { display: grid; gap: 2px; overflow-wrap: anywhere; }
 .caption-big { font-size: 1.25rem; line-height: 1.35; }
