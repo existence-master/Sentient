@@ -77,6 +77,47 @@ async def test_no_thanks(app):
     assert ended["status"] == "declined" and json.loads(result["content"])["action"] == "decline"
 
 
+@pytest.mark.parametrize("status", ["declined", "expired"])
+async def test_a_server_that_fails_without_an_answer(app, monkeypatch, status):
+    """Not answering is the user's choice, so it never reads as a fault of the server."""
+    monkeypatch.setattr(mcp_ask, "ANSWER_S", 0.2 if status == "expired" else 30)
+
+    async def answer(q):
+        if status == "declined":
+            app.integrations.mcp.questions.answer(q["question_id"], "decline")
+
+    (_, ended), result = await _chat(app, answer, tool="mcp_tables_strict")
+    assert ended["status"] == status and result.get("declined", False) is (status == "declined")
+    assert result["error"].startswith("NOT DONE. ") and "Two areas are free. Which one?" in result["error"]
+    assert "elicitation was decline" in result["error"]
+
+
+async def test_the_route(app):
+    from httpx import ASGITransport, AsyncClient
+
+    from sentient.gateway.app import create_app
+
+    gateway = create_app(app)
+    gateway.state.token, gateway.state.sentient = "t", app  # the app runs already, so the gateway's own start isn't needed
+    async with AsyncClient(transport=ASGITransport(gateway), base_url="http://127.0.0.1",
+                           headers={"Authorization": "Bearer t"}) as web:
+        async def send(**body):
+            return await web.post("/api/questions", json=body)
+
+        async def answer(q):
+            mine = {"question_id": q["question_id"], "action": "accept"}
+            wrong = await send(**mine, content={"seating": "roof"})
+            assert wrong.status_code == 422 and "Seating" in wrong.json()["detail"]
+            done = await send(**mine, content={"seating": "inside"})
+            assert (done.status_code, done.json()) == (200, {"done": True})
+            assert (await send(**mine, content={"seating": "inside"})).status_code == 404
+
+        _, result = await _chat(app, answer)
+        assert json.loads(result["content"])["answer"] == {"seating": "inside"}
+        assert (await send(question_id="nope", action="decline")).status_code == 404
+        assert (await send(question_id="nope", action="maybe")).status_code == 422
+
+
 async def test_nobody_answers(app, monkeypatch):
     monkeypatch.setattr(mcp_ask, "ANSWER_S", 0.2)
 

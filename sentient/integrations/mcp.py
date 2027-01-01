@@ -1189,12 +1189,12 @@ class MCPManager:
                 msg = _err(exc)
                 if _looks_disconnected(exc):
                     conn.broken.set()
-                return asking.add_missed({"error": f"MCP server '{conn.name}' failed: {msg}"}, conn.name)
+                return asking.finish({"error": f"MCP server '{conn.name}' failed: {msg}"}, conn.name)
             finally:
                 _ASKING.reset(token)
                 conn.calls.remove(asking)
                 self.questions.close(asking)
-            out = asking.add_missed(_result_to_json(result), conn.name)
+            out = asking.finish(_result_to_json(result), conn.name)
             if page:
                 whole = result.model_dump_json(by_alias=True, exclude_none=True)
                 if len(whole) <= MAX_APP_PAGE:

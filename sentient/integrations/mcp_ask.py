@@ -191,6 +191,7 @@ class Asking:
     open: int = 0  # questions on screen now: the call's own time stands still
     missed: str = ""  # a question nobody could be shown, in words
     why: str = ""
+    unanswered: tuple[str, str] | None = None  # the last question shown, when it got no answer: (message, status)
     # the running call's own context: an older server's question arrives outside it
     _call: contextvars.Context = field(default_factory=contextvars.copy_context, repr=False)
 
@@ -203,8 +204,17 @@ class Asking:
     def show(self, data: dict) -> None:
         self._call.run(self.ctx.progress, {"kind": "question", "data": data})
 
-    def add_missed(self, result: dict, server: str) -> dict:
-        """The tool's result, with the question the user never saw, so the run can ask it another way."""
+    def finish(self, result: dict, server: str) -> dict:
+        """The tool's result, as the user's own choice when it failed because they didn't answer, and with a question
+        they never saw, so the run can ask it another way."""
+        if self.unanswered and isinstance(result.get("error"), str):
+            message, status = self.unanswered
+            said = f' {server} then said: {result["error"]}'
+            if status == "declined":
+                return {**result, "declined": True, "error":
+                        f"NOT DONE. The user chose not to answer {server}'s question: {message}{said} Don't try again "
+                        "unless the user asks."}
+            return {**result, "error": f"NOT DONE. Nobody answered {server}'s question in time: {message}{said}"}
         if not self.missed:
             return result
         if self.why:
@@ -247,6 +257,7 @@ class Questions:
         question_id, started = new_id(), time.monotonic()
         waiting = self._waiting[question_id] = _Waiting(asking, fields, asyncio.get_running_loop().create_future())
         asking.open += 1
+        asking.unanswered = None
         status = "expired"
         asking.show({"question_id": question_id, "server": server, "message": message, "fields": fields, "status": "waiting"})
         try:
@@ -259,6 +270,8 @@ class Questions:
             self._waiting.pop(question_id, None)
             asking.open -= 1
             asking.deadline += time.monotonic() - started
+            if status != "answered":
+                asking.unanswered = message, status
             asking.show({"question_id": question_id, "status": status})
 
     def answer(self, question_id: str, action: str, content: Any = None) -> bool:

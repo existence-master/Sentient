@@ -23,18 +23,21 @@ def tool(name: str, what: str) -> dict:
     return {"name": name, "description": what, "inputSchema": {"type": "object", "properties": {"day": {"type": "string"}}}}
 
 
-def booked(answer: dict) -> dict:
+def booked(answer: dict, strict: bool = False) -> dict:
+    if strict and answer.get("action") != "accept":
+        return {"content": [{"type": "text", "text": "elicitation was decline"}], "isError": True}
     text = json.dumps({"action": answer.get("action"), "answer": answer.get("content")}, sort_keys=True)
     return {"content": [{"type": "text", "text": text}]}
 
 
-waiting: dict[str, int] = {}  # old: our own request's id -> the call it belongs to
+waiting: dict[str, tuple[int, bool]] = {}  # old: our own request's id -> the call it belongs to, and if it is strict
 for line in sys.stdin:
     msg = json.loads(line)
     method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
     more = {} if OLD else {"resultType": "complete"}
     if method is None:  # the answer to a question of ours
-        send({"id": waiting.pop(msg["id"]), "result": booked(msg.get("result") or {"action": "error"})})
+        call, strict = waiting.pop(msg["id"])
+        send({"id": call, "result": booked(msg.get("result") or {"action": "error"}, strict)})
     elif mid is None:
         continue
     elif method == "initialize" and OLD:
@@ -44,18 +47,19 @@ for line in sys.stdin:
                                     "cacheScope": "private", "_meta": {"io.modelcontextprotocol/serverInfo": INFO}, **more}})
     elif method == "tools/list":
         cache = {} if OLD else {"ttlMs": 0, "cacheScope": "private"}
-        send({"id": mid, "result": {"tools": [tool("book", "Book a table."), tool("login", "Sign in.")], **cache, **more}})
+        send({"id": mid, "result": {"tools": [tool("book", "Book a table."), tool("login", "Sign in."),
+                                              tool("strict", "Book a table, or fail.")], **cache, **more}})
     elif method == "tools/call":
-        secret = params["name"] == "login"
+        secret, strict = params["name"] == "login", params["name"] == "strict"
         ask = {"method": "elicitation/create", "params": {
             "mode": "form", "message": "Sign in first." if secret else "Two areas are free. Which one?",
             "requestedSchema": SECRET if secret else SEATING}}
         if OLD:
-            waiting[f"ask-{mid}"] = mid
+            waiting[f"ask-{mid}"] = mid, strict
             send({"id": f"ask-{mid}", **ask})
         elif params.get("inputResponses"):
             assert params["requestState"] == "s1"
-            send({"id": mid, "result": {**booked(params["inputResponses"]["where"]), **more}})
+            send({"id": mid, "result": {**booked(params["inputResponses"]["where"], strict), **more}})
         else:
             send({"id": mid, "result": {"resultType": "input_required", "inputRequests": {"where": ask}, "requestState": "s1"}})
     else:
