@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 from sentient import paths
@@ -123,6 +125,23 @@ def test_a_key_cut_by_the_read_limit_leaves_nothing(caplog):
         errlog.close()
     assert "[truncated]" in caplog.text and "next line" in caplog.text
     assert "sk-" not in caplog.text
+
+
+def test_a_process_the_server_left_running_does_not_keep_the_reader(caplog):
+    """#614: it inherited stderr, so the pipe itself stays open until that process ends."""
+    with caplog.at_level(logging.INFO, logger="sentient.integrations.mcp"):
+        errlog = _ServerErrLog("parent", {}).start()
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stderr=errlog.stream)
+        try:
+            errlog.stream.write("last words without a newline")
+            began = time.monotonic()
+            errlog.close()
+            assert not errlog._thread.is_alive() and time.monotonic() - began < 1.5
+            assert left.poll() is None
+        finally:
+            left.kill()
+            left.wait()
+    assert [r.getMessage() for r in caplog.records] == ["mcp server parent: last words without a newline"]
 
 
 def test_server_errlog_clips_to_the_connection_budget(caplog, monkeypatch):

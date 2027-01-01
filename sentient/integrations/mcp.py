@@ -101,9 +101,9 @@ class _ServerErrLog:
     still read and thrown away.
 
     The parent keeps the pipe's write end open for the life of the connection. ``close()`` runs after
-    the client context has stopped the server, so closing that end is what gives the reader its EOF
-    on every platform, Windows included. A grandchild that keeps stderr open can delay the EOF, so
-    the join is bounded and the thread is a daemon.
+    the client context has stopped the server and writes an end mark that only this object knows: the
+    reader stops there. Waiting for the pipe's own end would not do, as a process the server started
+    and left running can hold stderr open for as long as it lives.
     """
 
     def __init__(self, name: str, env: dict) -> None:
@@ -122,6 +122,7 @@ class _ServerErrLog:
         self._read_fd, write_fd = os.pipe()
         self.stream = os.fdopen(write_fd, "w", encoding="utf-8", errors="replace")
         self._thread = threading.Thread(target=self._pump, name=f"mcp-errlog:{name}", daemon=True)
+        self._end = os.urandom(16).hex().encode() + b"\n"
         self._written = 0
         self._capped = False
 
@@ -130,6 +131,9 @@ class _ServerErrLog:
         return self
 
     def close(self) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            self.stream.flush()
+            os.write(self.stream.fileno(), b"\n" + self._end)
         with contextlib.suppress(OSError):
             self.stream.close()
         self._thread.join(timeout=2)
@@ -170,7 +174,7 @@ class _ServerErrLog:
             with os.fdopen(self._read_fd, "rb") as stream:
                 while True:
                     raw = stream.readline(limit + 1)
-                    if not raw:
+                    if not raw or raw == self._end:
                         break
                     if discarding:
                         discarding = not raw.endswith(b"\n")
