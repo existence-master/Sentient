@@ -44,6 +44,7 @@ from sentient.agent.loop import (
     browser_click_history,
     history_to_openai,
 )
+from sentient.llm import claude_code
 from sentient.llm.events import Error, TextDelta, ToolCallEvent, ToolResultEvent
 from sentient.llm.jobs import detached
 from sentient.services import Service, cancel_tasks
@@ -380,7 +381,8 @@ class SubagentManager(Service):
         goal = coordinator.without_tool_names(goal or "")
         parts: list[str] = []
         if goal and self.app.config.subagents.enabled and self.app.agent is not None:
-            parts = await coordinator.split(self.app.llm, goal, context)
+            with claude_code.private(not memory_allowed):  # no account email (#533)
+                parts = await coordinator.split(self.app.llm, goal, context)
         if len(parts) < 2:  # also when helpers are off or there is no goal: it says so
             return await self.delegate(goal, context=context, session_id=session_id, parent_call_id=parent_call_id,
                                        background=background, on_update=on_update, run_id=run_id, **limits)
@@ -779,7 +781,8 @@ class SubagentManager(Service):
             job.files = [f for r in rows.values() for f in _loads(r["files_created"], [])]
             if any(r["status"] == "completed" for r in results):
                 await note("Putting the results together")
-                result.text = await coordinator.combine(self.app.llm, job.goal, job.context, results)
+                with claude_code.private(not job.memory_allowed):
+                    result.text = await coordinator.combine(self.app.llm, job.goal, job.context, results)
             else:
                 status, error = "error", "None of the parts could be finished."
                 result.text = coordinator.as_list(results)

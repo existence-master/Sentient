@@ -8,13 +8,13 @@ import { errorMessage } from '@/lib/api'
 import { wasDenied, type ToolCallView } from '@/lib/chatFold'
 import type { DelegateResult, Subagent, SubagentStatus } from '@/lib/types'
 import { cn, safeJsonParse } from '@/lib/utils'
-import { coordinatorProgress } from '../helpers'
+import { coordinatorProgress, partStatus } from '../helpers'
 import { useCancelSubagent, useResumeSubagent, useSessionSubagents, useSubagent } from '../subagents'
 import { asRecord, DeclinedText, Shimmer, StatusGlyph } from './bits'
 
 export const isSubagentTool = (name: string) => name === 'delegate_task' || name === 'delegate_tasks' || name === 'coordinate_goal'
 
-type HelperStatus = SubagentStatus | 'awaiting_result'
+type HelperStatus = SubagentStatus | 'awaiting_result' | 'unknown'
 
 function statusFromTool(tool: ToolCallView): HelperStatus {
   if (tool.status === 'running' || tool.status === 'awaiting_approval') return 'running'
@@ -117,6 +117,8 @@ function HelperRow({
           ? 'Stopped'
           : status === 'awaiting_result'
             ? 'Waiting for result'
+            : status === 'unknown'
+            ? 'How this part went is no longer listed'
             : (sub.data?.error ?? error ?? 'Ran into a problem')
 
   return (
@@ -319,7 +321,7 @@ function CoordinatorCard({ tool, result, cutOff }: { tool: ToolCallView; result:
                 goal={goal}
                 background={false}
                 subagentId={helper?.subagent_id}
-                status={helper?.status ?? (running ? 'awaiting_result' : status)}
+                status={partStatus(helper, running)}
                 summary={helper?.summary ?? null}
                 error={helper?.error ?? null}
                 messages={[]}

@@ -103,7 +103,8 @@ async def coordinate_goal(ctx: ToolContext, goal: str, context: str = "") -> dic
     if mgr is None:
         return {"error": "Subagents are not available."}
     run_id = ctx.extra.get("run_id")
-    background = bool(ctx.session_id) and not run_id  # a task run, or work without a chat, needs the answer itself
+    # a task run, another app's turn or work without a chat needs the answer itself: nobody reads a later message there
+    background = bool(ctx.session_id) and not run_id and ctx.channel not in {"api", "mcp"}
     ctx.progress({"kind": "status", "text": "Splitting it into parts"})
     return await mgr.coordinate(
         goal, context=context, session_id=ctx.session_id, parent_call_id=ctx.call_id, background=background,

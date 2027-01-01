@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from sentient.agent import coordinator
 from sentient.agent.coordinator import parts_of
 from sentient.app import SentientApp
+from sentient.llm import claude_code
 from sentient.llm.events import ToolResultEvent
+from sentient.tools.base import ToolContext
 from tests.conftest import FakeProvider, tool_call
 
 PARTS = ["Find ways to get from Pune to Goa", "Find a place to stay in Goa"]
@@ -84,7 +88,44 @@ def test_adding_up_is_no_part():
     """It needs what the others find, so it would only guess."""
     parts = ["Find transport from Pune to Goa", "Find a place to stay", "Calculate the total estimated cost for the trip, including transport and stay"]
     assert parts_of({"parts": parts, "afterwards": "Write the plan"}) == parts[:2]
-    assert len(parts_of({"parts": ["Calculate the total rainfall in Pune", "Find the driest month"]})) == 2
+    for own in (["Calculate the total rainfall in Pune", "Find the driest month"],
+                ["Find the driest month", "Find the hottest month", "Calculate the total rainfall in Pune"],
+                ["Compare the total cost of ownership of both cars", "Find their range", "Find where to charge"]):
+        assert parts_of({"parts": own}) == own
+
+
+def test_reports_without_a_model_say_what_isnt_finished():
+    text = coordinator.as_list([
+        {"goal": "Trains", "status": "completed", "summary": "Two a day."},
+        {"goal": "Hotels", "status": "error", "summary": "One so far.", "error": "the site is down"},
+        {"goal": "Food", "status": "cancelled", "summary": None, "error": None},
+    ])
+    assert text == ("### Trains\n\nTwo a day.\n\n### Hotels\n\n**Not finished:** the site is down\n\nOne so far.\n\n"
+                    "### Food\n\n**Not finished:** It was stopped.")
+
+
+@pytest.mark.parametrize("channel", ["api", "mcp"])
+async def test_another_app_gets_the_answer_itself_and_a_turn_without_memory_stays_private(config, isolated_home, monkeypatch, channel):
+    """Nobody reads a later message in an app's chat."""
+    config.openai_api.allow_memory = False
+    llm = Helpers(json_replies=[{"parts": PARTS}])
+    llm.text_replies = ["Take the train."]
+    private = []
+    for name in ("complete_json", "complete_text"):
+        async def spy(role, *a, _real=getattr(llm, name), **kw):
+            if role == "planner":
+                private.append(claude_code.is_private())
+            return await _real(role, *a, **kw)
+        monkeypatch.setattr(llm, name, spy)
+    app = await start(config, isolated_home, llm)
+    try:
+        sid = await app.store.create_session(channel=channel)
+        ctx = ToolContext(app.store, app.config, llm, session_id=sid, channel=channel, memory_allowed=False, extra={"app": app})
+        out = await app.registry.get("coordinate_goal").call(ctx, {"goal": "Plan a trip to Goa"})
+        assert out["status"] == "completed" and out["summary"] == "Take the train."
+        assert private == [True, True] and not claude_code.is_private()
+    finally:
+        await app.stop()
 
 
 async def test_a_part_cant_be_made_into_a_task(config, isolated_home):
@@ -181,6 +222,10 @@ async def test_stopping_one_helper_and_stopping_all(config, isolated_home):
             f"Take the train.\n\n**Not finished, so not in this answer or only in part:**\n- {PARTS[1]}")
         assert "THIS PART FAILED: it was stopped" in llm.text_calls[-1]["messages"][1]["content"]
 
+        async def posted():
+            return any("Background work finished" in str(m["content"]) for m in await app.store.recent_messages(sid, 50))
+
+        await until(posted)  # it comes just after the work has ended
         before = len(await app.store.recent_messages(sid, 50))
         second = await app.subagents.coordinate("Plan it again", session_id=sid, background=True)
         await until(held)
