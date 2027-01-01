@@ -62,10 +62,26 @@ _STOP = {
 # Other ways to say "email" (#623). They count as that word, not as a trigger: a boost would push out another app the
 # same message names ("never delete my emails and never use Slack").
 _MAIL = re.compile(r"\b(?:e-?mailed|e-mails?|mailed|inbox|unread|attach(?:ed|ments?)|sent (?:me|us|over))\b")
-# Only what money is asked for in: "email Sam that lunch was 50 dollars" is not about exchange rates.
+# Only what money is asked for in: "email Sam that lunch was 50 dollars" is not about exchange rates. Without what reads
+# as something else after "in" or "to": "to try", "in PHP", "to Ron", "in real life", "how many won".
 _MONEY = (
-    "dollars", "us dollars", "euro", "euros", "pounds", "rupees", "yen", "yuan", "francs", "pesos", "usd", "eur", "gbp",
-    "inr", "jpy", "cny", "chf", "aud", "cad",
+    "aud", "brl", "cad", "chf", "cny", "czk", "dkk", "eur", "gbp", "hkd", "huf", "idr", "ils", "inr", "isk", "jpy", "krw",
+    "mxn", "myr", "nok", "nzd", "pln", "sek", "sgd", "thb", "usd", "zar", "$", "€", "£", "¥", "₹",
+    *(
+        f"{country}{name}{end}"
+        for countries, name in (
+            (("us ", "american ", "australian ", "canadian ", "hong kong ", "new zealand ", "singapore "), "dollar"),
+            (("british ",), "pound"), (("indian ",), "rupee"), (("swiss ",), "franc"), (("mexican ", "philippine "), "peso"),
+            (("czech ", "danish ", "icelandic ", "norwegian ", "swedish "), "crown"), (("israeli ",), "shekel"), ((), "euro"),
+        )
+        for country in ("", *countries) for end in ("", "s")
+    ),
+    "yen", "japanese yen", "yuan", "chinese yuan", "renminbi", "korean won", "south korean won", "brazilian real",
+    "brazilian reais", "reais", "czech koruna", "koruna", "danish krone", "danish kroner", "norwegian krone",
+    "norwegian kroner", "krone", "kroner", "swedish krona", "swedish kronor", "krona", "kronor", "icelandic króna",
+    "icelandic krona", "hungarian forint", "forint", "indonesian rupiah", "rupiah", "malaysian ringgit", "ringgit",
+    "polish złoty", "polish zloty", "złoty", "zloty", "romanian leu", "romanian lei", "lei", "thai baht", "baht",
+    "turkish lira", "lira", "south african rand", "rand",
 )
 TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
     "currency_": (
