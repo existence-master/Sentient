@@ -281,6 +281,113 @@ async def test_a_memory_deleted_during_an_undo_stays_deleted(app, monkeypatch):
     assert a not in await rows(app) and "likes tea" not in await logged(app)
 
 
+def held(mem, monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Embedding waits: ``(it started, let it go on)``."""
+    embed, started, go = mem._embed, asyncio.Event(), asyncio.Event()
+
+    async def slow(texts):
+        vecs = await embed(texts)
+        if not started.is_set():
+            started.set()
+            await go.wait()
+        return vecs
+
+    monkeypatch.setattr(mem, "_embed", slow)
+    return started, go
+
+
+async def test_a_memory_deleted_during_a_merge_isnt_kept_by_it(app, monkeypatch):
+    mem = app.memory
+    a, b = await add_fact(mem, "Maya likes tea"), await add_fact(mem, "Maya enjoys tea")
+    dream = await night(app)
+    started, go = held(mem, monkeypatch)
+    merge = asyncio.create_task(mem.merge_facts(a, "Maya likes tea", [b], dream_id=dream))
+    await started.wait()
+    assert await mem.erase(b)
+    go.set()
+    assert await merge is None
+    assert "enjoys" not in await logged(app) and set(await rows(app)) == {a}
+
+
+async def test_an_edit_during_an_undo_wins(app, monkeypatch):
+    mem = app.memory
+    a, b = await add_fact(mem, "Maya likes tea"), await add_fact(mem, "Maya enjoys tea")
+    await mem.merge_facts(a, "Maya likes tea", [b], dream_id=await night(app))
+    started, go = held(mem, monkeypatch)
+    undo = asyncio.create_task(mem.dream_changes.undo(await last(app)))
+    await started.wait()
+    await mem.update_content(a, "Maya likes green tea", use_llm=False)
+    go.set()
+    assert await undo == "changed"
+    now = await rows(app)
+    assert set(now) == {a} and now[a]["content"] == "Maya likes green tea"
+
+
+async def test_an_edited_promotion_is_left_alone(app):
+    mem = app.memory
+    a, b = [await add_fact(mem, t, memory_type="short-term") for t in ("Maya trains for a marathon", "Maya reads Dune")]
+    await app.store.execute("UPDATE facts SET recall_count = 3, recall_keys = '[\"a\", \"b\"]'")
+    dream = await night(app)
+    await mem.promote_recalled(3, min_queries=2, dream_id=dream)
+    await mem.update_content(a, "Maya ran a marathon", use_llm=False)
+    await app.dreaming.undo(dream)
+    now = await rows(app)
+    assert (now[a]["memory_type"], now[b]["memory_type"]) == ("long-term", "short-term")
+
+
+async def test_a_promotion_from_before_a_settled_contradiction(app):
+    mem = app.memory
+    a = await add_fact(mem, "Maya lives in Mumbai", memory_type="short-term")
+    await app.store.execute("UPDATE facts SET recall_count = 3, recall_keys = '[\"a\", \"b\"]'")
+    before = await rows(app)
+    first = await night(app)
+    await mem.promote_recalled(3, min_queries=2, dream_id=first)
+    promoted = await last(app)
+    b = await add_fact(mem, "Maya lives in Pune")
+    await mem.supersede(a, b, dream_id=first)
+    assert await mem.dream_changes.undo(promoted) == "changed"
+    assert await mem.dream_changes.undo(await last(app)) is None and await mem.dream_changes.undo(promoted) is None
+    assert (await rows(app))[a]["updated_at"] == before[a]["updated_at"]
+
+
+async def test_deleting_reaches_through_a_translation(app):
+    mem = app.memory
+    k, x, y, z = [await add_fact(mem, t) for t in ("Maya drinks tea", "Maya trinkt Tee", "Maya trinkt gern Tee", "Maya owns a boat")]
+    dream = await night(app)
+    await mem.merge_facts(x, "Maya trinkt Tee", [y], dream_id=dream)
+    await mem.merge_translation(k, x, dream_id=dream)
+    assert "gern" in await logged(app)
+    await mem.erase(z)
+    assert "gern" in await logged(app)
+    await mem.erase(k)
+    assert "trinkt" not in await logged(app)
+
+
+@pytest.mark.parametrize("kind", ["merged", "language", "contradiction", "promoted"])
+async def test_an_undo_that_fails_halfway_can_be_done_again(app, monkeypatch, kind):
+    mem = app.memory
+    a, b = [await add_fact(mem, t, memory_type="short-term") for t in ("Maya likes tea", "Maya enjoys tea")]
+    await app.store.execute("UPDATE facts SET recall_count = 3, recall_keys = '[\"a\", \"b\"]' WHERE id = ?", (a,))
+    dream, before = await night(app), await rows(app)
+    if kind == "merged":
+        await mem.merge_facts(a, "Maya likes tea", [b], dream_id=dream)
+    elif kind == "language":
+        await mem.merge_translation(a, b, dream_id=dream)
+    elif kind == "contradiction":
+        await mem.supersede(a, b, dream_id=dream)
+    else:
+        await mem.promote_recalled(3, min_queries=2, dream_id=dream)
+    change, after = await last(app), await rows(app)
+    await app.store.execute("CREATE TRIGGER broken BEFORE UPDATE OF undone_at ON dream_changes BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    with pytest.raises(Exception, match="disk full"):
+        await mem.dream_changes.undo(change)
+    assert await rows(app) == after and not await mem.kept_apart()
+    await app.store.execute("DROP TRIGGER broken")
+    assert await mem.dream_changes.undo(change) is None
+    assert {i: r["content"] for i, r in (await rows(app)).items()} == {i: r["content"] for i, r in before.items()}
+    assert bool(await mem.kept_apart()) == (kind != "promoted")
+
+
 async def test_what_was_undone_before_a_failure_is_shown(app, monkeypatch):
     await busy_night(app)
     dream = await app.dreaming.run()

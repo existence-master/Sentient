@@ -62,17 +62,22 @@ class DreamChanges:
         row = await self.store.fetchone("SELECT kind, fact_id FROM dream_changes WHERE id = ?", (change,))
         if row is None:
             return
-        after = await self.snapshot([int(row["fact_id"])]) if row["kind"] == "merged" else {}
+        kept = (await self._now([int(row["fact_id"])])).get(int(row["fact_id"])) or {}
+        after = await self.snapshot([int(row["fact_id"])]) if row["kind"] == "merged" else {"updated_at": kept.get("updated_at")}
         await self.store.execute("UPDATE dream_changes SET after = ? WHERE id = ?", (json.dumps(after), change))
 
     # ------------------------------------------------------------------ forgetting
     async def forget(self, fid: int, content: str | None) -> None:
         """A memory is being deleted: so is every change that holds it, or a memory folded into it. Its words leave the
         other changes too, where they are kept as what a memory said before."""
-        rows = await self.store.fetchall("SELECT id, kind, fact_id, others, before, after FROM dream_changes")
+        rows = await self.store.fetchall("SELECT id, kind, fact_id, others, before, after, undone_at FROM dream_changes")
         if not rows:
             return
-        folded = [(int(r["fact_id"]), {int(i) for i in json.loads(r["others"])}) for r in rows if r["kind"] == "merged"]
+        folded = [(int(r["fact_id"]), {int(i) for i in json.loads(r["others"])})
+                  for r in rows if r["kind"] == "merged" and not r["undone_at"]]
+        # the same memory in another language goes with it (#353)
+        folded += [(int(r["merged_into"]), {int(r["id"])}) for r in await self.store.fetchall(
+            "SELECT id, merged_into FROM facts WHERE status = 'merged' AND merged_into IS NOT NULL")]
         gone, grew = {fid}, True
         while grew:
             more = set().union(*(others for kept, others in folded if kept in gone)) - gone
@@ -192,7 +197,7 @@ class DreamChanges:
             if old is None or old["state"] != "superseded" or old["superseded_by"] != kept["id"]:
                 return "changed"
             return "expired" if _over(old["expires_at"]) else None
-        if kept["memory_type"] != "long-term":
+        if kept["memory_type"] != "long-term" or kept["updated_at"] != json.loads(r["after"])["updated_at"]:
             return "changed"
         return "expired" if _over(before["expires_at"]) else None
 
@@ -212,39 +217,45 @@ class DreamChanges:
         if reason is not None:
             return reason
         before = json.loads(r["before"])
+        undone = ("UPDATE dream_changes SET undone_at = ? WHERE id = ?", [now_iso(), change])
         if r["kind"] == "merged":
-            await self._unfold(fid, before, json.loads(r["after"]), now[fid])
+            ok = await self._unfold(fid, before, json.loads(r["after"]), now[fid], undone)
         elif r["kind"] == "language":
-            if await self.mem.unmerge(others[0]) is None:
-                return "changed"
+            ok = await self.mem.unmerge(others[0], undone) is not None
         elif r["kind"] == "contradiction":
-            await self._unsettle(now[fid], now[others[0]], before)
+            ok = await self._unsettle(now[fid], now[others[0]], before, json.loads(r["after"]), undone)
         else:  # promoted: it has to come up again before it's kept
-            await self.store.execute(
+            ok = await self._write([(
                 "UPDATE facts SET memory_type = 'short-term', expires_at = ?, recall_count = 0, recall_keys = '[]',"
-                " updated_at = ? WHERE id = ?",
-                (before["expires_at"], before["updated_at"], fid),
-            )
-            self.mem.publish("UPDATE", fid, now[fid]["content"], reason="undone")
-        await self.store.execute("UPDATE dream_changes SET undone_at = ? WHERE id = ?", (now_iso(), change))
-        return None
+                " updated_at = ? WHERE id = ? AND updated_at = ?",
+                [before["expires_at"], before["updated_at"], fid, now[fid]["updated_at"]],
+            ), undone], {})
+            if ok:
+                self.mem.publish("UPDATE", fid, now[fid]["content"], reason="undone")
+        return None if ok else "changed"
 
-    async def _write(self, statements: list[tuple[str, list]], texts: dict[int, str]) -> None:
-        """Run ``statements`` and put the vectors of ``texts`` back, in one commit."""
-        vecs = await self.mem._embed(list(texts.values()))  # also makes sure the vector table exists
+    async def _write(self, statements: list[tuple[str, list]], texts: dict[int, str]) -> bool:
+        """Run ``statements`` and put the vectors of ``texts`` back, in one commit. The first one names the memory as it
+        was looked at: when it was edited since (embedding takes a while), nothing is written and this is False."""
+        vecs = await self.mem._embed(list(texts.values())) if texts else []  # also makes sure the vector table exists
         db, table = self.store.db, self.mem.vec.name
         try:
-            for sql, params in statements:
+            cur = await db.execute(*statements[0])
+            if not cur.rowcount:
+                await db.rollback()
+                return False
+            for sql, params in statements[1:]:
                 await db.execute(sql, params)
             for fid, vec in zip(texts, vecs, strict=True):
                 await db.execute(f"DELETE FROM {table} WHERE rowid = ?", (fid,))
                 await db.execute(f"INSERT INTO {table}(rowid, embedding) VALUES(?, ?)", (fid, pack(vec)))
             await db.commit()
+            return True
         except BaseException:
             await db.rollback()
             raise
 
-    async def _unfold(self, fid: int, before: dict, after: dict, now: dict) -> None:
+    async def _unfold(self, fid: int, before: dict, after: dict, now: dict, undone: tuple[str, list]) -> bool:
         was = next(f for f in before["facts"] if int(f["id"]) == fid)
         back = [f for f in before["facts"] if int(f["id"]) != fid]
         restored = ["content", "topics", "memory_type", "expires_at", "previous_content", "updated_at"]
@@ -253,8 +264,8 @@ class DreamChanges:
         if now["confidence"] == after["facts"][0]["confidence"]:  # unless the user confirmed it since
             restored.append("confidence")
         todo: list[tuple[str, list]] = [(
-            f"UPDATE facts SET {', '.join(f'{c} = ?' for c in restored)} WHERE id = ?",
-            [*(was.get(c) for c in restored), fid],
+            f"UPDATE facts SET {', '.join(f'{c} = ?' for c in restored)} WHERE id = ? AND updated_at = ?",
+            [*(was.get(c) for c in restored), fid, now["updated_at"]],
         )]
         own = {s["source"] for s in before["sources"] if int(s["fact_id"]) == fid}
         # not one the memory was learned from again since: that link is its own now (``link_sources``)
@@ -265,20 +276,28 @@ class DreamChanges:
                      for x in rows]
         todo += [("UPDATE facts SET merged_into = ? WHERE id = ? AND status = 'merged' AND merged_into = ?",
                   [c["merged_into"], c["id"], fid]) for c in before["copies"]]
-        await self._write(todo, {fid: was["content"], **{int(f["id"]): f["content"] for f in back}})
         ids = [fid, *(int(f["id"]) for f in back)]
-        await self.mem.keep_apart([(a, b) for n, a in enumerate(ids) for b in ids[n + 1:]])
+        todo += [await self.mem.apart_sql([(a, b) for n, a in enumerate(ids) for b in ids[n + 1:]]), undone]
+        if not await self._write(todo, {fid: was["content"], **{int(f["id"]): f["content"] for f in back}}):
+            return False
         self.mem.publish("UPDATE", fid, was["content"], reason="undone")
         for f in back:
             self.mem.publish("ADD", int(f["id"]), f["content"], reason="undone")
+        return True
 
-    async def _unsettle(self, kept: dict, old: dict, before: dict) -> None:
+    async def _unsettle(self, kept: dict, old: dict, before: dict, after: dict, undone: tuple[str, list]) -> bool:
         todo: list[tuple[str, list]] = [(
-            "UPDATE facts SET state = 'current', superseded_by = NULL, updated_at = ? WHERE id = ?",
-            [before["updated_at"], old["id"]],
-        )]
-        if kept["previous_content"] == old["content"]:
-            todo.append(("UPDATE facts SET previous_content = ? WHERE id = ?", [before["previous_content"], kept["id"]]))
-        await self._write(todo, {int(old["id"]): old["content"]})
-        await self.mem.keep_apart([(int(kept["id"]), int(old["id"]))])
+            "UPDATE facts SET state = 'current', superseded_by = NULL, updated_at = ?"
+            " WHERE id = ? AND updated_at = ? AND superseded_by = ?",
+            [before["updated_at"], old["id"], old["updated_at"], kept["id"]],
+        ), (
+            "UPDATE facts SET previous_content = ? WHERE id = ? AND previous_content = ?",
+            [before["previous_content"], kept["id"], old["content"]],
+        ), (  # untouched since: as it was before, so a change from before this one can be taken back too
+            "UPDATE facts SET updated_at = ? WHERE id = ? AND updated_at = ?",
+            [before["kept_at"], kept["id"], after["updated_at"]],
+        ), await self.mem.apart_sql([(int(kept["id"]), int(old["id"]))]), undone]
+        if not await self._write(todo, {int(old["id"]): old["content"]}):
+            return False
         self.mem.publish("ADD", int(old["id"]), old["content"], reason="undone")
+        return True
