@@ -181,3 +181,13 @@ def test_the_gallery(client):
         assert all(n["name"] != n["id"] for n in t["needs"]), t["id"]  # an app Sentient knows
         words = json.dumps(t, ensure_ascii=False)
         assert "\u2014" not in words and not security_findings(re.sub(share._BLANK, "x", t["prompt"])), t["id"]
+
+
+@pytest.mark.parametrize("depth", [60, 400, 1200, 9000])
+def test_a_script_nested_without_end_is_an_answer(client, depth):
+    data = {**FILE, "schedule": {"type": "recurring", "frequency": "daily", "time": "09:00"},
+            "script": {"code": f"print({'-' * depth}1)", "condition": "changed", "then": "notify"}}
+    for path in ("/api/tasks/file/check", "/api/tasks/file"):
+        r = client.post(path, json={"text": json.dumps(data)})
+        assert r.status_code == 200 or (r.status_code == 400 and "nested too deeply" in r.json()["detail"]), r.text
+    assert depth < 9000 or r.status_code == 400

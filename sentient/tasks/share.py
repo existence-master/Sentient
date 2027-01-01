@@ -154,6 +154,8 @@ def read_task(text: str, registry: Any, tz_name: str, now: Any) -> dict:
             script = normalize_script(data["script"], model_written=True)  # the rules for code a person didn't write here
         except (ScriptInvalid, SyntaxError, ValueError) as exc:
             raise TaskFileError(f"The check script in this file can't be used. {str(exc).rstrip('.')}.") from exc
+        except (RecursionError, MemoryError) as exc:  # it could be read, but not followed
+            raise TaskFileError("The check script in this file can't be used. It is nested too deeply.") from exc
         if (out["schedule"] or {}).get("type") not in {"recurring", "triggered"}:
             raise TaskFileError("This file has a check script but no schedule for it.")
         out["script"] = script

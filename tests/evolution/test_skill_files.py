@@ -126,6 +126,11 @@ def test_a_broken_lzma_zip_says_so(client):
     assert r.status_code == 400 and r.json()["detail"] == "That file can't be read."
 
 
+def test_a_header_nested_without_end_says_so(client):
+    r = add(client, text=SKILL.replace("---\n", f"---\ntags: {'[' * 1200}0{']' * 1200}\n", 1))
+    assert r.status_code == 400 and r.json()["detail"] == "The skill's header can't be read."
+
+
 def test_a_zip_that_unpacks_to_a_lot_is_stopped():
     with pytest.raises(share.SkillImportError, match="too large"):
         share.read_file(None, zipped({"SKILL.md": SKILL.encode(), **{f"{i}.txt": b"0" * share.MAX_FILE_BYTES for i in range(7)}}))

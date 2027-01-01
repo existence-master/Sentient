@@ -316,7 +316,7 @@ def lint_text(
         body = m.group(2).strip()
         try:
             loaded = yaml.safe_load(m.group(1))
-        except (yaml.YAMLError, ValueError):
+        except (yaml.YAMLError, ValueError, RecursionError):
             loaded = None
             out.append(_finding("frontmatter", "error", "The header between the --- lines can't be read. Check for a stray colon or quote."))
         else:

@@ -239,7 +239,7 @@ def parse_skill_file(path: Path) -> Skill | None:
         return None
     try:
         meta = yaml.safe_load(m.group(1)) or {}
-    except (yaml.YAMLError, ValueError):  # ValueError: a date that doesn't exist
+    except (yaml.YAMLError, ValueError, RecursionError):  # ValueError: a date that doesn't exist
         return None
     if not isinstance(meta, dict):
         return None

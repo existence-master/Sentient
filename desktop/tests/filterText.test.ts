@@ -18,4 +18,5 @@ test('a condition that never matches says so', () => {
   assert.equal(say({ $or: 'x', a: 1 }), 'nothing and a=1')
   assert.equal(say({ $not: 5 }), 'not (nothing)')
   assert.equal(say({ $or: [{}, { a: 1 }] }), 'anything or a=1')
+  assert.equal(say({ $or: [{ subject: {} }, { subject: 'A' }] }), 'anything or subject="A"')
 })
