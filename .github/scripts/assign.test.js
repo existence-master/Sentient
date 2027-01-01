@@ -148,5 +148,6 @@ test('the comment text never reaches the API or a reply', async () => {
   const { github, calls } = fakeGithub();
   const body = '/assign\n$(curl evil) ${{ secrets.X }}';
   await runWith(github, context({ body }));
-  assert.equal(calls.length, 0);
+  assert.equal(calls.length, 2); // assigned, and told so: a note below the command is fine
+  assert.doesNotMatch(JSON.stringify(calls), /curl|evil|secrets/);
 });
