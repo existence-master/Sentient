@@ -358,17 +358,45 @@ _MEMORY_CLAIM_WORDS = frozenset({
 _CLAIM_DETAIL_SKIP = frozenset({"i", "i've", "i'll", "i'm", "am", "pm", "yes", "got", "sure"})
 
 
+def _browser_submit(name: str, arguments: dict) -> bool:
+    """A browser call that can itself submit a page: a click, an Enter press, typing with submit, or a replay.
+    Recorded with the clicks so a purchase completed by a button that does not sound like buying
+    ("Confirm", "Kaufen") is never corrected as unmade (#632 review)."""
+    if name == "browser_click":
+        return True
+    if name == "browser_press":
+        return str(arguments.get("key") or "").strip().lower() in {"enter", "return", "numpadenter"}
+    if name == "browser_replay":  # a shown task, whose steps may well end in an order
+        return True
+    return name == "browser_type" and str(arguments.get("submit")).strip().lower() in {"true", "1", "yes", "y", "on", "t"}
+
+
+def _submitted(name: str, res: Any) -> bool:
+    """Whether the call did what it was asked. A replay says ``done``; one that paused before a step has not (#632 review)."""
+    return name != "browser_replay" or (isinstance(res, dict) and res.get("done") is True)
+
+
+def _unsure(name: str, res: Any, failed: bool) -> bool:
+    """Whether a call may have submitted something although it didn't finish. A replay that stopped at a step says whether
+    it had clicked a button by then: that button may have ordered already (#632 review)."""
+    if name == "browser_replay" and isinstance(res, dict) and "step" in res:
+        return res.get("already_clicked") is True
+    return failed
+
+
 def browser_click_history(rows: list[dict]) -> list[dict]:
-    """Completed browser-click outcomes in stored chat history, oldest first (#402)."""
+    """Completed browser-click outcomes in stored chat history, oldest first (#402). Enter presses and
+    ``browser_type`` submits are recorded too, under their own names (#632 review)."""
     calls: dict[str, dict] = {}
     out: list[dict] = []
     for row in rows:
         if row.get("role") == "assistant":
             for call in _normalize_tool_calls(row.get("tool_calls")):
-                if call["function"]["name"] == "browser_click":
+                arguments = _arguments(call["function"].get("arguments"))
+                if _browser_submit(call["function"]["name"], arguments):
                     calls[call["id"]] = {
-                        "name": "browser_click",
-                        "target": _arguments(call["function"].get("arguments")).get("ref", ""),
+                        "name": call["function"]["name"],
+                        "target": arguments.get("ref", "") or arguments.get("key", ""),
                     }
             continue
         if row.get("role") != "tool":
@@ -387,6 +415,10 @@ def browser_click_history(rows: list[dict]) -> list[dict]:
             # click solely because its trailing URL was cut for model context.
             content = str(row.get("content") or "")
             res = {"ok": True} if re.search(r'"ok"\s*:\s*true\b', content) else {}
+            if re.match(r'\s*\{\s*"done"\s*:\s*true\b', content):  # a replay's first field, before its long page text
+                res["done"] = True
+            if re.match(r'\s*\{\s*"already_clicked"\s*:\s*true\b', content):
+                res.update(already_clicked=True, step=0)
             clicked = re.search(r'"clicked"\s*:\s*"((?:[^"\\]|\\.)*)"', content)
             if clicked is not None:
                 with contextlib.suppress(ValueError):
@@ -395,8 +427,9 @@ def browser_click_history(rows: list[dict]) -> list[dict]:
         err = _error_text(res)
         call.update(
             declined=declined,
-            ok=isinstance(res, dict) and res.get("ok") is True and not err and outcomes.result_problem(res) is None,
-            uncertain=not declined and bool(err),
+            ok=isinstance(res, dict) and (res.get("ok") is True or call["name"] == "browser_replay")
+            and _submitted(call["name"], res) and not err and outcomes.result_problem(res) is None,
+            uncertain=not declined and _unsure(call["name"], res, bool(err)),
         )
         if isinstance(res, dict) and res.get("clicked"):
             call["target"] = str(res["clicked"])
@@ -415,7 +448,7 @@ def action_call_history(rows: list[dict], registry) -> list[dict]:
                 tool = registry.get(call["function"]["name"]) if registry is not None else None
                 kind = outcomes.kind_of(tool)
                 if kind not in outcomes.KINDS:
-                    others[call["id"]] = tool
+                    others[call["id"]] = (tool, call["function"]["name"])
                 else:
                     calls[call["id"]] = {
                         "kind": kind,
@@ -430,15 +463,31 @@ def action_call_history(rows: list[dict], registry) -> list[dict]:
         call = calls.pop(call_id, None)
         raw = str(row.get("content") or "")
         if call is None:
-            if (tool := others.pop(call_id, None)) is not None:
+            if (other := others.pop(call_id, None)) is not None:
+                tool, tool_name = other
                 try:
                     res, _ = json.JSONDecoder().raw_decode(raw.lstrip())
                 except ValueError:  # cut short: it may well have worked, so it counts as unsure
                     res = {}
                 res = res if isinstance(res, dict) else {}
+                approval = row.get("approval")
+                if (
+                    isinstance(approval, dict) and approval.get("risk_label") == PURCHASE_LABEL
+                    and not (rule_levels.is_handed_off(res) or res.get("try_run"))
+                ):
+                    # a call the approval card called a Purchase (#632): its outcome is purchase evidence
+                    declined = bool(res.get("declined"))
+                    err = _error_text(res)
+                    out.append({
+                        "kind": "purchase", "declined": declined,
+                        "ok": not declined and not err and outcomes.result_problem(res) is None,
+                        "uncertain": not declined and bool(err) and err.startswith("tool did not finish"),
+                        "targets": [str(approval["target"])] if approval.get("target") else [],
+                    })
                 failed = bool(res.get("declined") or _error_text(res)) or outcomes.result_problem(res) is not None
-                if not failed and outcomes.untracked_action(tool, res):
-                    out.append({"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False, "targets": []})
+                if tool is not None and not failed and outcomes.untracked_action(tool, res):
+                    out.append({"kind": outcomes.OTHER, "declined": False, "ok": True, "uncertain": False,
+                                "targets": [], "tool": tool_name})
             continue
         body = raw.lstrip()
         try:
@@ -480,6 +529,12 @@ def action_call_history(rows: list[dict], registry) -> list[dict]:
             uncertain=not declined and bool(err) and err.startswith("tool did not finish"),
         )
         out.append(call)
+        approval = row.get("approval")
+        if isinstance(approval, dict) and approval.get("risk_label") == PURCHASE_LABEL:
+            out.append({
+                "kind": "purchase", "declined": declined, "ok": call["ok"], "uncertain": call["uncertain"],
+                "targets": [str(approval["target"])] if approval.get("target") else [],
+            })
     return out
 
 
@@ -1276,6 +1331,15 @@ class Agent:
                     correction = f"\n\nCorrection: {note}"
                     text_acc += correction
                     yield TextDelta(text=correction, **ev)
+                note = outcomes.unmade_purchase_note(
+                    text_acc, result.action_calls, result.action_call_history,
+                    browser_clicks=result.browser_clicks, browser_click_history=result.browser_click_history,
+                    history_complete=result.action_history_complete, **asked,
+                )
+                if note and f"Correction: {note}" not in text_acc:
+                    correction = f"\n\nCorrection: {note}"
+                    text_acc += correction
+                    yield TextDelta(text=correction, **ev)
                 result.text = text_acc
                 result.messages = messages
                 return
@@ -1435,6 +1499,15 @@ class Agent:
             history_complete=result.action_history_complete, **asked,
         )
         # the model may copy an earlier correction from the chat into its reply: one is enough (#488)
+        if note and f"Correction: {note}" not in result.text:
+            correction = f"\n\nCorrection: {note}"
+            result.text += correction
+            yield TextDelta(text=correction, **ev)
+        note = outcomes.unmade_purchase_note(
+            result.text, result.action_calls, result.action_call_history,
+            browser_clicks=result.browser_clicks, browser_click_history=result.browser_click_history,
+            history_complete=result.action_history_complete, **asked,
+        )
         if note and f"Correction: {note}" not in result.text:
             correction = f"\n\nCorrection: {note}"
             result.text += correction
@@ -1987,16 +2060,16 @@ class Agent:
         if ran and p.host:
             ctx.visited.add(p.host)
         err = _error_text(res)
-        if tc.name == "browser_click":
+        if _browser_submit(tc.name, tc.arguments):
             approval = p.approval or {}
             result.browser_clicks.append({
                 "name": tc.name,
                 "declined": declined,
-                "ok": ran and not is_error and not err and outcomes.result_problem(res) is None,
-                "uncertain": ran and is_error,
+                "ok": ran and not is_error and not err and _submitted(tc.name, res) and outcomes.result_problem(res) is None,
+                "uncertain": ran and _unsure(tc.name, res, is_error),
                 "target": str(
                     res.get("clicked") or approval.get("target") or tc.arguments.get("ref", "")
-                ) if isinstance(res, dict) else tc.arguments.get("ref", ""),
+                ) if isinstance(res, dict) else tc.arguments.get("ref", "") or tc.arguments.get("key", ""),
             })
         if tc.name == "memory_remember":  # a near-duplicate it skipped or a fact sent to Review worked too (#526)
             result.memory_saves.append({"ok": ran and not is_error and not err and outcomes.result_problem(res) is None})
@@ -2015,6 +2088,19 @@ class Agent:
         if (action := outcomes.action_call(p.tool, tc.arguments, res, ran=ran, declined=declined,
                                            is_error=is_error, err=err, check=check)) is not None:
             result.action_calls.append(action)  # the run's own record, so a reply cannot invent the action (#492)
+        approval = p.approval or {}
+        if approval.get("risk_label") == PURCHASE_LABEL and not (
+            isinstance(res, dict) and (res.get("handed_off") or res.get("try_run"))
+        ):
+            # a call the approval card called a Purchase (#632): recorded so a reply cannot invent the order,
+            # and a declined or failed one words the correction
+            result.action_calls.append({
+                "kind": "purchase", "declined": declined,
+                "ok": ran and not is_error and not err and outcomes.result_problem(res) is None,
+                "uncertain": ran and is_error,
+                "targets": [str(approval["target"])] if approval.get("target") else [],
+                "clicks": len(result.browser_clicks),  # how many came before it, to tell which was last
+            })
         if (is_error or err) and err != DECLINED:
             result.tool_errors.append({"name": tc.name, "error": err or str(res)[:500]})
         elif check is not None and check.get("ok") is False:  # the call said it worked but did not (#165)

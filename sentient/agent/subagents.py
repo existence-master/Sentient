@@ -35,7 +35,13 @@ from typing import Any
 
 from sentient import paths
 from sentient.agent import reader
-from sentient.agent.loop import Budget, LoopResult, action_call_history, history_to_openai
+from sentient.agent.loop import (
+    Budget,
+    LoopResult,
+    action_call_history,
+    browser_click_history,
+    history_to_openai,
+)
 from sentient.llm.events import Error, TextDelta, ToolCallEvent, ToolResultEvent
 from sentient.llm.jobs import detached
 from sentient.services import Service, cancel_tasks
@@ -609,6 +615,7 @@ class SubagentManager(Service):
                 if resumed:
                     job.messages = self._carry_on_messages(job)
                     result.action_call_history.extend(action_call_history(job.messages, self.app.registry))
+                    result.browser_click_history.extend(browser_click_history(job.messages))
                 else:
                     job.messages = [
                         {"role": "system", "content": self._system_prompt(private=not allowed)},
