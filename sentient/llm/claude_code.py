@@ -710,7 +710,8 @@ def _tag(kind: str, body: str, name: str | None = None) -> str:
 def build_prompt(messages: list[dict], names: dict[str, str] | None = None) -> tuple[str, list[dict]]:
     """(system prompt, content of the one user message sent on stdin). Claude Code takes no earlier assistant
     turns on stdin, so the conversation goes in as a transcript. ``names`` is what ``mcp_tools`` returned: earlier calls
-    are shown under the name Claude Code offers the tool by, because the model copies what it sees (#626)."""
+    are shown under the name Claude Code offers the tool by, because the model copies what it sees (#626). They are
+    called ``earlier_step``: after a ``<tool_call>`` in the text, Haiku made every second real call without arguments."""
     offered = {real: TOOL_PREFIX + shown for shown, real in (names or {}).items()}
     system: list[str] = []
     lines: list[str] = []
@@ -732,7 +733,7 @@ def build_prompt(messages: list[dict], names: dict[str, str] | None = None) -> t
                 fn = tc.get("function") or {}
                 called[tc.get("id") or ""] = fn.get("name") or "tool"
                 name = fn.get("name") or "tool"
-                lines.append(_tag("tool_call", fn.get("arguments") or "{}", offered.get(name, name)))
+                lines.append(_tag("earlier_step", fn.get("arguments") or "{}", offered.get(name, name)))
         elif role == "tool":
             name = m.get("name") or called.get(m.get("tool_call_id") or "") or "tool"
             lines.append(_tag("tool_result", text, offered.get(name, name)))

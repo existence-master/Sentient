@@ -231,7 +231,8 @@ async def test_tool_call_runs_in_sentient_with_approval(make_app, fake_claude, c
     assert "mcp__sentient__send_postcard" in first["tools"]
     prompt = second["stdin"][0]["message"]["content"][0]["text"]
     # under the name Claude Code offers it by: the model copies the name it sees (#626)
-    assert '<tool_call name="mcp__sentient__send_postcard">' in prompt
+    # and not as a <tool_call>: after one in the text, Haiku's own next calls often had no arguments
+    assert '<earlier_step name="mcp__sentient__send_postcard">' in prompt and "<tool_call" not in prompt
     assert '<tool_result name="mcp__sentient__send_postcard">' in prompt
 
 
