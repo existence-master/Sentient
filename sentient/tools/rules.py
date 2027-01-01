@@ -210,6 +210,7 @@ def unprompted_message(label: str) -> str:
 # content. Every other app's look-ups do (email, web, browser, messages, MCP servers, apps added later).
 TRUSTED_PLUGINS = frozenset({
     "memory", "files", "skills", "time", "tasks", "task_questions", "subagents", "devices", "weather", "charts",
+    "currency",
 })
 
 

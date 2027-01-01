@@ -62,7 +62,16 @@ _STOP = {
 # Other ways to say "email" (#623). They count as that word, not as a trigger: a boost would push out another app the
 # same message names ("never delete my emails and never use Slack").
 _MAIL = re.compile(r"\b(?:e-?mailed|e-mails?|mailed|inbox|unread|attach(?:ed|ments?)|sent (?:me|us|over))\b")
+# Only what money is asked for in: "email Sam that lunch was 50 dollars" is not about exchange rates.
+_MONEY = (
+    "dollars", "us dollars", "euro", "euros", "pounds", "rupees", "yen", "yuan", "francs", "pesos", "usd", "eur", "gbp",
+    "inr", "jpy", "cny", "chf", "aud", "cad",
+)
 TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
+    "currency_": (
+        "currency", "currencies", "exchange rate", "exchange rates",
+        *(f"{before} {money}" for before in ("in", "to", "into", "how many") for money in _MONEY),
+    ),
     "browser_": (
         "browser", "website", "web site", "webpage", "web page", "site", "log in", "login", "sign in", "signed in",
         "click", "fill in", "fill out", "form", "checkout", "portal", "url", "http", "https", "www", "book a",

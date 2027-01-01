@@ -72,6 +72,7 @@ async def start(config, isolated_home):
     """An app where sending is set to Allow and approvals are off: nothing but #575 is left to ask."""
     config.tools.approvals.mode = "off"
     config.tools.approvals.undo_seconds = 0
+    config.chat.tool_selection = "all"  # offer the apps below however many tools are built in
     config.tools.approvals.rules = {"mail": "allow", "chatapp": "allow", "cal": "allow", "mcp_desk": "allow"}
     apps: list[SentientApp] = []
 

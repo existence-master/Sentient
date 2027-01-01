@@ -23,7 +23,7 @@ agent engine. Sentient's own USPs from v2 are preserved exactly:
 - **Proactivity**: watches connected apps, reasons over your context and
   suggests actions, learning per suggestion type from approve/dismiss.
 - **Integrations**: Google Workspace, GitHub, Slack, Notion, Discord, Trello, Home Assistant,
-  WhatsApp, web search, weather, maps, news, charts, and any MCP server.
+  WhatsApp, web search, weather, maps, news, charts, currency, and any MCP server.
 - **Voice mode**: hands-free conversation, and the path to the smart glasses.
 
 What changed from v2 is everything around them: model configuration is fully
