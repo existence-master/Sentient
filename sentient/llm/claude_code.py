@@ -701,8 +701,9 @@ def _content(content: Any) -> tuple[str, list[dict]]:
     return "\n".join(texts), images
 
 
-def _tag(kind: str, body: str, name: str | None = None) -> str:
-    body = (body or "").replace(f"</{kind}", f"< /{kind}")  # text can't close the block it sits in
+def _tag(kind: str, body: str, name: str | None = None, *, inside: str = "") -> str:
+    for block in filter(None, (kind, inside)):  # text can't close the block it sits in, nor the one around that
+        body = (body or "").replace(f"</{block}", f"< /{block}")
     attr = f' name="{name}"' if name else ""
     return f"<{kind}{attr}>\n{body}\n</{kind}>"
 
@@ -710,12 +711,17 @@ def _tag(kind: str, body: str, name: str | None = None) -> str:
 def build_prompt(messages: list[dict], names: dict[str, str] | None = None) -> tuple[str, list[dict]]:
     """(system prompt, content of the one user message sent on stdin). Claude Code takes no earlier assistant
     turns on stdin, so the conversation goes in as a transcript. ``names`` is what ``mcp_tools`` returned: earlier calls
-    are shown under the name Claude Code offers the tool by, because the model copies what it sees (#626)."""
+    are shown under the name Claude Code offers the tool by, because the model copies what it sees (#626). A call and
+    its result are one block: after calls that stood alone in the text, Haiku made many of its own without arguments."""
     offered = {real: TOOL_PREFIX + shown for shown, real in (names or {}).items()}
     system: list[str] = []
     lines: list[str] = []
     images: list[dict] = []
-    called: dict[str, str] = {}
+    called: set[str] = set()
+    results: dict[str, list[str]] = {}  # a list, since some models use the same id again in a later turn
+    for m in messages:
+        if m.get("role") == "tool" and m.get("tool_call_id"):
+            results.setdefault(m["tool_call_id"], []).append(_content(m.get("content"))[0])
     rest = [m for m in messages if m.get("role") != "system"]
     for m in messages:
         role = m.get("role")
@@ -730,11 +736,14 @@ def build_prompt(messages: list[dict], names: dict[str, str] | None = None) -> t
                 lines.append(_tag("assistant", text))
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") or {}
-                called[tc.get("id") or ""] = fn.get("name") or "tool"
-                name = fn.get("name") or "tool"
-                lines.append(_tag("tool_call", fn.get("arguments") or "{}", offered.get(name, name)))
-        elif role == "tool":
-            name = m.get("name") or called.get(m.get("tool_call_id") or "") or "tool"
+                name, answers = fn.get("name") or "tool", results.get(tc.get("id") or "")
+                body = _tag("asked_with", fn.get("arguments") or "{}", inside="earlier_step")
+                if answers:
+                    called.add(tc["id"])
+                    body += "\n" + _tag("tool_result", answers.pop(0), inside="earlier_step")
+                lines.append(f'<earlier_step name="{offered.get(name, name)}">\n{body}\n</earlier_step>')
+        elif role == "tool" and m.get("tool_call_id") not in called:  # the others are shown with their call
+            name = m.get("name") or "tool"
             lines.append(_tag("tool_result", text, offered.get(name, name)))
     if len(rest) == 1 and rest[0].get("role") == "user":
         prompt = _content(rest[0].get("content"))[0]
