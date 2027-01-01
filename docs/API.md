@@ -1412,6 +1412,19 @@ token or cost limit **pauses and asks**, using the same `waiting_for_user` machi
   when it runs out (the swarm finishes `completed_with_errors`); `run_timeout_minutes` stops the whole swarm or
   fixed call with `Stopped after 30 minutes without finishing. ...`.
 
+### When the model can't be reached
+A single run, or a background helper, whose model call fails because the internet or the local model is gone waits and
+makes the same call again (`sentient/agent/patience.py`, #669): after 5, 10, 20, 40, 60 and 120 seconds, then every 5
+minutes, for up to `tasks.wait_for_model_hours` (default 12, 0 = off). A provider with trouble of its own (too many
+requests, a timeout, a 5xx answer) gets at most 30 minutes. Then the run fails with the provider's message, as it does at
+once for anything the user has to fix (a wrong key, no credits, a missing model).
+
+- The run stays `processing`. The progress log gets one `info` line, `Waiting for the internet. I'll carry on from here
+  when it answers again.` (or `Waiting for Ollama. ...`), and `The model answers again. Carrying on.` afterwards.
+- No tool call is made again, and waiting counts for none of the run's limits. Pause and Cancel work meanwhile, and a
+  restart carries the run on as usual.
+- Chat replies, helpers a reply or run waits for, swarms and planning don't wait: they say what is wrong at once.
+
 ### Stuck runs
 A single run that stops getting anywhere **pauses and says why** instead of failing silently (`sentient/tasks/stuck.py`).
 It reuses the `waiting_for_user` pause (not a new status), so restarts, Cancel, notifications and answering from a paired

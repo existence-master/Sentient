@@ -651,6 +651,11 @@ class TasksConfig(BaseModel):
         5, ge=0, le=50, description="A run whose step keeps failing with the same error this many times in a row "
         "stops and asks you what to do. 0 turns this off.",
     )
+    wait_for_model_hours: int = Field(
+        12, ge=0, le=168, description="When the internet or your local model goes away during a run, the run waits this "
+        "many hours for it and carries on where it was, instead of failing. Work given to helpers in the background "
+        "waits too. 0 never waits.",
+    )
     catch_up_window_hours: int = Field(
         12, ge=0, le=168, description="When the computer was off or asleep at a task's scheduled time, run it once "
         "when Sentient is back if it is less than this many hours late. Later ones are skipped and you're told. "
