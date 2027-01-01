@@ -19,8 +19,8 @@ const ICONS: Record<string, Icon> = {
   umbrella: IconUmbrella, scale: IconScale, plane: IconPlane, book: IconBook
 }
 
-/** Whether plans wait for the user (Settings, "Approve plans before they run"). */
-const useAsks = () => useConfig().data?.tasks.require_plan_approval ?? true
+/** Whether plans wait for the user (Settings, "Approve plans before they run"). Undefined while that isn't known: then nothing is promised. */
+const useAsks = () => useConfig().data?.tasks.require_plan_approval
 
 export function TemplateGallery({ open, onOpenChange, onOpenFile }: { open: boolean; onOpenChange: (o: boolean) => void; onOpenFile: () => void }) {
   const templates = useTaskTemplates(open)
@@ -121,7 +121,7 @@ function TemplateForm({ template: t, open, onBack, onDone, onOpenChange }: { tem
     if (!task) return
     if (shown.current) onDone() // else the gallery was closed meanwhile, and may show another one
     toast.success('Sentient is planning your task', {
-      description: asks ? "You'll be asked to approve the plan before it runs." : 'It starts by itself when the plan is ready.',
+      description: asks === undefined ? undefined : asks ? "You'll be asked to approve the plan before it runs." : 'It starts by itself when the plan is ready.',
       action: { label: 'Open', onClick: () => navigate(`/tasks?task=${encodeURIComponent(task.task_id)}`) }
     })
   }
