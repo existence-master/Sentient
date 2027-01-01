@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sentient.app_names import clean_app_name
 from sentient.gateway.deps import MCP_OK, get_core
 from sentient.llm.provider import PlainProviderError, ProviderError
+from sentient.tasks import share
 from sentient.tasks.service import TaskConflict, TaskNotFound
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"], dependencies=MCP_OK)
@@ -28,6 +29,12 @@ class CreateTaskBody(BaseModel):
 
 class PreviewBody(BaseModel):
     prompt: str
+
+
+class TaskFileBody(BaseModel):
+    text: str
+    filename: str = ""
+    accept_risk: bool = False
 
 
 class ChatBody(BaseModel):
@@ -108,6 +115,35 @@ async def away_keep(request: Request):
 async def email_status(request: Request, limit: int = 20):
     """Tasks by email (#159): the address, who may send tasks and what happened to the latest emails."""
     return await _tasks(request).inbox.status(limit=limit)
+
+
+@router.get("/templates")
+async def task_templates(request: Request):
+    """The ready tasks of the gallery (#184)."""
+    s = get_core(request)
+    return share.templates(s.registry, await s.integrations.connected_plugins())
+
+
+@router.post("/file/check")
+async def check_task_file(request: Request, body: TaskFileBody):
+    """What a task file would add, with its safety check. Nothing is saved."""
+    return await _guard(_tasks(request).check_file(body.text, body.filename))
+
+
+@router.post("/file")
+async def add_task_file(request: Request, body: TaskFileBody):
+    return await _guard(_tasks(request).create_from_file(body.text, body.filename, accept_risk=body.accept_risk))
+
+
+@router.get("/{task_id}/file")
+async def save_task_file(request: Request, task_id: str):
+    """The task as a file to share: ``{filename, text}``."""
+    tasks = _tasks(request)
+    task = await _guard(tasks.stored(task_id))
+    try:
+        return share.export_task(task, tasks.app.registry, tasks.now())
+    except share.TaskFileError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/{task_id}")

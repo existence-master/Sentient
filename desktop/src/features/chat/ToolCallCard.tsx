@@ -10,6 +10,8 @@ import { ApprovalCard } from './ApprovalCard'
 import { asRecord, DeclinedText, StatusGlyph } from './cards/bits'
 import { CodeRunCard } from './cards/CodeRunCard'
 import { isSubagentTool, SubagentCard } from './cards/SubagentCard'
+import { McpApp } from './cards/McpApp'
+import { ShownCard } from './cards/ShownCard'
 import { TerminalCard } from './cards/TerminalCard'
 import { asHandOff, HandOffCard } from './HandOffCard'
 import { UndoCard } from './UndoCard'
@@ -153,6 +155,8 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
       <TerminalCard tool={tool} />
     ) : isSubagentTool(tool.name) ? (
       <SubagentCard tool={tool} />
+    ) : tool.name === 'show_card' && cardShows(tool, approval) ? (
+      <ShownCard tool={tool} />
     ) : null
   if (special) {
     return (
@@ -168,9 +172,17 @@ export function ToolCallCard({ tool, approval, onApprove, problem }: { tool: Too
     <div className="space-y-2">
       <GenericToolCard tool={tool} approval={approval} onApprove={onApprove} problem={problem} />
       <DeviceMedia tool={tool} />
+      {tool.name.startsWith('mcp_') && <McpApp tool={tool} />}
       <MadeFile tool={tool} />
     </div>
   )
+}
+
+/** A card that runs, or that the assistant was told is shown. One it asked for first runs as soon as you say yes. */
+function cardShows(tool: ToolCallView, approval?: ApprovalView): boolean {
+  if (typeof tool.arguments?.html !== 'string') return false
+  if (tool.status === 'done') return asRecord<{ shown?: boolean }>(tool.result)?.shown === true
+  return tool.status === 'running' || (tool.status === 'awaiting_approval' && !!approval && !['pending', 'deny', 'expired'].includes(approval.status))
 }
 
 /** The file `document_create` or `file_write` made, to look at in one press (#183). */

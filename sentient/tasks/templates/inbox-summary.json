@@ -1,0 +1,19 @@
+{
+  "id": "inbox-summary",
+  "order": 10,
+  "category": "Email and calendar",
+  "icon": "mail",
+  "title": "Unread email, summed up",
+  "summary": "What came in and what needs an answer, every weekday morning.",
+  "prompt": "Every weekday at {time}, read my unread email from the last day and tell me in a few lines what is new and which emails need an answer from me.",
+  "blanks": [
+    {
+      "id": "time",
+      "label": "Time",
+      "value": "9:00"
+    }
+  ],
+  "needs": [
+    "gmail"
+  ]
+}

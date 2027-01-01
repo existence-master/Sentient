@@ -201,6 +201,10 @@ async def fork(app: Any, session_id: str, message_id: str | None = None) -> str:
         f"INSERT INTO messages(id, session_id, copied_from, summarized, {', '.join(COPIED)}) VALUES({marks})",
         [(ids[r["rowid"]], new, r["copied_from"] or r["id"], 1, *(r[c] for c in COPIED)) for r in rows],
     )
+    await store.db.executemany(  # the original can be deleted while the copy lives on
+        "INSERT INTO app_results(message_id, result) SELECT ?, result FROM app_results WHERE message_id = ?",
+        [(ids[r["rowid"]], r["id"]) for r in rows if r["role"] == "tool"],
+    )
     if keep:  # its mark names the last messages it holds: here their copies
         _sql, mark = after_watermark(session["context_upto"], "created_at", "rowid")
         read = [ids[r["rowid"]] for r in rows if r["rowid"] in mark[2:]]

@@ -71,7 +71,7 @@ export function SkillsPage() {
           <>
             <ReviewNowButton onProposed={(names) => set({ tab: 'pending', focus: names[0] ?? null })} />
             <Button variant="secondary" leftIcon={<IconLink size={15} />} onClick={() => set({ import: '1' })}>
-              Add from a link
+              Add a skill
             </Button>
             <Button variant="primary" leftIcon={<IconPlus size={15} />} onClick={() => set({ create: '1' })}>
               Create skill

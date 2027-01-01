@@ -203,6 +203,7 @@ export function installDomainEvents(qc: QueryClient): () => void {
       void qc.invalidateQueries({ queryKey: qk.memories.all })
       void qc.invalidateQueries({ queryKey: qk.sessions })
       void qc.invalidateQueries({ queryKey: qk.allMessages }) // an app's results in chats were replaced
+      qc.removeQueries({ queryKey: qk.integrations.mcpAppResults() })
     })
   )
   offs.push(live.onDomain('skill.updated', () => void qc.invalidateQueries({ queryKey: qk.skills.all })))
