@@ -130,14 +130,17 @@ class ToolRegistry:
     def plugins(self) -> list[ToolPlugin]:
         return list(self._plugins.values())
 
-    def openai_schemas(self, names: Iterable[str] | None = None) -> list[dict]:
-        """Schemas offered to the model. Hidden plugins are never offered; scoped ones only when named."""
+    def offered(self, names: Iterable[str] | None = None) -> list[Tool]:
+        """What the model is offered. Hidden plugins are never offered; scoped ones only when named."""
         wanted = None if names is None else set(names)
         return [
-            t.openai_schema()
-            for n, t in self._tools.items()
+            t for n, t in self._tools.items()
             if self._visible(t) and (n in wanted if wanted is not None else t.plugin not in self._scoped)
         ]
+
+    def openai_schemas(self, names: Iterable[str] | None = None) -> list[dict]:
+        """Schemas offered to the model (``offered``)."""
+        return [t.openai_schema() for t in self.offered(names)]
 
     def catalog(self, *, include_hidden: bool = False, include_blocked: bool = False) -> list[dict]:
         """Serializable description for the UI and for the planner's tool list. Tools blocked by a

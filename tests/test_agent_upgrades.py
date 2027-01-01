@@ -648,6 +648,7 @@ async def test_an_app_called_like_a_tool_is_explained(config, isolated_home):
         assert meant("Files", {"file_read", "web_fetch"}) == 'unknown tool Files. "Files" is an app, not a tool. Its tools: file_read'
         assert meant("files", {"web_fetch"}) == "unknown tool files"  # only what this turn was offered
         assert meant("read_file", {"file_read", "file_write"}) == "unknown tool read_file. Did you mean file_read?"
+        assert meant("user_ask", {"ask_user"}) == "unknown tool user_ask. Did you mean ask_user?"  # only tasks get that one
         assert meant("readFile", {"file_read"}) == "unknown tool readFile"
         assert meant("file_write", {"file_read"}) == "unknown tool file_write"  # it exists, but not for this turn
         assert meant("delete_file", {"file_read", "file_write"}) == "unknown tool delete_file"  # never another action

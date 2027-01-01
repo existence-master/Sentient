@@ -3039,7 +3039,7 @@ class Agent:
         said = words(name)
         if not said or self.registry.get(name) is not None:  # a real tool that isn't for this turn: it stays closed
             return ""
-        there = [t for t in self.registry.tools() if offered is None or t.name in offered]
+        there = self.registry.offered(offered)
         for p in self.registry.plugins():
             if said in (words(p.id), words(p.display_name)):
                 names = [t.name for t in there if t.plugin == p.id][:12]
