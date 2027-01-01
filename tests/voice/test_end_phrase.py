@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from sentient.voice.base import VoiceError
@@ -322,3 +324,45 @@ def test_end_phrase_uses_configured_language_reply(voice_client):
     assert client.core.llm.calls == []
     assert client.tts.texts == ["Hasta luego."]
     assert next(m for m in msgs if m["type"] == "ended")["phrase"] == "eso es todo"
+
+
+def test_end_phrase_interrupt_suppresses_goodbye_audio_and_duplicate_audio_end(voice_client):
+    client = voice_client()
+    loop_holder: list[asyncio.AbstractEventLoop] = []
+    release_holder: list[asyncio.Event] = []
+    orig_synth = client.tts.synthesize
+
+    async def slow_synth(text, voice=None):
+        ev = asyncio.Event()
+        loop_holder.append(asyncio.get_running_loop())
+        release_holder.append(ev)
+        await ev.wait()
+        return await orig_synth(text, voice)
+
+    client.tts.synthesize = slow_synth
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        ws.send_json({"type": "text", "text": "Goodbye."})
+        transcript = collect_until(ws, lambda m: m["type"] == "transcript")
+        assert transcript[-1]["text"] == "Goodbye."
+        # Interrupt while farewell synthesis is still in flight; then let synthesis return.
+        ws.send_json({"type": "interrupt"})
+        interrupted = collect_until(ws, lambda m: m["type"] == "audio_end")
+        assert interrupted[-1]["interrupted"] is True
+        assert loop_holder and release_holder
+        loop_holder[0].call_soon_threadsafe(release_holder[0].set)
+        rest = collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "idle")
+        closed = _receive_close(ws)
+
+    all_items = [*interrupted, *rest]
+    msgs = [m for m in all_items if isinstance(m, dict)]
+    assert not any(m["type"] == "audio" for m in msgs)
+    assert not any(isinstance(m, bytes) for m in all_items)
+    audio_ends = [m for m in msgs if m["type"] == "audio_end"]
+    assert len(audio_ends) == 1
+    assert audio_ends[0]["interrupted"] is True
+    assert next(m for m in msgs if m["type"] == "done")["content"] == "Goodbye."
+    assert next(m for m in msgs if m["type"] == "ended")["reason"] == "end_phrase"
+    assert closed["reason"] == "end_phrase"
+    assert client.core.voice.sessions == set()
+

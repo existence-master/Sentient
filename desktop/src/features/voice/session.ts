@@ -126,7 +126,6 @@ class VoiceController {
   private ping: number | undefined
   private levelTimer: number | undefined
   private stopping = false
-  private endedAudioSent = false
   private loudMs = 0
   private duckUntil = 0
   /** The engine is interpreting (#187): what is heard is translated, not asked. */
@@ -148,8 +147,9 @@ class VoiceController {
       return
     }
     this.stopping = false
-    this.endedAudioSent = false
     this.headers = []
+    window.clearInterval(this.levelTimer)
+    this.levelTimer = undefined
     this.player.onIdle = undefined
     this.player.stop()
     this.player.ensure()
@@ -254,7 +254,7 @@ class VoiceController {
       this.levelTimer = undefined
       levels.out = 0
     }
-    if (this.endedAudioSent) {
+    if (this.player.busy) {
       this.player.onIdle = stopLevels
     } else {
       stopLevels()
@@ -405,7 +405,6 @@ class VoiceController {
         break
       case 'transcript':
         this.player.stop()
-        this.endedAudioSent = false
         if (this.s.followUpUntil) this.set({ followUpUntil: null })
         this.pushTurn({ role: 'user', text: msg.text, done: true })
         break
@@ -449,7 +448,6 @@ class VoiceController {
         this.headers.push(msg)
         // the wake chime (`earcon: true`) is played but is not part of the reply
         if (!loose.earcon) {
-          this.endedAudioSent = true
           this.addSpoken(msg.text)
         }
         break

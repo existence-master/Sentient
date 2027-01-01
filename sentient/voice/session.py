@@ -996,30 +996,33 @@ class VoiceSession:
         except VoiceError as exc:
             await self._error(str(exc))
         else:
-            self.metrics["tts_ms"] = _ms(t0)
-            self.metrics["first_tts_ms"] = _ms(t0)
-            self.metrics["first_audio_ms"] = _ms(started)
-            self._audio_started = True
-            await self.set_state("speaking")
-            header = {
-                "type": "audio",
-                "format": "wav",
-                "sentence_index": 0,
-                "text": farewell.reply,
-                "session_id": self.session_id,
-            }
-            try:
-                await self._deliver_audio(header, wav)
-                sentences = 1
-            except Exception as exc:
-                log.warning("voice goodbye delivery failed: %s", exc)
-                await self._error(f"could not send audio: {exc}")
+            if not self._muted:
+                self.metrics["tts_ms"] = _ms(t0)
+                self.metrics["first_tts_ms"] = _ms(t0)
+                self.metrics["first_audio_ms"] = _ms(started)
+                self._audio_started = True
+                await self.set_state("speaking")
+                header = {
+                    "type": "audio",
+                    "format": "wav",
+                    "sentence_index": 0,
+                    "text": farewell.reply,
+                    "session_id": self.session_id,
+                }
+                try:
+                    if not self._muted:
+                        await self._deliver_audio(header, wav)
+                        sentences = 1
+                except Exception as exc:
+                    log.warning("voice goodbye delivery failed: %s", exc)
+                    await self._error(f"could not send audio: {exc}")
         await self.send({"type": "done", "content": farewell.reply, "session_id": self.session_id})
         self.metrics["total_ms"] = _ms(started)
-        self._audio_end_sent = True
-        await self.send(
-            {"type": "audio_end", "session_id": self.session_id, "sentences": sentences, "metrics": dict(self.metrics)}
-        )
+        if not self._audio_end_sent:
+            self._audio_end_sent = True
+            await self.send(
+                {"type": "audio_end", "session_id": self.session_id, "sentences": sentences, "metrics": dict(self.metrics)}
+            )
         await self.send(
             {
                 "type": "ended",

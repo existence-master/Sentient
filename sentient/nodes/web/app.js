@@ -451,7 +451,7 @@
   const voice = {
     ws: null, ready: null, sessionId: null, state: "idle", micOn: false, handsFree: false,
     stream: null, ctx: null, nodes: [], chunks: [], chunkLen: 0, pendingAudio: false, idleTimer: null, approvalId: null,
-    starting: null, pressHeld: false,
+    starting: null, pressHeld: false, micGen: 0,
 
     open() {
       if (this.ws && this.ws.readyState <= 1 && this.ready) return this.ready;
@@ -473,7 +473,7 @@
           if (this.ws === ws) {
             this.ws = null;
             this.ready = null;
-            if (this.micOn) this.stopMic(false);
+            this.stopMic(false);
             if (translation.on && !translation.remote) translation.show(false);
             setTalk("idle");
             // 4401 here means the voice socket refused the node token: either this device was
@@ -532,21 +532,23 @@
     },
 
     async _startMic() {
+      const gen = ++this.micGen;
       await this.open();
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      if (gen !== this.micGen || !this.ws || this.ws.readyState !== 1) return;
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
-      // The prompt can take seconds on a phone; the socket may be gone by the time it resolves.
-      if (!this.ws || this.ws.readyState !== 1) {
-        this.stream.getTracks().forEach((t) => t.stop());
-        this.stream = null;
+      // The prompt can take seconds on a phone; the socket may be gone or the session ended by the time it resolves.
+      if (gen !== this.micGen || !this.ws || this.ws.readyState !== 1) {
+        stream.getTracks().forEach((t) => t.stop());
         return;
       }
+      this.stream = stream;
       const AC = window.AudioContext || window.webkitAudioContext;
       try { this.ctx = new AC({ sampleRate: TARGET_RATE }); } catch { this.ctx = new AC(); }
       const ctx = this.ctx;
       const rate = ctx.sampleRate;
-      const src = ctx.createMediaStreamSource(this.stream);
+      const src = ctx.createMediaStreamSource(stream);
       const mute = ctx.createGain();
       mute.gain.value = 0;
       mute.connect(ctx.destination);
@@ -561,6 +563,14 @@
       if (ctx.audioWorklet && window.AudioWorkletNode) {
         const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
         await ctx.audioWorklet.addModule(url);
+        if (gen !== this.micGen || !this.ws || this.ws.readyState !== 1) {
+          try { src.disconnect(); mute.disconnect(); } catch { /* ignore */ }
+          stream.getTracks().forEach((t) => t.stop());
+          if (this.stream === stream) this.stream = null;
+          if (this.ctx === ctx) this.ctx = null;
+          ctx.close().catch(() => {});
+          return;
+        }
         tap = new AudioWorkletNode(ctx, "pcm-tap");
         tap.port.onmessage = (e) => push(e.data);
       } else {
@@ -589,6 +599,7 @@
     },
 
     stopMic(endUtterance) {
+      this.micGen += 1;
       if (!this.micOn) return;
       this.flush();
       this.micOn = false;
