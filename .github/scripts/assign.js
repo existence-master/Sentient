@@ -17,10 +17,10 @@ const MESSAGES = {
   failed: 'Sorry, I could not assign you. A maintainer will take a look.',
 };
 
-/** Returns "assign", "unassign" or null. The whole comment must be the command. */
+/** Returns "assign", "unassign" or null. It must be alone on the first line; a note may follow. */
 function parseCommand(body) {
   // Git Bash on Windows turns "/assign" into "C:/Program Files/Git/assign" before gh sends it
-  const text = String(body || '').trim().replace(/^C:\/Program Files\/Git(?=\/)/, '');
+  const text = String(body || '').trim().split(/\r?\n/)[0].trim().replace(/^C:\/Program Files\/Git(?=\/)/, '');
   if (text === '/assign') return 'assign';
   if (text === '/unassign') return 'unassign';
   return null;
