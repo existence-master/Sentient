@@ -78,7 +78,6 @@ def test_covers_every_kokoro_language():
         ("were done", "we're done"),
         ("We are done.", "we are done"),
         ("Alright, we're done, thanks.", "we're done"),
-        ("I'm done.", "i'm done"),
         ("End conversation.", "end conversation"),
         ("See you later.", "see you later"),
         ("Talk to you later!", "talk to you later"),
@@ -366,3 +365,19 @@ def test_end_phrase_interrupt_suppresses_goodbye_audio_and_duplicate_audio_end(v
     assert closed["reason"] == "end_phrase"
     assert client.core.voice.sessions == set()
 
+@pytest.mark.parametrize(
+    ("text", "language"),
+    [
+        ("I'm done.", "en"),
+        ("I am done", "en"),
+        ("Ok, I'm done!", "en"),
+        ("ya terminé", "es"),
+        ("ya termine", "es"),
+        ("j'ai fini", "fr"),
+        ("ho finito", "it"),
+        ("terminei", "pt"),
+        ("हो गया", "hi"),
+    ],
+)
+def test_first_person_done_phrases_do_not_end(text: str, language: str) -> None:
+    assert match_end_phrase(text, lang=language) is None
