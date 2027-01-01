@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS fact_sources (
     fact_id    INTEGER NOT NULL REFERENCES facts(id) ON DELETE CASCADE,
     source     TEXT NOT NULL,
     linked_at  TEXT NOT NULL,
-    merged_from INTEGER,                  -- the fact whose merge brought this link (#353): undoing that merge removes it
+    merged_from INTEGER,                  -- the fact whose merge brought this link (#353, #181): undoing that merge removes it
     ref        TEXT,                      -- JSON: exactly where this source said it (#152), as facts.source_ref
     PRIMARY KEY (fact_id, source)
 );

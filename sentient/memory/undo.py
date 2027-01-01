@@ -22,6 +22,10 @@ if TYPE_CHECKING:
     from sentient.memory.facts import FactMemory
 
 
+def _ids(r: Any) -> set[int]:
+    return {int(r["fact_id"]), *(int(i) for i in json.loads(r["others"]))}
+
+
 def _over(expires_at: str | None) -> bool:
     return bool(expires_at) and str(expires_at) <= now_iso()
 
@@ -65,7 +69,7 @@ class DreamChanges:
     async def forget(self, fid: int, content: str | None) -> None:
         """A memory is being deleted: so is every change that holds it, or a memory folded into it. Its words leave the
         other changes too, where they are kept as what a memory said before."""
-        rows = await self.store.fetchall("SELECT id, kind, fact_id, others, before FROM dream_changes")
+        rows = await self.store.fetchall("SELECT id, kind, fact_id, others, before, after FROM dream_changes")
         if not rows:
             return
         folded = [(int(r["fact_id"]), {int(i) for i in json.loads(r["others"])}) for r in rows if r["kind"] == "merged"]
@@ -78,29 +82,45 @@ class DreamChanges:
             if gone & {int(r["fact_id"]), *(int(i) for i in json.loads(r["others"]))}:
                 await self.store.execute("DELETE FROM dream_changes WHERE id = ?", (r["id"],))
                 continue
-            before = json.loads(r["before"])
-            said = [x for x in [before, *before.get("facts", [])] if content and x.get("previous_content") == content]
-            for x in said:
-                x["previous_content"] = None
-            if said:
-                await self.store.execute("UPDATE dream_changes SET before = ? WHERE id = ?", (json.dumps(before), r["id"]))
+            for column in ("before", "after"):
+                was = json.loads(r[column] or "{}")
+                said = [x for x in [was, *was.get("facts", [])] if content and x.get("previous_content") == content]
+                for x in said:
+                    x["previous_content"] = None
+                if said:
+                    await self.store.execute(f"UPDATE dream_changes SET {column} = ? WHERE id = ?", (json.dumps(was), r["id"]))
+
+    async def _drop(self, ids: list[int]) -> None:
+        """Remove changes, and the earlier ones their merges stand on: those can't be undone any more, and without the
+        later one nobody could tell that they hold words of the memory everything ended up in."""
+        rows = await self.store.fetchall("SELECT id, kind, fact_id, others, undone_at FROM dream_changes ORDER BY id DESC")
+        gone = set(ids)
+        for x in rows:  # newest first, so what is dropped here is looked at in its turn
+            if x["id"] in gone and x["kind"] == "merged" and not x["undone_at"]:
+                folded = {int(i) for i in json.loads(x["others"])}
+                gone |= {y["id"] for y in rows if y["id"] < x["id"] and _ids(y) & (_ids(x) if y["kind"] == "merged" else folded)}
+        for i in gone:
+            await self.store.execute("DELETE FROM dream_changes WHERE id = ?", (i,))
 
     async def forget_source(self, source: str) -> None:
         """A source is being forgotten: merges that kept a copy of something it said go."""
-        for r in await self.store.fetchall("SELECT id, before FROM dream_changes WHERE kind = 'merged'"):
-            before = json.loads(r["before"])
-            if any(x.get("source") == source for x in [*before["facts"], *before["sources"]]):
-                await self.store.execute("DELETE FROM dream_changes WHERE id = ?", (r["id"],))
+        async with self.mem.changing:
+            held = []
+            for r in await self.store.fetchall("SELECT id, before FROM dream_changes WHERE kind = 'merged'"):
+                before = json.loads(r["before"])
+                if any(x.get("source") == source for x in [*before["facts"], *before["sources"]]):
+                    held.append(r["id"])
+            await self._drop(held)
 
     async def prune(self, days: int) -> None:
         now = datetime.now(UTC)
-        await self.store.execute(
-            "DELETE FROM dream_changes WHERE at < ? OR (after IS NULL AND at < ?)",  # the second: a crash halfway
+        old = await self.store.fetchall(
+            "SELECT id FROM dream_changes WHERE at < ? OR (after IS NULL AND at < ?)",  # the second: a crash halfway
             ((now - timedelta(days=days)).isoformat(), (now - timedelta(hours=1)).isoformat()),
         )
-        for r in await self.store.fetchall("SELECT id, before FROM dream_changes WHERE kind = 'merged'"):
-            if any(_over(f["expires_at"]) for f in json.loads(r["before"])["facts"]):
-                await self.store.execute("DELETE FROM dream_changes WHERE id = ?", (r["id"],))
+        ran_out = [r["id"] for r in await self.store.fetchall("SELECT id, before FROM dream_changes WHERE kind = 'merged'")
+                   if any(_over(f["expires_at"]) for f in json.loads(r["before"])["facts"])]
+        await self._drop([*(r["id"] for r in old), *ran_out])
 
     # ------------------------------------------------------------------ reading
     async def of(self, dream_ids: list[str]) -> dict[str, list[dict]]:
@@ -112,6 +132,7 @@ class DreamChanges:
             f"SELECT * FROM dream_changes WHERE after IS NOT NULL AND dream_id IN ({','.join('?' * len(dream_ids))})"
             " ORDER BY id", dream_ids,
         )
+        live = await self._live()
         for r in rows:
             others = [int(i) for i in json.loads(r["others"])]
             now = await self._now([int(r["fact_id"]), *others])
@@ -123,7 +144,7 @@ class DreamChanges:
             texts = [before.get(i) or (now.get(i) or {}).get("content") for i in others]
             if r["kind"] == "merged":  # a merge can keep the words of one it folded: only the others are news
                 texts = [t for t in (before.get(int(r["fact_id"])), *texts) if t != kept] or texts
-            reason = None if r["undone_at"] else self._blocked(r, now)
+            reason = None if r["undone_at"] else self._blocked(r, now, live)
             out[r["dream_id"]].append({
                 "id": int(r["id"]), "kind": r["kind"], "fact_id": int(r["fact_id"]), "text": kept,
                 "others": [t for t in texts if t], "undone_at": r["undone_at"],
@@ -135,16 +156,26 @@ class DreamChanges:
         rows = await self.store.fetchall(f"SELECT * FROM facts WHERE id IN ({','.join('?' * len(ids))})", ids)
         return {int(r["id"]): dict(r) for r in rows}
 
+    async def _live(self) -> list[Any]:
+        """The merges still in place: one can only be taken back when no later one stands on it."""
+        return await self.store.fetchall(
+            "SELECT id, kind, fact_id, others FROM dream_changes"
+            " WHERE undone_at IS NULL AND after IS NOT NULL AND kind IN ('merged', 'language')"
+        )
+
     @staticmethod
-    def _blocked(r: Any, now: dict[int, dict]) -> str | None:
+    def _blocked(r: Any, now: dict[int, dict], live: list[Any]) -> str | None:
         """Why this change can't be taken back: ``changed`` (the memory was edited, merged or deleted since) or
         ``expired`` (a short-term memory in it would have run out by now)."""
+        later = [x for x in live if x["id"] > r["id"] and x["kind"] == r["kind"]]
         kept = now.get(int(r["fact_id"]))
         others = [int(i) for i in json.loads(r["others"])]
         before = json.loads(r["before"])
         if r["kind"] == "language":  # the kept one was never changed, so only the copy matters
             copy = now.get(others[0])
-            if copy is None or copy["status"] != "merged":
+            if copy is None or copy["status"] != "merged" or copy["merged_into"] != r["fact_id"]:
+                return "changed"
+            if any(x["others"] == r["others"] for x in later):  # brought back since, and merged again
                 return "changed"
             return "expired" if _over(copy["expires_at"]) else None
         if kept is None or kept["status"] != "active" or kept["state"] != "current":
@@ -152,6 +183,8 @@ class DreamChanges:
         if r["kind"] == "merged":
             after = json.loads(r["after"])["facts"][0]
             if kept["content"] != after["content"] or any(i in now for i in others):
+                return "changed"
+            if any(kept["id"] in _ids(x) for x in later):  # a later one can keep the words as they are
                 return "changed"
             return "expired" if any(_over(f["expires_at"]) for f in before["facts"]) else None
         if r["kind"] == "contradiction":
@@ -166,12 +199,16 @@ class DreamChanges:
     # ------------------------------------------------------------------ undoing
     async def undo(self, change: int) -> str | None:
         """Take one change back. None when done, else why not (:meth:`_blocked`)."""
+        async with self.mem.changing:  # nothing is deleted between looking and putting copies back
+            return await self._undo(change)
+
+    async def _undo(self, change: int) -> str | None:
         r = await self.store.fetchone("SELECT * FROM dream_changes WHERE id = ? AND after IS NOT NULL", (change,))
         if r is None or r["undone_at"]:
             return "changed"
         fid, others = int(r["fact_id"]), [int(i) for i in json.loads(r["others"])]
         now = await self._now([fid, *others])
-        reason = self._blocked(r, now)
+        reason = self._blocked(r, now, await self._live())
         if reason is not None:
             return reason
         before = json.loads(r["before"])
@@ -210,8 +247,9 @@ class DreamChanges:
     async def _unfold(self, fid: int, before: dict, after: dict, now: dict) -> None:
         was = next(f for f in before["facts"] if int(f["id"]) == fid)
         back = [f for f in before["facts"] if int(f["id"]) != fid]
-        restored = ["content", "topics", "memory_type", "expires_at", "previous_content", "recall_count", "recall_keys",
-                    "updated_at"]
+        restored = ["content", "topics", "memory_type", "expires_at", "previous_content", "updated_at"]
+        if now["recall_count"] >= was["recall_count"]:  # fewer: it was promoted and that was undone, so it counts from zero
+            restored += ["recall_count", "recall_keys"]
         if now["confidence"] == after["facts"][0]["confidence"]:  # unless the user confirmed it since
             restored.append("confidence")
         todo: list[tuple[str, list]] = [(
@@ -219,7 +257,8 @@ class DreamChanges:
             [*(was.get(c) for c in restored), fid],
         )]
         own = {s["source"] for s in before["sources"] if int(s["fact_id"]) == fid}
-        todo += [("DELETE FROM fact_sources WHERE fact_id = ? AND source = ?", [fid, s["source"]])
+        # not one the memory was learned from again since: that link is its own now (``link_sources``)
+        todo += [("DELETE FROM fact_sources WHERE fact_id = ? AND source = ? AND merged_from IS NOT NULL", [fid, s["source"]])
                  for s in after["sources"] if s["source"] not in own]
         for table, rows in (("facts", back), ("fact_sources", [s for s in before["sources"] if int(s["fact_id"]) != fid])):
             todo += [(f"INSERT INTO {table}({', '.join(x)}) VALUES({', '.join('?' * len(x))})", list(x.values()))

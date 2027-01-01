@@ -96,6 +96,8 @@ function DreamEntry({ dream: d, defaultOpen }: { dream: Dream; defaultOpen: bool
   const chips = dreamStatChips(d.stats)
   const duration = d.finished_at ? (parseDate(d.finished_at)?.getTime() ?? 0) - (parseDate(d.started_at)?.getTime() ?? 0) : null
   const long = d.journal_md.length > 280
+  // a night that was cut short keeps what it had already done
+  const changes = d.changes?.length ? <DreamChanges dream={d} changes={d.changes} defaultOpen={defaultOpen} /> : null
 
   return (
     <motion.li layout="position" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="relative flex list-none gap-4">
@@ -154,9 +156,10 @@ function DreamEntry({ dream: d, defaultOpen }: { dream: Dream; defaultOpen: bool
             ) : (
               <p className="px-5 py-4 text-sm text-fg-subtle">Nothing needed tidying.</p>
             )}
-            {!!d.changes?.length && <DreamChanges dream={d} changes={d.changes} defaultOpen={defaultOpen} />}
+            {changes}
           </div>
         )}
+        {d.status === 'error' && changes && <div className="mt-2 rounded-2xl border border-border bg-surface [&>*]:border-t-0">{changes}</div>}
       </div>
     </motion.li>
   )

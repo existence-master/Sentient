@@ -287,15 +287,17 @@ class DreamingService(Service):
             if change_id is not None and not any(c["id"] == change_id for c in dream["changes"]):
                 return None
             undone, skipped = 0, []
-            for cid in wanted:
-                reason = await mem.dream_changes.undo(cid)
-                if reason is None:
-                    undone += 1
-                else:
-                    skipped.append({"id": cid, "reason": reason})
-            dream = await self.get(dream_id)
-        if undone:
-            self.app.bus.publish("dream.updated", dream)
+            try:
+                for cid in wanted:
+                    reason = await mem.dream_changes.undo(cid)
+                    if reason is None:
+                        undone += 1
+                    else:
+                        skipped.append({"id": cid, "reason": reason})
+            finally:  # what was taken back before one failed stays taken back, and the window shows it
+                dream = await self.get(dream_id)
+                if undone:
+                    self.app.bus.publish("dream.updated", dream)
         return {"dream": dream, "undone": undone, "skipped": skipped}
 
     # ------------------------------------------------------------------ running

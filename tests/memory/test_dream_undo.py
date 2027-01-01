@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -167,6 +168,139 @@ async def test_forgetting_a_source_takes_its_copies_too(app):
     await app.memory.purge_source("file:notes")
     assert ids["a"] in await rows(app) and "coffee" not in await logged(app)
     assert [c["kind"] for c in (await app.dreaming.get(dream["id"]))["changes"]] == ["contradiction", "promoted"]
+
+
+async def night(app) -> str:
+    """A dream to hang changes on."""
+    return (await app.dreaming.run())["id"]
+
+
+async def last(app) -> int:
+    return (await app.store.fetchone("SELECT MAX(id) AS id FROM dream_changes"))["id"]
+
+
+async def test_a_later_merge_that_keeps_the_words_comes_first(app):
+    mem = app.memory
+    text = "Maya drinks black coffee"
+    a, b, c = [await add_fact(mem, t) for t in (text, "Maya likes the sea", "Maya owns a boat")]
+    dream = await night(app)
+    await mem.merge_facts(a, text, [b], dream_id=dream)
+    first = await last(app)
+    await mem.merge_facts(a, text, [c], dream_id=dream)
+    second = await last(app)
+    assert await mem.dream_changes.undo(first) == "changed"
+    assert await mem.dream_changes.undo(second) is None and await mem.dream_changes.undo(first) is None
+    assert set(await rows(app)) == {a, b, c}
+
+
+async def test_a_copy_merged_again_belongs_to_the_later_night(app):
+    mem = app.memory
+    k, x, c = [await add_fact(mem, t) for t in ("Maya drinks tea", "Maya trinkt Tee", "Maya loves tea")]
+    dream = await night(app)
+    for keep in (c, k):  # into another memory, and into the same one again
+        await mem.merge_translation(k, x, dream_id=dream)
+        first = await last(app)
+        await mem.unmerge(x)
+        await mem.merge_translation(keep, x, dream_id=dream)
+        assert await mem.dream_changes.undo(first) == "changed"
+        assert (await rows(app))[x]["merged_into"] == keep
+        assert await mem.dream_changes.undo(await last(app)) is None
+
+
+async def test_a_source_learned_again_stays(app):
+    mem = app.memory
+    a, b = await add_fact(mem, "Maya drinks coffee"), await add_fact(mem, "Maya has coffee", source="file:notes")
+    await mem.link_sources(b, ["app:notion"])
+    await mem.merge_facts(a, "Maya drinks coffee", [b], dream_id=await night(app))
+    await mem.link_sources(a, ["file:notes"])  # the notes say it of this one too
+    assert await mem.dream_changes.undo(await last(app)) is None
+    assert "file:notes" in await mem.sources_of(a) and "app:notion" not in await mem.sources_of(a)
+    assert set(await mem.sources_of(b)) == {"file:notes", "app:notion"}
+
+
+async def test_a_promotion_taken_back_stays_back_when_its_merge_is(app):
+    mem = app.memory
+    a, b = [await add_fact(mem, t, memory_type="short-term") for t in ("Maya trains for a marathon", "Maya runs a marathon")]
+    dream = await night(app)
+    soon = (datetime.now(UTC) + timedelta(days=2)).isoformat()
+    await app.store.execute("UPDATE facts SET recall_count = 3, recall_keys = '[\"a\", \"b\"]', expires_at = ? WHERE id = ?", (soon, a))
+    await app.store.execute("UPDATE facts SET expires_at = ? WHERE id = ?", (soon, b))
+    await mem.merge_facts(a, "Maya trains for a marathon", [b], dream_id=dream)
+    await mem.promote_recalled(3, min_queries=2, dream_id=dream)
+    done = await app.dreaming.undo(dream)
+    assert done["undone"] == 2
+    now = (await rows(app))[a]
+    assert (now["memory_type"], now["recall_count"], now["recall_keys"]) == ("short-term", 0, "[]")
+
+
+async def test_deleted_words_leave_what_came_after_too(app):
+    mem = app.memory
+    x, k, b = [await add_fact(mem, t) for t in ("Maya lives in Pune", "Maya lives in Mumbai", "Maya is in Mumbai")]
+    dream = await night(app)
+    await mem.supersede(k, x, dream_id=dream)
+    await mem.merge_facts(k, "Maya lives in Mumbai", [b], dream_id=dream)
+    assert "Pune" in await logged(app)
+    await mem.erase(x)
+    assert "Pune" not in await logged(app) and "Mumbai" in await logged(app)
+
+
+async def test_a_merge_that_goes_takes_the_ones_under_it(app):
+    mem = app.memory
+    a, b, c, d = [await add_fact(mem, t) for t in ("Maya likes tea", "Maya enjoys tea", "Maya loves tea", "Maya owns a boat")]
+    dream = await night(app)
+    await mem.merge_facts(a, "Maya likes tea", [b], dream_id=dream)
+    await mem.merge_facts(c, "Maya loves tea", [a], dream_id=dream)
+    top = await last(app)
+    await mem.supersede(c, d, dream_id=dream)
+    await app.store.execute(
+        "UPDATE dream_changes SET before = json_set(before, '$.facts[0].expires_at', '2000-01-01T00:00:00+00:00') WHERE id = ?", (top,))
+    await mem.dream_changes.prune(30)
+    left = await logged(app)
+    assert "enjoys tea" not in left and "contradiction" in left
+
+
+async def test_a_memory_deleted_during_an_undo_stays_deleted(app, monkeypatch):
+    mem = app.memory
+    a, b = await add_fact(mem, "Maya likes tea"), await add_fact(mem, "Maya enjoys tea")
+    await mem.merge_facts(a, "Maya likes tea", [b], dream_id=await night(app))
+    embed, started, go = mem._embed, asyncio.Event(), asyncio.Event()
+
+    async def slow(texts):
+        started.set()
+        await go.wait()
+        return await embed(texts)
+
+    monkeypatch.setattr(mem, "_embed", slow)
+    undo = asyncio.create_task(mem.dream_changes.undo(await last(app)))
+    await started.wait()
+    erase = asyncio.create_task(mem.erase(a))
+    await asyncio.sleep(0.05)
+    assert not erase.done()  # it waits its turn, so the undo works with what it saw
+    go.set()
+    assert await undo is None and await erase
+    assert a not in await rows(app) and "likes tea" not in await logged(app)
+
+
+async def test_what_was_undone_before_a_failure_is_shown(app, monkeypatch):
+    await busy_night(app)
+    dream = await app.dreaming.run()
+    unsettle = app.memory.dream_changes._unsettle
+
+    async def broken(*_):
+        raise RuntimeError("no model")
+
+    monkeypatch.setattr(app.memory.dream_changes, "_unsettle", broken)
+    async with app.bus.subscribe() as q:
+        with pytest.raises(RuntimeError):
+            await app.dreaming.undo(dream["id"])
+        [event] = [e for e in drain(q) if e["type"] == "dream.updated"]
+    assert [bool(c["undone_at"]) for c in event["data"]["changes"]] == [False, False, True]
+    monkeypatch.setattr(app.memory.dream_changes, "_unsettle", unsettle)
+    assert (await app.dreaming.undo(dream["id"]))["undone"] == 2
+
+
+def test_word_order_never_makes_a_new_question():
+    assert question_key("क्या पढ़ रही है") == question_key("पढ़ रही है क्या") != question_key("पढ़ रही है")
 
 
 async def test_copies_go_after_a_while(app):

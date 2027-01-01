@@ -142,7 +142,7 @@ def keyword_tokens(text: str, limit: int | None = 10) -> list[str]:
 def question_key(query: str) -> str:
     """A short mark for a question, the same for the same words in another order (#181). Four letters are enough to
     count different questions and too few to tell what was asked."""
-    words = sorted(keyword_tokens(query, None)) or query.lower().split()
+    words = sorted(keyword_tokens(query, None) or set(query.lower().split()))
     return hashlib.sha256(" ".join(words).encode()).hexdigest()[:4]
 
 
@@ -1109,6 +1109,7 @@ class FactMemory:
         self.vec = VecTable(store, "facts_vec")
         self.episodic = EpisodicMemory(store, llm, config)
         self.dream_changes = DreamChanges(self)
+        self.changing = asyncio.Lock()  # deleting a memory and taking a dream's change back never overlap
         self._qcache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
         # set by the app: also scrub the words of erased memories from the workspace files and the user model's
         # caches (#152); called with an ``origins.Erased``: the texts that went, and which lines repeat them (#456)
@@ -1382,21 +1383,22 @@ class FactMemory:
         """Delete a fact, with the copies in other languages the tidy-up merged into it (#353) and what the dream diary
         kept of it to undo a night (#181). ``folded``: a dream merged it into another fact, so the diary keeps it."""
         await self.ensure_schema()
-        row = await self.store.fetchone("SELECT content FROM facts WHERE id = ?", (fid,))
-        if not folded:
-            await self.dream_changes.forget(fid, row["content"] if row else None)
-        await self.store.execute(
-            "DELETE FROM fact_sources WHERE fact_id = ?"
-            " OR fact_id IN (SELECT id FROM facts WHERE merged_into = ? AND status = 'merged')",
-            (fid, fid),
-        )
-        await self.store.execute("DELETE FROM facts WHERE merged_into = ? AND status = 'merged'", (fid,))
-        cur = await self.store.execute("DELETE FROM facts WHERE id = ?", (fid,))
-        await self.vec.delete(fid)
-        deleted = cur.rowcount > 0
-        if deleted and notify:
-            self.publish("DELETE", fid, row["content"] if row else None)
-        return deleted
+        async with self.changing:
+            row = await self.store.fetchone("SELECT content FROM facts WHERE id = ?", (fid,))
+            if not folded:
+                await self.dream_changes.forget(fid, row["content"] if row else None)
+            await self.store.execute(
+                "DELETE FROM fact_sources WHERE fact_id = ?"
+                " OR fact_id IN (SELECT id FROM facts WHERE merged_into = ? AND status = 'merged')",
+                (fid, fid),
+            )
+            await self.store.execute("DELETE FROM facts WHERE merged_into = ? AND status = 'merged'", (fid,))
+            cur = await self.store.execute("DELETE FROM facts WHERE id = ?", (fid,))
+            await self.vec.delete(fid)
+            deleted = cur.rowcount > 0
+            if deleted and notify:
+                self.publish("DELETE", fid, row["content"] if row else None)
+            return deleted
 
     async def erase(self, fid: int, *, notify: bool = False) -> bool:
         """Delete a memory the user (or a forget) took away, with everything derived from it (#152): its vector, its
@@ -1807,8 +1809,8 @@ class FactMemory:
         another source backs too loses this source and keeps the others. ``{deleted, unlinked}``; the deleted ids are
         added to ``gone``."""
         deleted = unlinked = 0
+        await self.dream_changes.forget_source(source)  # first: an undo can still bring one of its memories back until then
         facts = await self._from_source(source)
-        await self.dream_changes.forget_source(source)
         for fid in facts:
             row = await self.store.fetchone("SELECT source, status FROM facts WHERE id = ?", (fid,))
             if row is None:  # gone with the fact it was merged into
@@ -2776,7 +2778,12 @@ class FactMemory:
             )
         for i in ids[1:]:
             if i in rows:
-                await self.link_sources(keep_id, await self.sources_of(i))  # it backs the kept one now (#153)
+                had, gets = set(await self.sources_of(keep_id)), await self.sources_of(i)
+                await self.link_sources(keep_id, gets)  # it backs the kept one now (#153)
+                for src in set(gets) - had:  # until it is learned there too, undoing the merge takes it away again (#181)
+                    await self.store.execute(
+                        "UPDATE fact_sources SET merged_from = ? WHERE fact_id = ? AND source = ?", (i, keep_id, src)
+                    )
                 if await self.forget(i, folded=True):
                     self.publish("DELETE", i, rows[i]["content"], reason="merged", merged_into=keep_id)
         await self.dream_changes.done(change)
