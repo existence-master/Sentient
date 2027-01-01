@@ -3047,11 +3047,28 @@ class Agent:
         return [*offered, *self._allowed_here([n for n in SIGN_IN_TOOLS if n in visible], ctx)]
 
     def _unknown_tool(self, name: str, offered: Any) -> str:
-        """The refusal of a tool that isn't there. Small models call a skill by its name as if it were one."""
+        """The refusal of a tool that isn't there. Small models call a skill by its name as if it were one, or the app a
+        plan names ("files"), or turn a name around ("read_file"), and say the same again until they hear what to call."""
         reads = self.skills is not None and (offered is None or "skill_view" in offered)
         skill = self.skills.get(name.strip().lower().replace("_", "-")) if reads else None
-        hint = f'. "{skill.name}" is a skill: call skill_view with name "{skill.name}", then do what it says' if skill else ""
+        hint = f'. "{skill.name}" is a skill: call skill_view with name "{skill.name}", then do what it says' if skill else self._meant(name, offered)
         return f"unknown tool {name}{hint}"  # the start is how others tell it from a tool that was removed (tools/rules.py)
+
+    def _meant(self, name: str, offered: Any) -> str:
+        """What to call instead of ``name``, out of the tools this turn was offered. "" when that isn't certain."""
+        def words(text: str) -> list[str]:
+            return re.findall(r"[a-z0-9]+", text.lower())
+
+        said = words(name)
+        if not said or self.registry.get(name) is not None:  # a real tool that isn't for this turn: it stays closed
+            return ""
+        there = self.registry.offered(offered)
+        for p in self.registry.plugins():
+            if said in (words(p.id), words(p.display_name)):
+                names = [t.name for t in there if t.plugin == p.id][:12]
+                return f'. "{name}" is an app, not a tool. Its tools: {", ".join(names)}' if names else ""
+        same = [t.name for t in there if sorted(words(t.name)) == sorted(said)]
+        return f". Did you mean {same[0]}?" if len(same) == 1 else ""
 
     async def _run_tool(self, tc: ToolCall, ctx: ToolContext) -> tuple[Any, bool, int]:
         tool = self.registry.get(tc.name)
