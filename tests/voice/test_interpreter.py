@@ -8,6 +8,7 @@ import httpx
 import pytest
 import respx
 
+from sentient.app import SentientApp
 from sentient.speech import engines
 from sentient.voice import interpreter
 from sentient.voice.interpreter import (
@@ -19,6 +20,7 @@ from sentient.voice.interpreter import (
     make_pair,
     voice_for,
 )
+from sentient.voice.session import VoiceSession
 from sentient.voice.stt import DeepgramSTT, ElevenLabsSTT, OpenAISTT
 from tests.conftest import FakeProvider
 from tests.nodes.conftest import hello, pair_device
@@ -380,6 +382,31 @@ def test_a_stop_never_parts_a_header_from_its_sound(voice_client, translating):
         got = collect_until(ws, lambda m: m.get("type") == "audio_end")
         at = next(n for n, m in enumerate(got) if isinstance(m, dict) and m["type"] == "audio")
         assert isinstance(got[at + 1], bytes) and got[-1]["interrupted"]
+
+
+async def test_a_stop_while_sending_never_keeps_the_others_waiting(config, isolated_home):
+    """Shutdown cancels also what hasn't begun yet, and what was stopped while it waited isn't sent afterwards."""
+    core = SentientApp(config, llm=FakeProvider(), db_path=isolated_home / "voice.db", enable_background=False)
+    sent = []
+
+    async def send(x):
+        sent.append(x)
+
+    session = VoiceSession(core.voice, send, send)
+    task = asyncio.ensure_future(session._send_frames({"n": 1}, [b"one"]))
+    await asyncio.sleep(0)  # it made the inner one, which hasn't run
+    for inner in list(session._side):
+        inner.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert sent == [] and not session._send_lock.locked()
+
+    async with session._send_lock:
+        waiting = asyncio.ensure_future(session._send_frames({"n": 2}, [b"two"]))
+        await asyncio.sleep(0.01)
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+    await asyncio.wait_for(session._send_frames({"n": 3}, [b"three"]), 2)
+    assert sent == [{"n": 3}, b"three"]
 
 
 async def test_only_a_model_on_this_computer_is_loaded_early():

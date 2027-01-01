@@ -212,20 +212,25 @@ class VoiceSession:
         way the frames follow, also when the turn is cancelled in between."""
         if self.closed:
             return
-        await self._send_lock.acquire()
+        stopped = False
 
         async def both() -> None:
-            try:
-                await self._send_json(header)
-                for frame in frames:
-                    await self._send_bytes(frame)
-            except Exception as exc:
-                log.debug("voice audio send failed: %s", exc)
-                self.closed = True
-            finally:
-                self._send_lock.release()
+            async with self._send_lock:
+                if stopped or self.closed:  # while it waited for its turn to send
+                    return
+                try:
+                    await self._send_json(header)
+                    for frame in frames:
+                        await self._send_bytes(frame)
+                except Exception as exc:
+                    log.debug("voice audio send failed: %s", exc)
+                    self.closed = True
 
-        await asyncio.shield(self._spawn(both()))
+        try:
+            await asyncio.shield(self._spawn(both()))
+        except asyncio.CancelledError:
+            stopped = True
+            raise
 
     def _wav_to_output(self, wav: bytes) -> bytes:
         pcm, sr = wav_to_pcm16(wav)
