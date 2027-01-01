@@ -211,6 +211,17 @@ async def test_a_memory_that_was_over_before_keeps_no_line(app):
     assert second(said)
 
 
+async def test_a_time_set_to_before_the_last_cleanup_is_cleaned_up_too(app):
+    said = "Dad's flight AI101 lands in Pune on Friday."
+    fid = await add_fact(app.memory, said)
+    cleaned = datetime.now(UTC)
+    later = (cleaned + timedelta(hours=1)).isoformat()
+    assert await app.memory.over_since(cleaned.isoformat(), later) is None
+    await app.memory.set_act_until(fid, (cleaned - timedelta(days=2)).isoformat())
+    assert (await app.memory.over_since(cleaned.isoformat(), later))(said)
+    assert await app.memory.over_since(later, (cleaned + timedelta(hours=2)).isoformat()) is None  # only once
+
+
 async def test_files_and_imports_get_none(app):
     for source in ("file:trip.pdf", "import:chatgpt"):
         fid = await add_fact(app.memory, "The flight lands on Friday.", source=source)

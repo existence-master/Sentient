@@ -1587,8 +1587,10 @@ class FactMemory:
     async def over_since(self, since: str, now: str) -> origins.Erased | None:
         """What the memories say whose time to act on them passed in between (#651), for the files that go into every
         prompt: a line there can't say that it is over. None when there are none."""
-        over = await self.store.fetchall(f"SELECT id, content, act_until FROM facts WHERE {IN_USE} AND act_until <= ?", (now,))
-        new = [r["content"] for r in over if r["act_until"] > since]
+        over = await self.store.fetchall(
+            f"SELECT id, content, act_until, updated_at FROM facts WHERE {IN_USE} AND act_until <= ?", (now,))
+        # also one whose time was set since then, to a time before it: it was never cleaned up
+        new = [r["content"] for r in over if r["act_until"] > since or r["updated_at"] > since]
         # one that was over before keeps no line in either
         return await self._erased(new, [int(r["id"]) for r in over]) if new else None
 
