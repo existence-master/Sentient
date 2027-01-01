@@ -63,6 +63,7 @@ WORKING_NOTE = ("Nothing is known yet. Say in one or two sentences what is being
 # a helper going round in circles has usually found something, and a stop would lose it
 REPORT_NOW = ("{name} keeps giving the same result, so don't call it like that again. Write your report now from what you "
               "have found, and say plainly what you could not find out.")
+NO_REPORT = "It ended without saying what it found."
 UpdateFn = Callable[[str, str], Any]  # (subagent_id, message)
 
 SUBAGENT_SYSTEM = """You are a subagent of {assistant}, the personal assistant of {user}. The main assistant gave you one goal. \
@@ -722,6 +723,8 @@ class SubagentManager(Service):
                 status, error = "error", result.error
             elif result.hit_step_limit:
                 status, error = "error", out_of_steps
+            elif not result.text.strip() and not job.files:  # asked for its report and still silent: not a result
+                status, error = "error", NO_REPORT
         except TimeoutError:
             status, error = "error", f"Stopped after {cfg.timeout_minutes} minutes without finishing."
         except asyncio.CancelledError:

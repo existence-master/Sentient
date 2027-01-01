@@ -261,6 +261,16 @@ async def test_subagent_stops_on_repeated_calls_and_on_its_token_limit(config, i
     finally:
         await s.stop()
 
+    config.subagents.max_rounds = 4  # the report is its last step, and it says nothing: that is no result
+    llm = RecordingProvider(replies=[*(read("gone.txt", i) for i in range(3)), ""])
+    s = await start(config, isolated_home, llm, "silent")
+    try:
+        res = await s.subagents.delegate("Read my notes", tools=["file_read"])
+        assert res["status"] == "error" and res["error"] == "It ended without saying what it found."
+    finally:
+        await s.stop()
+    config.subagents.max_rounds = 24
+
     config.subagents.max_tokens = 1000
     llm = RecordingProvider(replies=[read(f"n{i}.txt", i) for i in range(6)], model="openai/gpt-test", tokens=600)
     s = await start(config, isolated_home, llm, "budget")

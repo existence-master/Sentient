@@ -20,9 +20,9 @@ PARTS = ["Find ways to get from Pune to Goa", "Find a place to stay in Goa"]
 class Helpers(FakeProvider):
     """Every helper answers about its own goal, in whatever order they run. ``hold`` names a goal that waits."""
 
-    def __init__(self, *args, hold: str = "", fail: str = "", **kw):
+    def __init__(self, *args, hold: str = "", fail: str = "", silent: str = "", **kw):
         super().__init__(*args, **kw)
-        self.hold, self.fail, self.gate, self.seen = hold, fail, asyncio.Event(), []
+        self.hold, self.fail, self.silent, self.gate, self.seen = hold, fail, silent, asyncio.Event(), []
         self.together = self.most = 0
 
     async def stream(self, role, messages, tools=None, *, model=None):
@@ -41,7 +41,7 @@ class Helpers(FakeProvider):
                 await self.gate.wait()
             if self.fail and self.fail in part:
                 raise RuntimeError("the site is down")
-            self.replies = [f"Report on: {part}"]
+            self.replies = [""] if self.silent and self.silent in part else [f"Report on: {part}"]
             async for chunk in super().stream(role, messages, tools, model=model):
                 yield chunk
         finally:
@@ -186,6 +186,17 @@ async def test_a_part_that_fails_is_named_and_the_rest_still_counts(config, isol
         assert f"Report on: {PARTS[0]}" in out["summary"] and f"### {PARTS[1]}" in out["summary"]
         asked = llm.text_calls[-1]["messages"][1]["content"]
         assert "THIS PART FAILED: " in asked and "the site is down" in asked
+    finally:
+        await app.stop()
+
+
+async def test_a_part_that_comes_back_empty_is_not_finished(config, isolated_home):
+    llm = Helpers(silent="stay", json_replies=[{"parts": PARTS}])
+    llm.text_replies = ["Take the train."]
+    app = await start(config, isolated_home, llm)
+    try:
+        answer = await app.subagents.coordinate("Plan a weekend in Goa")
+        assert "**Not finished" in answer["summary"] and f"- {PARTS[1]}" in answer["summary"]
     finally:
         await app.stop()
 
