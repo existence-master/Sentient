@@ -59,6 +59,7 @@ from sentient.agent import incognito as incognito_outputs
 from sentient.agent import undo as undo_rules
 from sentient.agent.approvals import ApprovalBroker
 from sentient.agent.chat_rules import WAIT_S, pending_asks, standing_text
+from sentient.agent.patience import Patience
 from sentient.agent.prompt import build_system_prompt, frame_api_request, mark_outside
 from sentient.agent.sources import AnswerSources
 from sentient.agent.toolselect import ToolSelector, is_local_model, tools_of_last_turn
@@ -1093,6 +1094,7 @@ class Agent:
         stop: Callable[[], bool] | None = None,
         budget: Budget | None = None,
         repeat_nudge: bool = False,
+        patience: Patience | None = None,
         fallback: bool = False,
         interrupt: Callable[[], bool] | None = None,
         skill_tools: bool = False,
@@ -1117,6 +1119,7 @@ class Agent:
 
         Loop breaker (``tools.repeated_call_limit``): when the same tool with the same arguments gets
         the same result that many times, the loop ends with ``result.stopped_by_repeat`` (and ``error``).
+        ``patience`` (task runs, background helpers): a model that can't be reached is waited for, not an error.
         With ``repeat_nudge`` (chat) the model is first told once to try something else, and a stop ends
         the turn with a plain reply instead of an error. Yields everything except ``Done``.
 
@@ -1219,6 +1222,14 @@ class Agent:
                                         cost_usd=getattr(chunk, "cost", None),
                                     )
             except ProviderError as exc:
+                if patience is not None:  # the same call again, as if never made (#669)
+                    if budget is not None:
+                        budget.steps -= 1  # before the wait: the run is saved, and may be stopped, in the middle of it
+                    if await patience.helps(exc):
+                        round_no -= 1
+                        continue
+                    if budget is not None:
+                        budget.steps += 1
                 if tools and not tools_disabled and not text_acc and not think_acc and is_tool_format_error(exc):
                     # degrade instead of failing the whole turn: answer without tools
                     log.warning("model rejected tool calling (%s); retrying without tools", exc)
@@ -1243,6 +1254,8 @@ class Agent:
                 result.error = str(exc)
                 yield Error(message=str(exc), recoverable=False, code=getattr(exc, "code", None), **ev)
                 return
+            if patience is not None:
+                await patience.answered()
             result.thinking += think_acc
             ctx.result_limit = result.tool_result_limit  # a tool returning a part sizes it to fit (#336)
             if call_nudge is not None and messages and messages[-1] is call_nudge:

@@ -42,6 +42,7 @@ from sentient.agent.loop import (
     browser_click_history,
     history_to_openai,
 )
+from sentient.agent.patience import Patience
 from sentient.llm.events import Error, TextDelta, ToolCallEvent, ToolResultEvent
 from sentient.llm.jobs import detached
 from sentient.services import Service, cancel_tasks
@@ -626,12 +627,26 @@ class SubagentManager(Service):
                 budget = Budget(max_tokens=cfg.max_tokens, max_cost_usd=cfg.max_cost_usd,
                                 tokens=job.tokens, cost_usd=job.cost_usd, steps=job.steps)
                 narration = ""
-                async with asyncio.timeout(cfg.timeout_minutes * 60):
+
+                async def waited(seconds: float) -> None:
+                    nonlocal narration
+                    narration = ""  # what was cut off is written again
+                    if (at := clock.when()) is not None:
+                        clock.reschedule(at + seconds)
+
+                async def tell(text: str) -> None:
+                    note({"type": "info", "content": text}, text)
+                    await self._save(sub_id, job, ctx, result, budget, before)
+
+                # nobody waits for a background helper, so it can wait for the internet or its model (#669). A reply or
+                # a run that waits for one hears that it failed, and the run then waits by itself
+                hours = self.app.config.tasks.wait_for_model_hours if job.background else 0
+                async with asyncio.timeout(cfg.timeout_minutes * 60) as clock:
                     async for event in agent.run_loop(
                         job.messages, ctx, result=result, role=cfg.role, model=model, tool_names=names,
                         max_rounds=cfg.max_rounds - job.steps,
                         use_approvals=False, policy=self.policy(job.session_id), source="subagent",
-                        budget=budget,
+                        budget=budget, patience=Patience(hours * 3600.0, tell, waited),
                     ):
                         if isinstance(event, TextDelta):
                             narration += event.text

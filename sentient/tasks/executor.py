@@ -37,6 +37,7 @@ from sentient.agent.loop import (
     browser_click_history,
     history_to_openai,
 )
+from sentient.agent.patience import Patience
 from sentient.agent.second_look import BRIEF_FROM_KEY, TASK_REQUEST_KEY
 from sentient.agent.sources import AnswerSources
 from sentient.llm.events import TextDelta, ThinkingDelta, ToolCallEvent, ToolResultEvent, Usage
@@ -428,6 +429,20 @@ async def execute_single(
             beat["at"] = time.monotonic()
             await svc.heartbeat(task_id, run_id)
 
+    async def waited(seconds: float) -> None:
+        """The run stood still for the internet or its model (#669): none of its clocks count that."""
+        nonlocal started
+        mapper.text = mapper.thought = ""  # what the model wrote before it was cut off: it writes that again
+        started += seconds
+        assert budget.deadline is not None
+        budget.deadline += seconds
+        if (at := hard.when()) is not None:
+            hard.reschedule(at + seconds)
+        await alive(None)
+
+    async def tell(text: str) -> None:
+        await svc.progress(task_id, run_id, {"type": "info", "content": text})
+
     try:
         async with hard, stall:
             plan = run.get("plan") or task.get("plan") or []
@@ -515,6 +530,9 @@ async def execute_single(
             checked = (run.get("trigger_data") or {}).get("script_result")
             if checked is not None:  # a check script started this run: what it found is part of an answer (#322)
                 result.findings.append(("check_script", "The check", checked))
+            patience = Patience(
+                cfg.wait_for_model_hours * 3600.0, tell, waited, stop=lambda: svc.holding(run_id)  # Pause still works
+            )
             for attempt in range(MAX_CONTINUE_NUDGES + 1):
                 rounds = int(limit["steps"]) - budget.steps
                 if rounds <= 0:  # every step of this run is used
@@ -535,6 +553,7 @@ async def execute_single(
                     ),
                     budget=budget,
                     interrupt=lambda: svc.holding(run_id),  # the task was paused: stop at the next safe point (#408)
+                    patience=patience,
                 ):
                     await alive(event)
                     await mapper.handle(event, messages)
