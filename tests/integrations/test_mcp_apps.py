@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from sentient import cards
 from sentient.agent import rewind
 from sentient.app import SentientApp
 from tests.conftest import FakeProvider, tool_call
@@ -30,7 +31,12 @@ async def app(config, isolated_home, keychain):
         await app.stop()
 
 
-async def test_a_page_and_what_it_may_call(app):
+async def test_a_page_and_what_it_may_call(app, monkeypatch):
+    async def ips(host):
+        assert host == "api.trains.example"
+        return ["93.184.215.14"]
+
+    monkeypatch.setattr(cards, "_ips", ips)
     mcp = app.integrations.mcp
     server = mcp.list()[0]
     # what only the page uses is not offered to the model

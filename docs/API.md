@@ -4542,7 +4542,8 @@ Small pages in the chat: ones the assistant writes (`show_card`) and the pages M
   token, because it holds nothing. Its headers give it an origin of its own (`sandbox allow-scripts allow-forms`), no
   network, no forms that send, no WebRTC (`Connection-Allowlist`; Chromium has no other rule for it). `connect` and `resources` open single web addresses (`https:`, for `connect`
   also `wss:`) for an MCP App that asks for them; an address on this computer or the home network, or one that is not a
-  plain host, is left out. The page posts `{sentientFrame: "ready"}` to the window, takes `{sentientPage: html}` once and
+  plain host, is left out. For an app's page Sentient also looks the names up, and leaves out one that leads to such an
+  address, or nowhere, at that moment (`*.example.com` has no single name to look up). The page posts `{sentientFrame: "ready"}` to the window, takes `{sentientPage: html}` once and
   becomes that page. No frame can go to another address. After a load, or `{sentientFrame: "leaving"}`, the window
   asks `{sentientPing: true}` a few times and closes a frame that stops answering `{sentientFrame: "here"}`.
 - **`show_card(title, html)`** (plugin `cards`, risk `read`, internal): only in a chat in the window, at most 200,000
@@ -4566,8 +4567,9 @@ Small pages in the chat: ones the assistant writes (`show_card`) and the pages M
   when it says more than the text. Kept with its message (up to 5
   million characters), copied when the chat is continued in a new one, and forgotten with it. 404 when it wasn't kept; the page then gets the stored result.
 - `POST /api/mcp-apps/{tool_name}/call` `{name, arguments}` → the MCP result. `name` is the server's own name of a tool.
-  Only tools of the same server with the risk `read`; 403 for the rest, for tools that are off or set to never, and for
-  tools Sentient asks about first (an "ask" rule, or approvals mode "always" without an "allow" rule on the tool).
+  404 when the server has no such tool, when its page may not use it, or when the app isn't connected. 403 for a tool
+  with another risk than `read`, one that is off or set to never, and one Sentient asks about first: an "ask" or "only if
+  I asked" rule, or approvals mode "always" without an "allow" rule (on the tool, or on its server).
 - The window answers `ui/initialize`, `ping`, `tools/call`, `ui/open-link` (the user sees the whole address and agrees
   first) and `ui/request-display-mode` (always `inline`), and sends the tool's input, result and changes of the look. It
   refuses everything else, `ui/message` too: a page can't write in the chat.

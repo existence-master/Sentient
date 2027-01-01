@@ -29,7 +29,7 @@ export function McpApp({ tool }: { tool: ToolCallView }) {
   const ended = tool.status === 'done' || tool.status === 'error'
   // the chat keeps what the model read: shortened, without pictures. The page gets the server's own answer.
   const whole = useQuery({
-    queryKey: qk.integrations.mcpAppResult(sessionId, tool.callId),
+    queryKey: qk.integrations.mcpAppResult(sessionId, tool.name, tool.callId),
     queryFn: () => api.cards.appResult(tool.name, tool.callId, sessionId),
     enabled: !!page.data && ended,
     staleTime: Infinity,

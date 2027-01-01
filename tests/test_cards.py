@@ -105,6 +105,26 @@ async def test_an_error_before_the_result_is_stored_is_kept(app):
     assert (await stored(app))["errors_when_used"] == ["too early"]
 
 
+async def test_an_error_after_the_result_is_there_for_the_next_message(app, monkeypatch):
+    monkeypatch.setattr(cards, "EARLY_S", 60)
+    sid = await app.store.create_session(channel="desktop")
+    await app.store.add_message(sid, "tool", '{"shown": true}', tool_call_id="c9", name="show_card")
+    await asyncio.wait_for(app.cards.report(app.store, sid, "c9", ["button broke"]), 5)
+    assert (await stored(app))["errors_when_used"] == ["button broke"]
+
+
+async def test_a_name_that_leads_home_is_left_out(monkeypatch):
+    leads = {"api.example.com": ["93.184.215.14"], "router.example.com": ["93.184.215.14", "192.168.1.1"],
+             "me.example.com": ["::1"], "vpn.example.com": ["100.64.0.5"], "gone.example.com": []}
+
+    async def ips(host):
+        return leads[host]
+
+    monkeypatch.setattr(cards, "_ips", ips)
+    assert await cards.on_the_web([f"https://{h}" for h in leads] + ["https://*.example.com", "https://nas.local"]) == [
+        "https://api.example.com", "https://*.example.com"]
+
+
 async def test_a_report_can_come_before_its_call_waits(app):
     for errors in ([], ["broken"]):  # the user said yes: the window runs the card at once
         early = asyncio.create_task(app.cards.report(app.store, "s", "c1", errors))

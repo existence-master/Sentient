@@ -1125,8 +1125,8 @@ class MCPManager:
             meta = getattr(part, "meta", None)
             ui = meta.get("ui") if isinstance(meta, dict) and isinstance(meta.get("ui"), dict) else {}
             csp = ui.get("csp") if isinstance(ui.get("csp"), dict) else {}
-            return {"html": html, "server": conn.name, "connect": cards.domains(csp.get("connectDomains")),
-                    "resources": cards.domains(csp.get("resourceDomains")), "border": ui.get("prefersBorder") is not False}
+            return {"html": html, "server": conn.name, "connect": await cards.on_the_web(csp.get("connectDomains")),
+                    "resources": await cards.on_the_web(csp.get("resourceDomains")), "border": ui.get("prefersBorder") is not False}
         raise LookupError("The app didn't send a page Sentient can show.")
 
     async def app_call(self, tool_name: str, mcp_name: str, arguments: dict) -> dict:

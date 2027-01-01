@@ -8,10 +8,12 @@ the page to that frame; nothing in the frame's address or answer is private, so 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
 from collections.abc import Iterable
 from typing import Any
+from urllib.parse import urlsplit
 
 MAX_CARD_CHARS = 200_000
 REPORT_WAIT_S = 8.0
@@ -49,6 +51,27 @@ def domains(values: Any) -> list[str]:
     """The web addresses among ``values`` an app may use, as an app's own word can't be trusted."""
     out = [str(v).strip().rstrip("/").lower() for v in values or [] if isinstance(v, str)] if isinstance(values, Iterable) else []
     return list(dict.fromkeys(v for v in out if _DOMAIN.fullmatch(v) and not _LOCAL.search(v)))[:20]
+
+
+async def _ips(host: str) -> list[str]:
+    """Where a name leads now; nothing when it can't be found."""
+    try:
+        found = await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(host, None), 3)
+    except (OSError, UnicodeError, TimeoutError):
+        return []
+    return [str(i[4][0]) for i in found]
+
+
+async def on_the_web(values: Any) -> list[str]:
+    """:func:`domains` without the names that lead to this computer or the home network, or nowhere. ``*.example.com``
+    stays: there is no one name to look up."""
+    async def public(address: str) -> bool:
+        host = urlsplit(address).hostname or ""
+        ips = [] if host.startswith("*.") else await _ips(host)
+        return host.startswith("*.") or (bool(ips) and all(ipaddress.ip_address(ip.split("%")[0]).is_global for ip in ips))
+
+    kept = domains(values)
+    return [v for v, ok in zip(kept, await asyncio.gather(*map(public, kept)), strict=True) if ok]
 
 
 def frame_headers(connect: list[str], resources: list[str]) -> dict[str, str]:
@@ -98,18 +121,22 @@ class CardReports:
         if future is not None:
             future.set_result(errors)
             return
-        early = {"chat": session_id, "call": call_id, "errors": errors, "taken": False}
-        self._early.append(early)
-        try:
-            await asyncio.sleep(EARLY_S)
-            until = asyncio.get_running_loop().time() + LATE_S
-            while not early["taken"] and (row := await self._stored(store, session_id, call_id)) is None:
-                if asyncio.get_running_loop().time() > until:
-                    return
-                await asyncio.sleep(0.25)
-        finally:
-            self._early.remove(early)
-        if early["taken"] or not errors:
+        row = await self._stored(store, session_id, call_id) if session_id else None  # at once, for the next message
+        if row is None:
+            early = {"chat": session_id, "call": call_id, "errors": errors, "taken": False}
+            self._early.append(early)
+            try:
+                await asyncio.sleep(EARLY_S)
+                until = asyncio.get_running_loop().time() + LATE_S
+                while not early["taken"] and (row := await self._stored(store, session_id, call_id)) is None:
+                    if asyncio.get_running_loop().time() > until:
+                        return
+                    await asyncio.sleep(0.25)
+            finally:
+                self._early.remove(early)
+            if early["taken"]:
+                return
+        if not errors:
             return
         try:
             result = json.loads(row["content"] or "")

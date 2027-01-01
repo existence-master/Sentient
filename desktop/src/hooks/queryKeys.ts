@@ -58,7 +58,7 @@ export const qk = {
     mcpApps: ['mcp-app'] as const,
     mcpApp: (tool: string) => ['mcp-app', tool] as const,
     mcpAppResults: (sessionId?: string) => (sessionId ? ['mcp-app-result', sessionId] : ['mcp-app-result']) as readonly string[],
-    mcpAppResult: (sessionId: string | undefined, callId: string) => ['mcp-app-result', sessionId ?? '', callId] as const,
+    mcpAppResult: (sessionId: string | undefined, tool: string, callId: string) => ['mcp-app-result', sessionId ?? '', tool, callId] as const,
     feeds: ['integrations', 'feeds'] as const
   },
   hooks: ['hooks'] as const,

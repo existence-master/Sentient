@@ -339,6 +339,14 @@ class Store:
         """Replace a message's text. The keyword index follows (``messages_au``)."""
         await self.execute("UPDATE messages SET content = ? WHERE rowid = ?", (content, rowid))
 
+    async def used_call_ids(self, session_id: str, call_ids: list[str]) -> set[str]:
+        """Which of ``call_ids`` a call of this chat already has."""
+        rows = await self.fetchall(
+            "SELECT DISTINCT tool_call_id FROM messages WHERE session_id = ? AND role = 'tool'"
+            f" AND tool_call_id IN ({','.join('?' * len(call_ids))})", (session_id, *call_ids),
+        )
+        return {r["tool_call_id"] for r in rows}
+
     async def app_result(self, tool: str, call_id: str, session_id: str | None = None) -> dict | None:
         """What the server answered to one call of ``tool``."""
         row = await self.fetchone(
