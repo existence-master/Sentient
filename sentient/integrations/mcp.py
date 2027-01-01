@@ -29,13 +29,15 @@ import hashlib
 import ipaddress
 import json
 import logging
+import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
-from sentient import cards
+from sentient import cards, secrets
 from sentient.integrations import mcp_vet
 from sentient.integrations.base import IntegrationError, JsonSchemaTool
 from sentient.integrations.common import delete_secret, load_secret_json, store_secret_json
@@ -82,6 +84,118 @@ SIGN_IN_MESSAGES = {
     "headers": "The server didn't accept the saved headers. Change their values with the key button on the server.",
     "oauth": "Sign in to use this server.",
 }
+# A stdio server's stderr is drained through a pipe (see _ServerErrLog) so a saved key it prints
+# never reaches the log (#614). One line and one connection are both capped, so a chatty or broken
+# server can neither block on a full pipe nor flood the log.
+MAX_SERVER_LOG_LINE = 2000
+MAX_SERVER_LOG_TOTAL = 100_000
+MIN_REDACTED_VALUE = 8  # shorter env values are ordinary words, not keys (#561 uses the same floor)
+
+
+class _ServerErrLog:
+    """The ``errlog`` stream handed to ``stdio_client`` for one stdio server.
+
+    The MCP library passes this stream's file descriptor to the server process as its stderr, so it
+    must be a real pipe, not an in-memory stream. A daemon thread reads the other end line by line,
+    hides saved keys, and writes each line to the log with the server's name in front. Reading never
+    stops while the server runs, so the server cannot block on a full pipe; lines past the caps are
+    still read and thrown away.
+
+    The parent keeps the pipe's write end open for the life of the connection. ``close()`` runs after
+    the client context has stopped the server and writes an end mark that only this object knows: the
+    reader stops there. Waiting for the pipe's own end would not do, as a process the server started
+    and left running can hold stderr open for as long as it lives.
+    """
+
+    def __init__(self, name: str, env: dict) -> None:
+        self.name = name
+        # stderr is read a line at a time, so a saved value that ends in a newline or spans several
+        # lines (a pasted key, a PEM block) would never match whole. Hide the stripped value and
+        # each of its non-empty lines instead.
+        pieces = set()
+        for value in env.values():
+            text = str(value)
+            for piece in [text.strip(), *(line.strip() for line in text.splitlines())]:
+                if len(piece) >= MIN_REDACTED_VALUE:
+                    pieces.add(piece)
+        self._values = sorted(pieces)
+        self._read_fd, write_fd = os.pipe()
+        self.stream = os.fdopen(write_fd, "w", encoding="utf-8", errors="replace")
+        self._thread = threading.Thread(target=self._pump, name=f"mcp-errlog:{name}", daemon=True)
+        self._end = os.urandom(16).hex().encode() + b"\n"
+        self._written = 0
+        self._capped = False
+
+    def start(self) -> _ServerErrLog:
+        self._thread.start()
+        return self
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            self.stream.flush()
+            os.write(self.stream.fileno(), b"\n" + self._end)
+        with contextlib.suppress(OSError):
+            self.stream.close()
+        self._thread.join(timeout=2)
+
+    def _redact(self, line: str, *, truncated: bool = False) -> str:
+        """Every key in the line is found before any is hidden, and keys that overlap are hidden as one: hiding one
+        first would leave the rest of the other. ``truncated``: the line was cut while reading, so a key it ends in
+        the middle of goes too, with every key that reaches into it."""
+        spans = [m.span(1) for v in self._values for m in re.finditer(f"(?=({re.escape(v)}))", line)]
+        cut = max((n for v in self._values for n in range(1, len(v) + 1) if line.endswith(v[:n])), default=0) if truncated else 0
+        if cut:
+            spans.append((len(line) - cut, len(line)))
+        merged: list[list[int]] = []
+        for start, end in sorted(spans):
+            if merged and start < merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        if cut:
+            line = line[:merged.pop()[0]]
+        for start, end in reversed(merged):
+            line = f"{line[:start]}<secret>{line[end:]}"
+        # secrets.redact (#561) hides every key the engine has read; until it lands, the values this
+        # server was actually given are the ones it can print, so those are hidden above by exact match.
+        redact = getattr(secrets, "redact", None)
+        return redact(line) if callable(redact) else line
+
+    def _emit(self, line: str, *, truncated: bool = False) -> None:
+        line = self._redact(line.rstrip("\r\n"), truncated=truncated)
+        if not line.strip():
+            return
+        if truncated or len(line) > MAX_SERVER_LOG_LINE:
+            line = line[:MAX_SERVER_LOG_LINE] + "… [truncated]"
+        remaining = MAX_SERVER_LOG_TOTAL - self._written
+        if remaining <= 0:
+            if not self._capped:
+                self._capped = True
+                log.info("mcp server %s: further output is not logged (limit reached)", self.name)
+            return
+        line = line[:remaining]  # the last line is clipped so the total never passes the cap
+        self._written += len(line)
+        log.info("mcp server %s: %s", self.name, line)
+
+    def _pump(self) -> None:
+        limit = MAX_SERVER_LOG_LINE * 4  # bytes; a line longer than this is cut and the rest discarded
+        discarding = False
+        try:
+            with os.fdopen(self._read_fd, "rb") as stream:
+                while True:
+                    raw = stream.readline(limit + 1)
+                    if not raw or raw == self._end:
+                        break
+                    if discarding:
+                        discarding = not raw.endswith(b"\n")
+                        continue
+                    if len(raw) > limit and not raw.endswith(b"\n"):
+                        discarding = True
+                        self._emit(raw.decode("utf-8", "ignore"), truncated=True)  # half a character at the cut
+                    else:
+                        self._emit(raw.decode("utf-8", "replace"))
+        except (OSError, ValueError):  # the pipe went away with the server; nothing left to drain
+            pass
 
 
 def sanitize(value: str) -> str:
@@ -943,12 +1057,20 @@ class MCPManager:
             ):
                 yield client
             return
+        from mcp.client.stdio import stdio_client
+
         env = dict(spec.get("env") or {})
         env.update(load_secret_json(f"mcp:{name}") or {})
         params = StdioServerParameters(command=spec["command"], args=list(spec.get("args") or []), env=env or None)
-        async with Client(params, read_timeout_seconds=timeout, extensions=[_apps_extension()],
-                          **self._asks(name)) as client:
-            yield client
+        # errlog is ours, not the process stderr: what the server prints is filtered before it is
+        # logged, so a saved key in its own traceback stays out of the log (#614).
+        errlog = _ServerErrLog(name, env).start()
+        try:
+            async with Client(stdio_client(params, errlog=errlog.stream), read_timeout_seconds=timeout,
+                              extensions=[_apps_extension()], **self._asks(name)) as client:
+                yield client
+        finally:
+            await asyncio.to_thread(errlog.close)
 
     def _asks(self, name: str) -> dict[str, Any]:
         """A server may ask the user something during a tool call (#579): forms only, never a page to open."""
