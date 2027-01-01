@@ -208,9 +208,13 @@ class VoiceSession:
                 self.closed = True
 
     async def _send_frames(self, header: dict[str, Any], frames: list[bytes]) -> None:
+        """The client pairs each header with the frames after it. So they stay together, and once the header is on its
+        way the frames follow, also when the turn is cancelled in between."""
         if self.closed:
             return
-        async with self._send_lock:  # the header and its binary frames must stay adjacent
+        await self._send_lock.acquire()
+
+        async def both() -> None:
             try:
                 await self._send_json(header)
                 for frame in frames:
@@ -218,6 +222,10 @@ class VoiceSession:
             except Exception as exc:
                 log.debug("voice audio send failed: %s", exc)
                 self.closed = True
+            finally:
+                self._send_lock.release()
+
+        await asyncio.shield(self._spawn(both()))
 
     def _wav_to_output(self, wav: bytes) -> bytes:
         pcm, sr = wav_to_pcm16(wav)
@@ -940,9 +948,9 @@ class VoiceSession:
             if self._muted:
                 break
             await self.set_state("speaking")
-            await self._deliver_audio({"type": "audio", "format": "wav", "sentence_index": self._said, "text": sentence,
+            index, self._said, sent = self._said, self._said + 1, True  # before it goes out: a stop then ends it too
+            await self._deliver_audio({"type": "audio", "format": "wav", "sentence_index": index, "text": sentence,
                                        "language": code, "session_id": self.session_id}, wav)
-            self._said, sent = self._said + 1, True
         if sent and not self._muted:
             await self.send({"type": "audio_end", "session_id": self.session_id, "sentences": self._said})
 

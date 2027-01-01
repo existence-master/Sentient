@@ -352,6 +352,36 @@ def test_starting_ends_what_the_assistant_was_saying(voice_client):
         assert session._turn is None or session._turn.done()
 
 
+@pytest.mark.parametrize("translating", [True, False])
+def test_a_stop_never_parts_a_header_from_its_sound(voice_client, translating):
+    """The desktop pairs each frame with the oldest header it has, so a header alone would shift every later one."""
+    client = voice_client(replies=["The weather is fine."])
+    interpreted(client, [("One.", "en")], ["Uno."])
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        begin(ws)
+        session = next(iter(client.core.voice.sessions))
+        send, reached, go = session._send_bytes, asyncio.Event(), asyncio.Event()
+
+        async def slow(frame):
+            reached.set()
+            await go.wait()
+            await send(frame)
+
+        session._send_bytes = slow
+        if translating:
+            ws.send_json({"type": "translate", "languages": ["en", "es"]})
+            speak(ws)
+        else:
+            ws.send_json({"type": "text", "text": "How is the weather?"})
+        client.portal.call(reached.wait)
+        ws.send_json({"type": "translate", "off": True} if translating else {"type": "interrupt"})
+        client.portal.call(asyncio.sleep, 0.2)
+        client.portal.call(go.set)
+        got = collect_until(ws, lambda m: m.get("type") == "audio_end")
+        at = next(n for n, m in enumerate(got) if isinstance(m, dict) and m["type"] == "audio")
+        assert isinstance(got[at + 1], bytes) and got[-1]["interrupted"]
+
+
 async def test_only_a_model_on_this_computer_is_loaded_early():
     llm = FakeProvider()
     for model, calls in (("anthropic/claude-haiku", 0), ("ollama_chat/qwen3:8b", 1)):
