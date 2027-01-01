@@ -168,6 +168,13 @@ class Store:
             extra = _PKG_ROOT / pkg / "schema.sql"
             if extra.exists():
                 await self._db.executescript(extra.read_text(encoding="utf-8"))
+        # A changed message in the keyword index, in one step with the change. For this connection only: an older Sentient
+        # that opens the file keeps the index itself, and doing it twice would break it.
+        await self._db.execute(
+            "CREATE TEMP TRIGGER messages_au AFTER UPDATE OF content ON main.messages BEGIN"
+            " INSERT INTO messages_fts(messages_fts, rowid, content) VALUES('delete', old.rowid, old.content);"
+            " INSERT INTO messages_fts(rowid, content) VALUES(new.rowid, new.content); END"
+        )
         await self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         await self._db.commit()
         return self
@@ -298,7 +305,9 @@ class Store:
         sources: list[dict] | None = None,
         approval: dict | None = None,
         checks: list[dict] | None = None,
+        app_result: str | None = None,
     ) -> str:
+        """``app_result``: JSON of what an MCP server answered, kept for its own page (#190)."""
         mid = new_id()
         await self.execute(
             "INSERT INTO messages(id, session_id, role, content, tool_calls, tool_call_id, name, thinking, attachments,"
@@ -321,8 +330,32 @@ class Store:
                 now_iso(),
             ),
         )
+        if app_result is not None:
+            await self.execute("INSERT INTO app_results(message_id, result) VALUES(?, ?)", (mid, app_result))
         await self.touch_session(session_id)
         return mid
+
+    async def set_message_content(self, rowid: int, content: str) -> None:
+        """Replace a message's text. The keyword index follows (``messages_au``)."""
+        await self.execute("UPDATE messages SET content = ? WHERE rowid = ?", (content, rowid))
+
+    async def used_call_ids(self, session_id: str, call_ids: list[str]) -> set[str]:
+        """Which of ``call_ids`` a call of this chat already has."""
+        rows = await self.fetchall(
+            "SELECT DISTINCT tool_call_id FROM messages WHERE session_id = ? AND role = 'tool'"
+            f" AND tool_call_id IN ({','.join('?' * len(call_ids))})", (session_id, *call_ids),
+        )
+        return {r["tool_call_id"] for r in rows}
+
+    async def app_result(self, tool: str, call_id: str, session_id: str | None = None) -> dict | None:
+        """What the server answered to one call of ``tool``."""
+        row = await self.fetchone(
+            "SELECT a.result FROM messages m JOIN app_results a ON a.message_id = m.id"
+            " WHERE m.tool_call_id = ? AND m.role = 'tool' AND m.name = ? AND (? IS NULL OR m.session_id = ?)"
+            " ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1",
+            (call_id, tool, session_id, session_id),
+        )
+        return json.loads(row["result"]) if row is not None else None
 
     async def recent_messages(self, session_id: str, limit: int) -> list[dict]:
         rows = await self.fetchall(

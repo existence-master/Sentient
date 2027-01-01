@@ -2116,6 +2116,17 @@ export interface McpToolInfo {
   risk: Risk
   /** The risk is decided per call from the tools it runs (Composio's multi-execute). Older engines leave it out. */
   per_call?: boolean
+  /** Its results come with a page of the server's own (MCP Apps). */
+  app?: boolean
+}
+
+export interface McpAppPage {
+  html: string
+  server: string
+  /** Web addresses the page may talk to, and load scripts, styles and pictures from. */
+  connect: string[]
+  resources: string[]
+  border: boolean
 }
 
 /** One tool in a server's safety check (#146). */
@@ -2648,6 +2659,37 @@ export interface SkillVetFinding extends SkillLintFinding {
   file?: string
 }
 
+/** A ready task of the gallery (#184). `prompt` has `{id}` where a blank goes. */
+export interface TaskTemplate {
+  id: string
+  category: string
+  icon: string
+  title: string
+  summary: string
+  prompt: string
+  blanks: Array<{ id: string; label: string; value?: string; example?: string }>
+  needs: TaskFileApp[]
+}
+
+export interface TaskFileApp {
+  id: string
+  name: string
+  connected: boolean
+}
+
+export interface TaskFileBody {
+  text: string
+  filename: string
+  accept_risk?: boolean
+}
+
+/** What a task file would add. */
+export interface TaskFileCheck {
+  task: Pick<Task, 'name' | 'description' | 'priority' | 'schedule' | 'plan' | 'script'>
+  vetting: SkillVetting
+  apps: TaskFileApp[]
+}
+
 export interface SkillVetting {
   verdict: VetVerdict
   /** One plain sentence for the top of the report. */
@@ -2659,7 +2701,7 @@ export interface SkillVetting {
   programs: string[]
   hash: string
   scanner: string
-  source: 'link' | 'hermes' | 'learn' | 'shown' | string | null
+  source: 'link' | 'file' | 'hermes' | 'learn' | 'shown' | string | null
   /** The web address or Hermes folder it came from (for `learn`: the page, file or folder it was learned from). */
   origin: string | null
   imported_at?: ISODate

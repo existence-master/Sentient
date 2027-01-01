@@ -89,6 +89,7 @@ import type {
   IntegrationTestResult,
   JsonSchema,
   LocalModels,
+  McpAppPage,
   McpServer,
   McpServerCreate,
   McpSignInStart,
@@ -157,6 +158,9 @@ import type {
   SuggestionActionResponse,
   Task,
   TaskCreateRequest,
+  TaskFileBody,
+  TaskFileCheck,
+  TaskTemplate,
   TaskPatch,
   TaskPreview,
   TaskScript,
@@ -566,6 +570,24 @@ export const api = {
     respond: (undo_id: string, action: UndoAction) => http.post<{ done: boolean; action: UndoAction }>('/api/undo', { undo_id, action })
   },
 
+  /** Cards and MCP App pages in the chat (#190, docs/API.md §26). */
+  cards: {
+    /** The empty page a card runs in. No token: it holds nothing. */
+    frameUrl: (connect: string[] = [], resources: string[] = []) => {
+      const url = new URL('/cards/frame', getConnection()?.baseUrl ?? 'http://127.0.0.1:7777')
+      for (const d of connect) url.searchParams.append('connect', d)
+      for (const d of resources) url.searchParams.append('resources', d)
+      return url.toString()
+    },
+    report: (callId: string, sessionId: string | undefined, errors: string[]) =>
+      http.post<OkResponse>(`/api/cards/${enc(callId)}/report`, { session_id: sessionId ?? null, errors }),
+    app: (tool: string) => http.get<McpAppPage>(`/api/mcp-apps/${enc(tool)}`),
+    /** What the server answered to one call, whole. */
+    appResult: (tool: string, callId: string, sessionId?: string) =>
+      http.get<Record<string, unknown>>(`/api/mcp-apps/${enc(tool)}/result`, { query: { call_id: callId, session_id: sessionId } }),
+    appCall: (tool: string, name: string, args: Record<string, unknown>) =>
+      http.post<Record<string, unknown>>(`/api/mcp-apps/${enc(tool)}/call`, { name, arguments: args })
+  },
   files: {
     upload: (file: File | Blob, filename: string, opts?: UploadOptions) =>
       upload<UploadedFile>('/api/files', file, filename, opts),
@@ -664,6 +686,14 @@ export const api = {
     email: (limit = 20) => http.get<EmailTasksStatus>(`/api/tasks/email?limit=${limit}`),
     get: (id: string) => http.get<Task>(`/api/tasks/${enc(id)}`),
     create: (body: TaskCreateRequest) => http.post<Task>('/api/tasks', body),
+    /** The ready tasks of the gallery (#184). */
+    templates: () => http.get<TaskTemplate[]>('/api/tasks/templates'),
+    /** A task as a file to pass on; 409 for parallel agents. */
+    file: (id: string) => http.get<{ filename: string; text: string }>(`/api/tasks/${enc(id)}/file`),
+    /** What a task file would add, with its safety check. Saves nothing. */
+    checkFile: (body: TaskFileBody) => http.post<TaskFileCheck>('/api/tasks/file/check', body),
+    /** 409 when the check found high-risk problems and `accept_risk` isn't set. */
+    addFile: (body: TaskFileBody) => http.post<Task>('/api/tasks/file', body),
     preview: (prompt: string) => http.post<TaskPreview>('/api/tasks/preview', { prompt }),
     update: (id: string, patch: TaskPatch) => http.patch<Task>(`/api/tasks/${enc(id)}`, patch),
     delete: (id: string) => http.delete<OkResponse>(`/api/tasks/${enc(id)}`),
@@ -832,6 +862,10 @@ export const api = {
       http.post<Skill>(`/api/skills/${enc(name)}/approve`, acceptRisk ? { accept_risk: true } : undefined),
     /** Add a skill from a web address; it waits in pending with its safety check (#146). */
     importUrl: (url: string) => http.post<SkillDetail>('/api/skills/import', { url }),
+    /** Add a skill from a file (#184): a SKILL.md's `text`, or a `zip` in base64. */
+    importFile: (body: { filename: string; text?: string; zip?: string }) => http.post<SkillDetail>('/api/skills/import', body),
+    /** The skill as a file to pass on: `text` when it is only a SKILL.md, else `zip`. */
+    file: (name: string) => http.get<{ filename: string; text?: string; zip?: string }>(`/api/skills/${enc(name)}/file`),
     /** `/learn` (#167): draft a skill from a web page, a file or a folder; it waits in pending. */
     learn: (source: string) => http.post<SkillDetail>('/api/skills/learn', { source }),
     reject: (name: string) => http.post<OkResponse>(`/api/skills/${enc(name)}/reject`),

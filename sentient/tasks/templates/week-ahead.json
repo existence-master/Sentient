@@ -1,0 +1,19 @@
+{
+  "id": "week-ahead",
+  "order": 30,
+  "category": "Email and calendar",
+  "icon": "calendar-week",
+  "title": "The week ahead",
+  "summary": "Next week at a glance, with clashes pointed out.",
+  "prompt": "Every Sunday at {time}, list the events in my calendar for the coming week, day by day, and point out any that overlap.",
+  "blanks": [
+    {
+      "id": "time",
+      "label": "Time",
+      "value": "18:00"
+    }
+  ],
+  "needs": [
+    "gcalendar"
+  ]
+}

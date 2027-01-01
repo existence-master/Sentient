@@ -75,6 +75,23 @@ async def test_a_call_id_the_model_uses_again_gets_a_new_one(config, isolated_ho
         await s.stop()
 
 
+async def test_a_call_id_from_before_what_the_model_sees_is_taken_too(config, isolated_home):
+    """A card and an app's page are found by their call's id long after the call left the history (#190)."""
+    config.chat.history_window = 2
+    call = {**tool_call("current_datetime"), "id": "call_0"}
+    llm = FakeProvider(replies=[[call], "One.", "Two.", "Three.", [call], "Four."])
+    s = await SentientApp(config, llm=llm, db_path=isolated_home / "ids.db").start()
+    try:
+        sid = await s.store.create_session(channel="cli")
+        for text in ("what time is it", "thanks", "ok", "and now?"):
+            await _collect(s.agent, sid, text)
+        rows = await s.store.fetchall("SELECT tool_call_id FROM messages WHERE role = 'tool' ORDER BY rowid")
+        ids = [r["tool_call_id"] for r in rows]
+        assert len(ids) == 2 and ids[0] == "call_0" and ids[1] != "call_0"
+    finally:
+        await s.stop()
+
+
 async def test_approval_gate_deny_and_allow(config, isolated_home):
     from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 

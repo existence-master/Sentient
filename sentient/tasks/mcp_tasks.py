@@ -10,17 +10,18 @@ treated exactly like a task by email:
 - its brief is not the user's own words to the second look.
 
 A task made from a meeting's action item (#160) is the same: the user pressed the button, but other people on the call
-said the words.
+said the words. So is one opened from a file (#184): someone else may have written it.
 """
 
 from __future__ import annotations
 
 SOURCE = "mcp"  # tasks.source and original_context.source of a task an MCP app made
 MEETING = "meeting"  # the same for a task made from a meeting's action item
+FILE = "file"  # and for one opened from a task file (tasks/share.py)
 
 
 def is_mcp_task(task: dict | None) -> bool:
-    return isinstance(task, dict) and (task.get("original_context") or {}).get("source") in (SOURCE, MEETING)
+    return isinstance(task, dict) and (task.get("original_context") or {}).get("source") in (SOURCE, MEETING, FILE)
 
 
 def app_name(task: dict) -> str:

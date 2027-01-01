@@ -1,0 +1,26 @@
+{
+  "id": "compare",
+  "order": 90,
+  "category": "Find out",
+  "icon": "scale",
+  "title": "Compare before you buy",
+  "summary": "A table with prices, good and bad points, and links.",
+  "prompt": "Find the {count} best {product} for {budget} or less. Compare them in a table with price, good points, bad points and a link, then say which one you would pick and why.",
+  "blanks": [
+    {
+      "id": "product",
+      "label": "What you want to buy",
+      "example": "noise cancelling headphones"
+    },
+    {
+      "id": "budget",
+      "label": "Most you want to pay",
+      "example": "$300"
+    },
+    {
+      "id": "count",
+      "label": "How many to compare",
+      "value": "4"
+    }
+  ]
+}

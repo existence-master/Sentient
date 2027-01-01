@@ -104,14 +104,15 @@ const PREFIXES: Array<[RegExp, string]> = [
 export function pluginIdFor(name: string | undefined): string {
   const n = (name ?? '').trim().toLowerCase()
   if (!n) return ''
-  if (PLUGINS[n]) return n
+  if (Object.hasOwn(PLUGINS, n)) return n
   return PREFIXES.find(([re]) => re.test(n))?.[1] ?? n
 }
 
 export function toolIdentity(name: string | undefined, displayNames?: Record<string, string>): ToolIdentity {
   const id = pluginIdFor(name)
-  const known = PLUGINS[id]
-  const label = displayNames?.[id] ?? known?.label ?? (name ? humanize(name) : 'Any tool')
+  // own names only: a task from a file can call a tool "__proto__"
+  const known = Object.hasOwn(PLUGINS, id) ? PLUGINS[id] : undefined
+  const label = (displayNames && Object.hasOwn(displayNames, id) ? displayNames[id] : undefined) ?? known?.label ?? (name ? humanize(name) : 'Any tool')
   return { icon: known?.icon ?? IconTool, label, tint: known?.tint }
 }
 

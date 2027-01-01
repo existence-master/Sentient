@@ -234,10 +234,11 @@ def _call_key(name: str, arguments: Any) -> tuple[str, str]:
     return name, json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
 
 
-def _own_ids(calls: list[ToolCall], messages: list[dict]) -> list[ToolCall]:
+def _own_ids(calls: list[ToolCall], messages: list[dict], stored: set[str]) -> list[ToolCall]:
     """Some models number their calls from the start in every answer. A call whose id the conversation already used gets
-    a new one, so a result, a helper or a question is never taken for an earlier call's."""
-    taken = {tc.get("id") for m in messages if m.get("role") == "assistant" for tc in m.get("tool_calls") or []}
+    a new one, so a result, a helper or a question is never taken for an earlier call's. ``stored``: ids the chat used
+    before the part of it the model still sees."""
+    taken = stored | {tc.get("id") for m in messages if m.get("role") == "assistant" for tc in m.get("tool_calls") or []}
     out = []
     for tc in calls:
         out.append(replace(tc, id=f"call_{new_id()[:12]}") if tc.id in taken else tc)
@@ -1280,7 +1281,9 @@ class Agent:
             if shown < len(text_acc) and text_acc.startswith(streamed):  # the rest of what was held back, if any
                 yield TextDelta(text=text_acc[shown:], **ev)
             shown = len(text_acc)
-            tool_calls = _own_ids(tool_calls, messages)
+            if tool_calls:
+                stored = await self.store.used_call_ids(ctx.session_id, [tc.id for tc in tool_calls]) if ctx.session_id else set()
+                tool_calls = _own_ids(tool_calls, messages, stored)
 
             if not tool_calls:
                 pending = steer.take() if steer is not None else []
@@ -2121,7 +2124,9 @@ class Agent:
             content, model_content = f"{content}\n{note}", f"{model_content}\n{note}"
         messages.append({"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": model_content})
         if persist:  # stored as it is; marked again when the transcript is read back (mark_outside_messages)
-            extra = {"approval": p.approval} if p.approval else {}
+            extra: dict[str, Any] = {"approval": p.approval} if p.approval else {}
+            if whole := getattr(res, "for_page", None):  # an MCP server's own page gets the answer whole (#190)
+                extra["app_result"] = whole
             await persist("tool", content, tool_call_id=tc.id, name=tc.name, **extra)
         yield ToolResultEvent(
             call_id=tc.id, name=tc.name, result=res, is_error=is_error, duration_ms=ms, check=check, **ev

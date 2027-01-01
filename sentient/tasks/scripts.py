@@ -59,6 +59,8 @@ def validate_code(code: Any) -> str:
     except SyntaxError as exc:
         where = f" (line {exc.lineno})" if exc.lineno else ""
         raise ScriptInvalid(f"The check script is not valid Python{where}: {exc.msg}") from exc
+    except (RecursionError, MemoryError) as exc:  # which one depends on the Python version
+        raise ScriptInvalid("The check script is nested too deeply.") from exc
     return code
 
 

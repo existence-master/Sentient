@@ -1,0 +1,21 @@
+{
+  "id": "page-watch",
+  "order": 60,
+  "category": "Keep an eye on",
+  "icon": "eye",
+  "title": "Watch a web page",
+  "summary": "Tells you when something important on it changes.",
+  "prompt": "Check {link} every {hours} hours and tell me about important changes on it.",
+  "blanks": [
+    {
+      "id": "link",
+      "label": "Web page",
+      "example": "https://…"
+    },
+    {
+      "id": "hours",
+      "label": "Hours between checks",
+      "value": "3"
+    }
+  ]
+}

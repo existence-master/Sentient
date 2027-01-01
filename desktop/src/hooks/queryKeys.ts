@@ -46,7 +46,9 @@ export const qk = {
     /** Kept outside the ['tasks'] prefix so task list updates never touch it. */
     away: ['tasks-away'] as const,
     /** Tasks by email (#159), outside the ['tasks'] prefix too. */
-    email: ['tasks-email'] as const
+    email: ['tasks-email'] as const,
+    templates: ['task-templates'] as const,
+    file: (id: string) => ['task-file', id] as const
   },
 
   integrations: {
@@ -55,6 +57,10 @@ export const qk = {
     privacyFilters: (id: string) => ['integrations', id, 'privacy-filters'] as const,
     entities: (id: string) => ['integrations', id, 'entities'] as const,
     mcp: ['integrations-mcp'] as const,
+    mcpApps: ['mcp-app'] as const,
+    mcpApp: (tool: string) => ['mcp-app', tool] as const,
+    mcpAppResults: (sessionId?: string) => (sessionId ? ['mcp-app-result', sessionId] : ['mcp-app-result']) as readonly string[],
+    mcpAppResult: (sessionId: string | undefined, tool: string, callId: string) => ['mcp-app-result', sessionId ?? '', tool, callId] as const,
     feeds: ['integrations', 'feeds'] as const
   },
   hooks: ['hooks'] as const,
