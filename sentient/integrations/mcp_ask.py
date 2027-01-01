@@ -209,7 +209,7 @@ class Asking:
         they never saw, so the run can ask it another way."""
         if self.unanswered and isinstance(result.get("error"), str):
             message, status = self.unanswered
-            said = f' {server} then said: {result["error"]}'
+            said = f' {server} then said: "{_short(result["error"], 1000)}".'
             if status == "declined":
                 return {**result, "declined": True, "error":
                         f"NOT DONE. The user chose not to answer {server}'s question: {message}{said} Don't try again "
