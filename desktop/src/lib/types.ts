@@ -2116,6 +2116,17 @@ export interface McpToolInfo {
   risk: Risk
   /** The risk is decided per call from the tools it runs (Composio's multi-execute). Older engines leave it out. */
   per_call?: boolean
+  /** Its results come with a page of the server's own (MCP Apps). */
+  app?: boolean
+}
+
+export interface McpAppPage {
+  html: string
+  server: string
+  /** Web addresses the page may talk to, and load scripts, styles and pictures from. */
+  connect: string[]
+  resources: string[]
+  border: boolean
 }
 
 /** One tool in a server's safety check (#146). */

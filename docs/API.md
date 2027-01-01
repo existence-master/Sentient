@@ -4559,3 +4559,47 @@ written to disk. After the recording the `primary` model writes the notes.
   `meeting_search` gives the checked decisions and actions instead of the summary, which can guess who promised what.
 - The desktop app records the computer's sound on Windows only for now; elsewhere it sends the `you` stream alone.
 - Event `meetings.updated` (section 1).
+
+---
+
+## 26. Cards and MCP Apps in the chat (owner: core, #190)
+
+Small pages in the chat: ones the assistant writes (`show_card`) and the pages MCP servers send for their results
+([MCP Apps](https://modelcontextprotocol.io/extensions/apps)). Neither is trusted ([ADR 0040](adr/0040-cards-run-in-a-frame-with-no-way-out.md)).
+
+- **The frame.** `GET /cards/frame?connect=<address>&resources=<address>` (both repeatable) → an empty page. It needs no
+  token, because it holds nothing. Its headers give it an origin of its own (`sandbox allow-scripts allow-forms`), no
+  network, no forms that send, no WebRTC (`Connection-Allowlist`; Chromium has no other rule for it). `connect` and `resources` open single web addresses (`https:`, for `connect`
+  also `wss:`) for an MCP App that asks for them; an address on this computer or the home network, or one that is not a
+  plain host, is left out. For an app's page Sentient also looks the names up, and leaves out one that leads to such an
+  address, or nowhere, at that moment (`*.example.com` has no single name to look up). The page posts `{sentientFrame: "ready"}` to the window, takes `{sentientPage: html}` once and
+  becomes that page. No frame can go to another address. After a load, or `{sentientFrame: "leaving"}`, the window
+  asks `{sentientPing: true}` a few times and closes a frame that stops answering `{sentientFrame: "here"}`.
+- **`show_card(title, html)`** (plugin `cards`, risk `read`, internal): only in a chat in the window, at most 200,000
+  characters. The call waits up to 8 seconds for the window to run the card: `{shown: true}`, `{error}` with the script
+  errors (the user doesn't see that card), or `{shown: true, note}` when no window ran it. A card with
+  nothing to use in it is turned down with an example of a `mermaid` block when its title says it is a diagram
+  ("flowchart", "diagram", "mind map", "org chart", "gantt") or it uses Mermaid itself; any other drawing is shown.
+- `POST /api/cards/{call_id}/report` `{session_id?, errors: [str]}` → `{ok: true}`. `session_id` is the chat, left out only
+  while a new chat has none: two chats can have a call with the same id. The window sends it once when the card has run.
+  Errors that come later, from a button for example, go into the stored result as `errors_when_used`, so the model sees
+  them with the next message. At most 3 errors of 300 characters are kept.
+- In the card: `--fg`, `--muted`, `--accent`, `--surface` and `--border` follow the window's look. A link asks the user
+  before it opens, `alert()`, `confirm()` and `prompt()` count as errors, and there is no storage.
+- **MCP Apps.** Sentient tells servers it can show `text/html;profile=mcp-app`. A tool in `GET /api/integrations/mcp` has
+  `app: true` when its results have a page (`_meta.ui.resourceUri`). Tools for the page only (`visibility: ["app"]`) are
+  not offered to the model and not listed.
+- `GET /api/mcp-apps/{tool_name}` → `{html, server, connect, resources, border}`; 404 when it has none or the server isn't
+  connected.
+- `GET /api/mcp-apps/{tool_name}/result?call_id=&session_id=` → what the server answered to that call, whole: with pictures
+  and `_meta`, which the model and the stored message don't get, and `structuredContent`, which they get as `structured`
+  when it says more than the text. Kept with its message (up to 5
+  million characters), copied when the chat is continued in a new one, and forgotten with it. 404 when it wasn't kept; the page then gets the stored result.
+- `POST /api/mcp-apps/{tool_name}/call` `{name, arguments}` → the MCP result. `name` is the server's own name of a tool.
+  404 when the server has no such tool, when its page may not use it, or when the app isn't connected. 403 for a tool
+  with another risk than `read`, one that is off or set to never, and one Sentient asks about first: an "ask" or "only if
+  I asked" rule, or approvals mode "always" without an "allow" rule (on the tool, or on its server).
+- The window answers `ui/initialize`, `ping`, `tools/call`, `ui/open-link` (the user sees the whole address and agrees
+  first) and `ui/request-display-mode` (always `inline`), and sends the tool's input, result and changes of the look. It
+  refuses everything else, `ui/message` too: a page can't write in the chat.
+- **Diagrams.** A `mermaid` code block in a reply is drawn by the window and shown as an image.

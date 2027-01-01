@@ -362,6 +362,7 @@ function installSecurity(): void {
         `media-src 'self' data: blob: http://${origin}`,
         "font-src 'self' data:",
         `connect-src 'self' ws://localhost:* http://localhost:* http://${origin} ws://${origin}`,
+        `frame-src http://${origin}`,
         "object-src 'none'"
       ].join('; ')
       callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [csp] } })

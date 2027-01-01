@@ -57,6 +57,10 @@ export const qk = {
     privacyFilters: (id: string) => ['integrations', id, 'privacy-filters'] as const,
     entities: (id: string) => ['integrations', id, 'entities'] as const,
     mcp: ['integrations-mcp'] as const,
+    mcpApps: ['mcp-app'] as const,
+    mcpApp: (tool: string) => ['mcp-app', tool] as const,
+    mcpAppResults: (sessionId?: string) => (sessionId ? ['mcp-app-result', sessionId] : ['mcp-app-result']) as readonly string[],
+    mcpAppResult: (sessionId: string | undefined, tool: string, callId: string) => ['mcp-app-result', sessionId ?? '', tool, callId] as const,
     feeds: ['integrations', 'feeds'] as const
   },
   hooks: ['hooks'] as const,
