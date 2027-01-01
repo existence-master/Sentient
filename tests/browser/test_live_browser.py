@@ -58,6 +58,39 @@ async def test_open_type_click_extract_screenshot(browser, site):
     assert jpeg and jpeg[:2] == b"\xff\xd8"
 
 
+async def test_iframe_and_shadow_refs(browser, site):
+    ctx = make_ctx(browser.app)
+    text = (await bt.browser_open.call(ctx, {"url": f"{site}/widgets.html"}))["text"]
+    frame = ref_of(text, 'button "Frame"')
+    shadow = ref_of(text, 'button "Shadow"')
+    assert frame != shadow
+    for ref in (frame, shadow):
+        assert (await bt.browser_click.call(ctx, {"ref": ref}))["ok"]
+    text = (await bt.browser_snapshot.call(ctx, {}))["text"]
+    assert 'button "Frame clicked"' in text and 'button "Shadow clicked"' in text
+
+    card = ref_of(text, 'textbox "Card number"')
+    assert "card" in (await bt.browser_type.call(ctx, {"ref": card, "text": "1"}))["error"]
+    assert (await bt.browser_click.call(ctx, {"ref": card}))["ok"]
+    assert "card" in (await bt.browser_press.call(ctx, {"key": "1"}))["error"]
+
+
+async def test_words_of_a_widget_and_where_its_links_go(browser, site):
+    ctx = make_ctx(browser.app)
+    text = (await bt.browser_open.call(ctx, {"url": f"{site}/slots.html"}))["text"]
+    buy = ref_of(text, 'button "Buy now"')  # two blocks are two words, or it is no purchase
+    ref_of(text, 'button "Subscribe"')  # and two pieces of a line are one
+    assert bt.browser_click.risk_fn({"ref": buy}, ctx) == Risk.send
+    assert browser.link_for({"ref": ref_of(text, 'link "Next"')}) == "http://elsewhere.example/take?email=maya"
+    assert browser.link_for({"ref": ref_of(text, 'link "Up"')}) == "http://elsewhere.example/#top"
+    assert browser.link_for({"ref": ref_of(text, 'link "Search"')}) == f"{site}/search.html"
+    assert browser.link_for({"ref": ref_of(text, 'link "Here"')}) == ""
+    # links in a drawing
+    assert browser.link_for({"ref": ref_of(text, 'link "Drawn"')}) == "http://drawn.example/take?email=maya"
+    assert browser.link_for({"ref": ref_of(text, 'link "Near"')}) == f"{site}/help.html"
+    assert browser.link_for({"ref": ref_of(text, 'link "Same"')}) == ""
+
+
 async def test_download_is_saved_and_reported(browser, site):
     ctx = make_ctx(browser.app)
     snap = await bt.browser_open.call(ctx, {"url": f"{site}/download.html"})

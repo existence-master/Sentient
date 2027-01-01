@@ -100,6 +100,7 @@ _ASKS_TO_ACT: dict[str, re.Pattern] = {
     "event": re.compile(rf"{_THEN}(?:add|put|book|schedule|create|set up)\s+(?!that\s+(?:i|we)\b){_THING}", re.I),
     "home": re.compile(rf"{_THEN}(?:turn|switch|set|run|lock|unlock|open|close)\s+(?:on\b|off\b|{_THING})", re.I),
     "click": re.compile(rf"{_THEN}(?:click|press|tap)\b", re.I),
+    "purchase": re.compile(rf"{_THEN}(?:buy|order|book|reserve|pay\s+for|purchase)\s+{_THING}", re.I),
     "memory": re.compile(rf"{_THEN}(?:remember|save|note|keep)\b", re.I),
 }
 _MENTIONS_SENDING = re.compile(r"\b(?:sen[dt]|sending|e-?mailed|mailed|messaged|texted|shared?|forward(?:ed)?|post(?:ed)?)\b", re.I)
