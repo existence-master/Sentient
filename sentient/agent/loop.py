@@ -1220,11 +1220,14 @@ class Agent:
                                         cost_usd=getattr(chunk, "cost", None),
                                     )
             except ProviderError as exc:
-                if patience is not None and await patience.helps(exc):  # the same call again, as if never made (#669)
-                    round_no -= 1
+                if patience is not None:  # the same call again, as if never made (#669)
                     if budget is not None:
-                        budget.steps -= 1
-                    continue
+                        budget.steps -= 1  # before the wait: the run is saved, and may be stopped, in the middle of it
+                    if await patience.helps(exc):
+                        round_no -= 1
+                        continue
+                    if budget is not None:
+                        budget.steps += 1
                 if tools and not tools_disabled and not text_acc and not think_acc and is_tool_format_error(exc):
                     # degrade instead of failing the whole turn: answer without tools
                     log.warning("model rejected tool calling (%s); retrying without tools", exc)

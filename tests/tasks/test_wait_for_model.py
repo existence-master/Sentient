@@ -105,6 +105,23 @@ async def test_it_carries_on_where_it_was_and_does_nothing_twice(make_app, confi
     assert used["steps"] == 3 and used["seconds"] < 60  # neither the failed calls nor the wait
 
 
+async def test_a_run_stopped_during_the_wait_leaves_the_failed_call_out(make_app, skipped, ran, monkeypatch):
+    """Stopped then, or Sentient was closed: the step it goes on with isn't used up yet."""
+    stopping: list = []
+
+    async def sleep(seconds: float) -> None:
+        if not stopping and ran:
+            run_id = (await app.tasks.get(task_id))["runs"][-1]["run_id"]
+            stopping.append(asyncio.ensure_future(app.tasks.cancel_run(task_id, run_id)))
+        await skipped.sleep(seconds)
+
+    monkeypatch.setattr(patience, "sleep", sleep)
+    app, task_id = await start(make_app, Flaky(at=2, down=10_000, replies=list(STEPS)), ran)
+    run = await finished(app, task_id)
+    assert stopping and run["status"] == "cancelled" and ran == ["one"]
+    assert (await app.tasks.repo.get_run(run["run_id"]))["limits"]["used"]["steps"] == 1
+
+
 async def test_it_gives_up_in_the_end_and_says_why(make_app, config, skipped, ran):
     config.tasks.wait_for_model_hours = 2
     llm = Flaky(at=2, down=10_000, replies=list(STEPS))

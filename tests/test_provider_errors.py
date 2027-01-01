@@ -189,6 +189,27 @@ def test_a_chatgpt_plan_that_cant_be_reached():
     assert waiting_helps(ResponsesError("Usage limit reached.", 429), "chatgpt/gpt-test")[0] is None
 
 
+@pytest.mark.parametrize(("reply", "wait"), [
+    (httpx.Response(503, text="upstream"), "busy"),
+    (httpx.Response(500, json={"error": {"code": "server_error", "message": "Oops"}}), "busy"),
+    (httpx.Response(403, json={"error": {"code": "subscription_sharing_usage_unavailable"}}), "busy"),
+    (httpx.Response(200, text='data: {"type": "response.failed", "response": {"error": {"code": "server_error"}}}\n\n'), "busy"),
+    (httpx.Response(200, text='data: {"type": "response.output_text.delta", "delta": "Hel"}\n\n'), "busy"),  # broke off
+    (httpx.Response(429, json={"error": {"code": "subscription_sharing_usage_limit_exceeded"}}), None),
+    (httpx.Response(401, text=""), None),
+    (httpx.Response(400, json={"error": {"code": "invalid_prompt", "message": "No"}}), None),
+])
+async def test_a_chatgpt_plan_with_trouble_of_its_own(reply, wait):
+    from sentient.llm.responses import ResponsesError, open_stream
+
+    with respx.mock() as router:
+        router.post("https://chatgpt.test/responses").mock(return_value=reply)
+        with pytest.raises(ResponsesError) as caught:
+            async for _ in await open_stream("https://chatgpt.test/responses", {}, {}, timeout=5):
+                pass
+    assert waiting_helps(caught.value, "chatgpt/gpt-test") == (wait, "ChatGPT")
+
+
 class _Closing(BaseHTTPRequestHandler):
     """Ollama, closed while it writes a reply."""
 

@@ -92,6 +92,8 @@ def waiting_helps(exc: BaseException, model: str) -> tuple[Wait, str]:
     said, wait = _known(exc, model)
     if prefix == "claude-code":  # its errors are sentences around what the program printed
         wait = "away" if CLAUDE_CODE_AWAY.search(str(exc)) else "busy" if CLAUDE_CODE_BUSY.search(str(exc)) else None
+    elif getattr(exc, "busy", False):  # the ChatGPT plan's own errors (llm/responses.py)
+        wait = "busy"
     elif said is None and _cut_off(exc):
         wait = "away"
     return wait, "the internet" if wait == "away" and prefix not in LOCAL else _label(prefix)
