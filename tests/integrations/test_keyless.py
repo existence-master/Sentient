@@ -28,7 +28,8 @@ async def test_duckduckgo_search(app, ctx, monkeypatch):
     seen = {}
 
     class FakeDDGS:
-        def text(self, query, region, safesearch, max_results):
+        def text(self, query, region, safesearch, max_results, backend):
+            assert backend == "duckduckgo"  # and nobody else, when it answers
             seen.update(query=query, max_results=max_results)
             return [{"title": "Pune monsoon", "href": "https://example.org/pune", "body": "Rain update"}]
 

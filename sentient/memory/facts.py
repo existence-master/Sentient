@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import re
@@ -65,6 +66,7 @@ from sentient.memory.scripts import (
     script_words,
 )
 from sentient.memory.topics import DEFAULT_TOPIC, TOPICS, normalize_topics
+from sentient.memory.undo import DreamChanges, TaskLock
 from sentient.memory.vectors import VecTable, cosine, pack
 from sentient.store.db import Store, now_iso
 
@@ -108,6 +110,7 @@ ACTIVE = "status = 'active'"  # held memories (``pending``) are left out of ever
 STATES = ("current", "disputed", "superseded")
 IN_USE = "status = 'active' AND state = 'current'"
 LIVE = "state != 'superseded'"
+MAX_RECALL_KEYS = 20  # different questions counted per memory (dreaming.promote_min_queries goes up to this)
 RELEARNED_BOOST = 0.1  # confidence gained each time another source says the same thing
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -134,6 +137,13 @@ def keyword_tokens(text: str, limit: int | None = 10) -> list[str]:
             if limit is not None and len(out) >= limit:
                 break
     return out
+
+
+def question_key(query: str) -> str:
+    """A short mark for a question, the same for the same words in another order (#181). Four letters are enough to
+    count different questions and too few to tell what was asked."""
+    words = sorted(keyword_tokens(query, None) or set(query.lower().split()))
+    return hashlib.sha256(" ".join(words).encode()).hexdigest()[:4]
 
 
 def word_overlap(a: str, b: str) -> float:
@@ -1098,6 +1108,8 @@ class FactMemory:
         self.bus = bus  # EventBus; set by the evolution service so changes reach the UI
         self.vec = VecTable(store, "facts_vec")
         self.episodic = EpisodicMemory(store, llm, config)
+        self.dream_changes = DreamChanges(self)
+        self.changing = TaskLock()  # deleting a memory and taking a dream's change back never overlap
         self._qcache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
         # set by the app: also scrub the words of erased memories from the workspace files and the user model's
         # caches (#152); called with an ``origins.Erased``: the texts that went, and which lines repeat them (#456)
@@ -1289,12 +1301,14 @@ class FactMemory:
             log.warning("memory recall skipped: %s", exc)
             return []
         if track and out:
-            ids = [m["id"] for m in out]
+            ids, key = [m["id"] for m in out], question_key(query)
             with contextlib.suppress(Exception):
                 await self.store.execute(
-                    "UPDATE facts SET recall_count = COALESCE(recall_count, 0) + 1, last_recalled_at = ?"
-                    f" WHERE id IN ({','.join('?' * len(ids))})",
-                    [now_iso(), *ids],
+                    "UPDATE facts SET recall_count = COALESCE(recall_count, 0) + 1, last_recalled_at = ?,"
+                    " recall_keys = CASE WHEN json_array_length(recall_keys) >= ? OR EXISTS"
+                    " (SELECT 1 FROM json_each(recall_keys) WHERE value = ?) THEN recall_keys"
+                    f" ELSE json_insert(recall_keys, '$[#]', ?) END WHERE id IN ({','.join('?' * len(ids))})",
+                    [now_iso(), MAX_RECALL_KEYS, key, key, *ids],
                 )
         return out
 
@@ -1365,10 +1379,18 @@ class FactMemory:
             log.warning("fact analysis failed: %s", exc)
             return [DEFAULT_TOPIC], "long-term", None
 
-    async def forget(self, fid: int, *, notify: bool = False) -> bool:
-        """Delete a fact, with the copies in other languages the tidy-up merged into it (#353)."""
+    async def forget(self, fid: int, *, notify: bool = False, folded: bool = False) -> bool:
+        """Delete a fact, with the copies in other languages the tidy-up merged into it (#353) and what the dream diary
+        kept of it to undo a night (#181). ``folded``: a dream merged it into another fact, so the diary keeps it."""
         await self.ensure_schema()
+        async with self.changing:
+            return await self._forget(fid, notify=notify, folded=folded)
+
+    async def _forget(self, fid: int, *, notify: bool = False, folded: bool = False) -> bool:
+        """:meth:`forget`, for who already holds ``changing``."""
         row = await self.store.fetchone("SELECT content FROM facts WHERE id = ?", (fid,))
+        if not folded:
+            await self.dream_changes.forget(fid, row["content"] if row else None)
         await self.store.execute(
             "DELETE FROM fact_sources WHERE fact_id = ?"
             " OR fact_id IN (SELECT id FROM facts WHERE merged_into = ? AND status = 'merged')",
@@ -1791,29 +1813,32 @@ class FactMemory:
         another source backs too loses this source and keeps the others. ``{deleted, unlinked}``; the deleted ids are
         added to ``gone``."""
         deleted = unlinked = 0
-        for fid in await self._from_source(source):
-            row = await self.store.fetchone("SELECT source, status FROM facts WHERE id = ?", (fid,))
-            if row is None:  # gone with the fact it was merged into
-                continue
-            merged = row["status"] == "merged"
-            others = [s for s in (await self._linked(fid) if merged else await self.sources_of(fid)) if s != source]
-            if merged and row["source"] != source:
-                others.insert(0, str(row["source"]))
-            if not others:
-                deleted += 0 if merged else 1
-                await self.erase(fid)
-                if gone is not None:
-                    gone.append(fid)
-                continue
-            await self.store.execute("DELETE FROM fact_sources WHERE fact_id = ? AND source = ?", (fid, source))
-            if row["source"] == source:  # its next source becomes its own, with where it said it
-                await self.store.execute(
-                    "UPDATE facts SET source = ?, source_ref = (SELECT ref FROM fact_sources WHERE fact_id = ?"
-                    " AND source = ?) WHERE id = ?",
-                    (others[0], fid, others[0], fid),
-                )
-                await self.store.execute("DELETE FROM fact_sources WHERE fact_id = ? AND source = ?", (fid, others[0]))
-            unlinked += 0 if merged else 1
+        async with self.changing:  # a dream that merges one of them in between would keep what it said
+            await self.dream_changes.forget_source(source)  # first: an undo can still bring one of its memories back until then
+            facts = await self._from_source(source)
+            for fid in facts:
+                row = await self.store.fetchone("SELECT source, status FROM facts WHERE id = ?", (fid,))
+                if row is None:  # gone with the fact it was merged into
+                    continue
+                merged = row["status"] == "merged"
+                others = [s for s in (await self._linked(fid) if merged else await self.sources_of(fid)) if s != source]
+                if merged and row["source"] != source:
+                    others.insert(0, str(row["source"]))
+                if not others:
+                    deleted += 0 if merged else 1
+                    await self.erase(fid)
+                    if gone is not None:
+                        gone.append(fid)
+                    continue
+                await self.store.execute("DELETE FROM fact_sources WHERE fact_id = ? AND source = ?", (fid, source))
+                if row["source"] == source:  # its next source becomes its own, with where it said it
+                    await self.store.execute(
+                        "UPDATE facts SET source = ?, source_ref = (SELECT ref FROM fact_sources WHERE fact_id = ?"
+                        " AND source = ?) WHERE id = ?",
+                        (others[0], fid, others[0], fid),
+                    )
+                    await self.store.execute("DELETE FROM fact_sources WHERE fact_id = ? AND source = ?", (fid, others[0]))
+                unlinked += 0 if merged else 1
         return {"deleted": deleted, "unlinked": unlinked}
 
     async def forget_source(self, source: str) -> int:
@@ -2567,6 +2592,7 @@ class FactMemory:
                 await self.erase(int(r["id"]))
             else:
                 await self.erase(int(r["id"]))
+        await self.dream_changes.prune(self.config.dreaming.undo_days)
         if rows:
             self.publish("DELETE", None, None, reason="expired", count=len(rows))
         return len(rows) + await self.purge_superseded()
@@ -2709,16 +2735,19 @@ class FactMemory:
             out.append(m)
         return out
 
-    async def merge_facts(self, keep_id: int, content: str, drop_ids: list[int]) -> dict | None:
+    async def merge_facts(
+        self, keep_id: int, content: str, drop_ids: list[int], *, dream_id: str | None = None
+    ) -> dict | None:
         """Fold ``drop_ids`` into ``keep_id`` (id kept). Topics are united, long-term wins over
-        short-term, recall counts are summed and the old text goes to ``previous_content``."""
+        short-term, recall counts are summed and the old text goes to ``previous_content``. ``dream_id``: the dream
+        that did it, which can take it back (#181)."""
         await self.ensure_schema()
         ids = [keep_id, *[i for i in drop_ids if i != keep_id]]
         marks = ",".join("?" * len(ids))
         rows = {
             int(r["id"]): r
             for r in await self.store.fetchall(
-                f"SELECT {MEMORY_COLUMNS}, recall_count FROM facts WHERE id IN ({marks})", ids
+                f"SELECT {MEMORY_COLUMNS}, recall_count, recall_keys FROM facts WHERE id IN ({marks})", ids
             )
         }
         keep = rows.get(keep_id)
@@ -2730,40 +2759,60 @@ class FactMemory:
         long_term = any(r["memory_type"] == "long-term" for r in group)
         expiries = [r["expires_at"] for r in group if r["expires_at"]]
         expires = None if long_term or not expiries else max(expiries)
-        recalls = sum(int(r["recall_count"] or 0) for r in group)
         prev = keep["content"] if keep["content"] != content else keep["previous_content"]
         [vec] = await self._embed([content])
-        await self.store.execute(
-            "UPDATE facts SET content = ?, topics = ?, memory_type = ?, expires_at = ?, updated_at = ?,"
-            " previous_content = ?, recall_count = ?, embedding_model = ? WHERE id = ?",
-            (
-                content, json.dumps(topics), "long-term" if long_term else "short-term", expires, now_iso(),
-                prev, recalls, self.llm.model_for("embedding"), keep_id,
-            ),
-        )
-        await self.vec.upsert(keep_id, vec)
-        self.publish("UPDATE", keep_id, content)
-        if len(ids) > 1:  # copies in other languages merged into a folded fact now belong to the kept one (#353)
-            marks = ",".join("?" * (len(ids) - 1))
-            await self.store.execute(
-                f"UPDATE facts SET merged_into = ? WHERE status = 'merged' AND merged_into IN ({marks})",
-                (keep_id, *ids[1:]),
+        async with self.changing:  # from the copies for the diary until the folded ones are gone
+            still = await self.store.fetchall(
+                f"SELECT id, updated_at FROM facts WHERE id IN ({','.join('?' * len(ids))})", ids
             )
-        for i in ids[1:]:
-            if i in rows:
-                await self.link_sources(keep_id, await self.sources_of(i))  # it backs the kept one now (#153)
-                if await self.forget(i):
-                    self.publish("DELETE", i, rows[i]["content"], reason="merged", merged_into=keep_id)
+            if {int(r["id"]): r["updated_at"] for r in still} != {i: r["updated_at"] for i, r in rows.items()}:
+                return None  # one was deleted or edited while this was worked out: another night
+            before = await self.dream_changes.snapshot(ids)
+            change = await self.dream_changes.begin(dream_id, "merged", keep_id, [i for i in ids[1:] if i in rows], before)
+            ts = now_iso()
+            await self.store.execute(  # recalls are added up here: one can come in while the new text is embedded
+                "UPDATE facts SET content = ?, topics = ?, memory_type = ?, expires_at = ?, updated_at = ?,"
+                f" previous_content = ?, recall_count = (SELECT SUM(COALESCE(recall_count, 0)) FROM facts WHERE id IN ({marks})),"
+                " recall_keys = (SELECT json_group_array(value) FROM (SELECT DISTINCT k.value FROM facts f,"
+                f" json_each(f.recall_keys) k WHERE f.id IN ({marks}) LIMIT ?)), embedding_model = ? WHERE id = ?",
+                (
+                    content, json.dumps(topics), "long-term" if long_term else "short-term", expires, ts,
+                    prev, *ids, *ids, MAX_RECALL_KEYS, self.llm.model_for("embedding"), keep_id,
+                ),
+            )
+            await self.vec.upsert(keep_id, vec)
+            self.publish("UPDATE", keep_id, content)
+            if len(ids) > 1:  # copies in other languages merged into a folded fact now belong to the kept one (#353)
+                marks = ",".join("?" * (len(ids) - 1))
+                await self.store.execute(
+                    f"UPDATE facts SET merged_into = ? WHERE status = 'merged' AND merged_into IN ({marks})",
+                    (keep_id, *ids[1:]),
+                )
+            for i in ids[1:]:
+                if i in rows:
+                    had, gets = set(await self.sources_of(keep_id)), await self.sources_of(i)
+                    await self.link_sources(keep_id, gets)  # it backs the kept one now (#153)
+                    for src in set(gets) - had:  # until it is learned there too, undoing the merge takes it away again (#181)
+                        await self.store.execute(
+                            "UPDATE fact_sources SET merged_from = ? WHERE fact_id = ? AND source = ?", (i, keep_id, src)
+                        )
+                    if await self._forget(i, folded=True):
+                        self.publish("DELETE", i, rows[i]["content"], reason="merged", merged_into=keep_id)
+            await self.dream_changes.done(change, content=content, updated_at=ts)
         return await self.get_fact(keep_id)
 
-    async def supersede(self, keep_id: int, drop_id: int) -> bool:
+    async def supersede(self, keep_id: int, drop_id: int, *, dream_id: str | None = None) -> bool:
         """Latest wins: ``drop_id`` is superseded by ``keep_id`` (#152). It stays as history, out of recall and every
         prompt, and its text is also kept as ``previous_content`` of ``keep_id``."""
-        drop = await self.store.fetchone("SELECT content FROM facts WHERE id = ?", (drop_id,))
-        keep = await self.store.fetchone("SELECT id FROM facts WHERE id = ?", (keep_id,))
+        drop = await self.store.fetchone("SELECT content, updated_at FROM facts WHERE id = ?", (drop_id,))
+        keep = await self.store.fetchone("SELECT previous_content, updated_at FROM facts WHERE id = ?", (keep_id,))
         if drop is None or keep is None:
             return False
         ts = now_iso()
+        change = await self.dream_changes.begin(
+            dream_id, "contradiction", keep_id, [drop_id],
+            {"previous_content": keep["previous_content"], "updated_at": drop["updated_at"], "kept_at": keep["updated_at"]},
+        )
         await self.store.execute(
             "UPDATE facts SET previous_content = ?, updated_at = ? WHERE id = ?", (drop["content"], ts, keep_id)
         )
@@ -2772,11 +2821,14 @@ class FactMemory:
             (keep_id, ts, drop_id),
         )
         await self.vec.delete(drop_id)
+        await self.dream_changes.done(change, updated_at=ts)
         await self._out_of_prompts([drop["content"]], [drop_id])
         self.publish("DELETE", drop_id, drop["content"], reason="contradicted", superseded_by=keep_id)
         return True
 
-    async def merge_translation(self, keep_id: int, drop_id: int, by: str = "nightly tidying") -> bool:
+    async def merge_translation(
+        self, keep_id: int, drop_id: int, by: str = "nightly tidying", *, dream_id: str | None = None
+    ) -> bool:
         """``drop_id`` says what ``keep_id`` says in another language (#353): it leaves every read (status
         ``merged``, ``merged_into`` = ``keep_id``, out of the vector index) but stays in the review history, so
         :meth:`unmerge` can bring it back. The kept memory is not changed."""
@@ -2786,6 +2838,7 @@ class FactMemory:
         if drop is None or keep is None or keep_id == drop_id:
             return False
         indexed = self.vec.ready or await self.vec.exists()
+        change = await self.dream_changes.begin(dream_id, "language", keep_id, [drop_id], {})
         # its sources (and those of copies merged into it before) back the kept one now (#153)
         await self.link_sources(keep_id, await self.sources_of(drop_id), merged_from=drop_id)
         db = self.store.db
@@ -2800,11 +2853,13 @@ class FactMemory:
         except BaseException:
             await db.rollback()
             raise
+        await self.dream_changes.done(change)
         self.publish("DELETE", drop_id, drop["content"], reason="merged", merged_into=keep_id)
         return True
 
-    async def unmerge(self, fid: int) -> dict | None:
-        """Undo :meth:`merge_translation`: the memory is active again, as it was. None when it isn't merged."""
+    async def unmerge(self, fid: int, *also: tuple[str, list]) -> dict | None:
+        """Undo :meth:`merge_translation`: the memory is active again, as it was. None when it isn't merged. ``also``:
+        statements for the same commit."""
         await self.ensure_schema()
         row = await self.store.fetchone(
             "SELECT content, merged_into FROM facts WHERE id = ? AND status = 'merged'"
@@ -2814,13 +2869,20 @@ class FactMemory:
         if row is None:
             return None
         [vec] = await self._embed([row["content"]])  # also makes sure the vector table exists
+        if row["merged_into"] is not None:  # the user said these two differ: never merge them again
+            also = (*also, await self.apart_sql([(fid, int(row["merged_into"]))]))
         db = self.store.db
         try:  # the row and its vector change together (one commit)
-            await db.execute(
+            cur = await db.execute(
                 "UPDATE facts SET status = 'active', merged_into = NULL, merged_at = NULL, merged_by = NULL,"
-                " embedding_model = ? WHERE id = ?",
-                (self.llm.model_for("embedding"), fid),
+                " embedding_model = ? WHERE id = ? AND status = 'merged' AND merged_into IS ?",
+                (self.llm.model_for("embedding"), fid, row["merged_into"]),
             )
+            if not cur.rowcount:  # gone, or brought back, while its words were embedded
+                await db.rollback()
+                return None
+            for sql, params in also:
+                await db.execute(sql, params)
             await db.execute(f"DELETE FROM {self.vec.name} WHERE rowid = ?", (fid,))
             await db.execute(f"INSERT INTO {self.vec.name}(rowid, embedding) VALUES(?, ?)", (fid, pack(vec)))
             # the sources its merge gave the other memory go back with it (#153), and nothing else
@@ -2829,10 +2891,6 @@ class FactMemory:
         except BaseException:
             await db.rollback()
             raise
-        if row["merged_into"] is not None:  # the user said these two differ: never merge them again
-            apart = await self.kept_apart()
-            apart.add(tuple(sorted((fid, int(row["merged_into"])))))
-            await self.store.set_meta(KEPT_APART_META, json.dumps(sorted(apart)[-1000:]))
         self.publish("ADD", fid, row["content"], reason="unmerged")
         return await self.get_fact(fid)
 
@@ -2860,20 +2918,35 @@ class FactMemory:
         except (TypeError, ValueError):
             return set()
 
-    async def promote_recalled(self, min_recalls: int, limit: int = 50) -> list[dict]:
-        """Short-term facts recalled at least ``min_recalls`` times become long-term (no expiry)."""
+    async def apart_sql(self, pairs: list[tuple[int, int]]) -> tuple[str, list]:
+        """The user took a merge or a settled contradiction back: dreaming never does these pairs again. As a statement,
+        for the same commit as what was taken back."""
+        apart = await self.kept_apart() | {(min(p), max(p)) for p in pairs}
+        return "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", [KEPT_APART_META, json.dumps(sorted(apart)[-1000:])]
+
+    async def promote_recalled(
+        self, min_recalls: int, limit: int = 50, *, min_queries: int = 0, dream_id: str | None = None
+    ) -> list[dict]:
+        """Short-term facts recalled at least ``min_recalls`` times, for at least ``min_queries`` different questions
+        (#181), become long-term (no expiry)."""
         await self.ensure_schema()
         rows = await self.store.fetchall(
             f"SELECT {MEMORY_COLUMNS} FROM facts WHERE {ACTIVE} AND memory_type = 'short-term' AND recall_count >= ?"
-            " AND state != 'superseded' AND (expires_at IS NULL OR expires_at > ?) ORDER BY recall_count DESC LIMIT ?",
-            (min_recalls, now_iso(), limit),
+            " AND state != 'superseded' AND (expires_at IS NULL OR expires_at > ?)"
+            " AND json_array_length(recall_keys) >= ? ORDER BY recall_count DESC LIMIT ?",
+            (min_recalls, now_iso(), min_queries, limit),
         )
         out = []
         for r in rows:
+            change = await self.dream_changes.begin(
+                dream_id, "promoted", int(r["id"]), [], {"expires_at": r["expires_at"], "updated_at": r["updated_at"]}
+            )
+            ts = now_iso()
             await self.store.execute(
                 "UPDATE facts SET memory_type = 'long-term', expires_at = NULL, updated_at = ? WHERE id = ?",
-                (now_iso(), int(r["id"])),
+                (ts, int(r["id"])),
             )
+            await self.dream_changes.done(change, updated_at=ts)
             self.publish("UPDATE", int(r["id"]), r["content"], reason="promoted")
             out.append(_row_to_memory(r))
         return out

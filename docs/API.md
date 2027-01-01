@@ -2238,7 +2238,8 @@ deleted facts). An insight with other evidence too keeps that evidence; one the 
 - `PUT /api/memories/workspace/{soul|user|memory}` `{content}` → `{saved}`
 - `GET /api/memories/personas` → `[{id, name, description, soul_md}]` (SOUL.md presets rendered with the current assistant and user names)
 
-- `GET /api/memories/dreams?limit=`, `POST /api/memories/dreams/run`, `GET /api/memories/dreams/{id}`: see section 15.
+- `GET /api/memories/dreams?limit=`, `POST /api/memories/dreams/run`, `GET /api/memories/dreams/{id}`,
+  `POST /api/memories/dreams/{id}/undo`: see section 15.
 
 When sqlite-vec cannot load, list/topics/graph return empty data and write routes return 503.
 
@@ -3566,11 +3567,24 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
 - Domain event `user_model.updated` `{summary_changed: bool, insights: int (insights changed), questions: int (open questions now)}`.
 
 ### Dreams (nightly consolidation)
-- **Dream** `{id, started_at, finished_at, status: "running"|"completed"|"error", trigger: "schedule"|"manual", stats: {facts_reviewed, merged, contradictions_resolved, promoted, expired, insights_updated, languages_merged}, journal_md, error}`
+- **Dream** `{id, started_at, finished_at, status: "running"|"completed"|"error", trigger: "schedule"|"manual", stats: {facts_reviewed, merged, contradictions_resolved, promoted, expired, insights_updated, languages_merged}, journal_md, error, changes: [DreamChange]}`
   (`merged` = facts folded into another; `error` lists steps that failed while the rest completed, else `null`;
   dreams still running when the backend restarts become `error`)
 - `GET /api/memories/dreams?limit=` → `[Dream]` newest first; `POST /api/memories/dreams/run` → `Dream` (status `running`;
   returns the running dream if one is already in progress); `GET /api/memories/dreams/{id}` → `Dream` (404 missing)
+- **DreamChange** (#181) `{id, kind: "merged"|"language"|"contradiction"|"promoted", fact_id, text, others: [text],
+  undone_at, can_undo, reason: "changed"|"expired"|null}`: one change to the user's memories, in the order they
+  happened. `text` is the memory that stayed, `others` the ones it replaced (with its own words before a merge, when they
+  changed). `reason` says why an undo is no longer possible: a memory in it was edited, merged, moved to history or deleted
+  since, or a short-term memory in it would have run out by now.
+- `POST /api/memories/dreams/{id}/undo` `{change_id?}` → `{dream, undone, skipped: [{id, reason}]}`: takes back one change,
+  or every change of that dream, last first, when `change_id` is left out. Memories come back with their ids, sources,
+  topics and dates; the pairs in an undone merge or contradiction are never merged or settled by dreaming again; an undone
+  promotion counts its recalls from zero. Changes that can't be undone are skipped. 404 for an unknown dream or change,
+  409 while a dream runs. Expired memories stay gone, and the user model is not rolled back.
+- Copies kept for undo go after `dreaming.undo_days` (30), when a short-term memory in them runs out, and with the memory:
+  deleting a memory also deletes every change that holds it or a memory folded into it, and forgetting a source deletes
+  the merges that hold something it said (ADR 0041). `changes` is then shorter than `stats`.
 - Schedule: once per local day (assistant timezone) at or after `dreaming.time`, only when there was no chat turn or user
   message for `dreaming.require_idle_minutes`. Steps: merge near-duplicates (similarity ≥ `merge_similarity` and word
   overlap ≥ `merge_min_overlap`, never facts whose names/places/numbers conflict; the kept fact keeps its id), settle
@@ -3600,10 +3614,11 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   asked again until either fact changes (meta `dreaming.language_pairs`); an unclear one is asked again next time. At
   most half of `dreaming.max_model_calls` go to this step. `stats.languages_merged` counts these merges (also in
   `merged`), and the journal names each pair. Then promote short-term
-  facts recalled ≥ `promote_min_recalls` times, purge expired, refresh the user model. Model calls for merging and
+  facts recalled ≥ `promote_min_recalls` times for ≥ `promote_min_queries` (2) different questions (the same words count
+  once, so a routine that asks the same thing every day doesn't keep a memory by itself), purge expired, refresh the user model. Model calls for merging and
   contradictions are capped by `dreaming.max_model_calls`. `journal_md` is first person ("Tonight I merged 3 duplicate
   memories into 1 ..."). A notification (kind `info`, `payload.dream_id`) is sent only when something other than expiry changed.
-- Domain event `dream.updated` → `Dream` (when it starts and when it finishes).
+- Domain event `dream.updated` → `Dream` (when it starts, when it finishes and when something in it was undone).
 - Memory flush: `FactMemory.flush_conversation(transcript, user_name) -> [{action, id, content}]` stores durable facts from
   turns about to be compressed: one extraction call over user/assistant lines (tool and system lines dropped, bounded by
   `memory.flush_max_chars`), at most `memory.flush_max_facts` facts through the normal CUD path, `memory.updated` per change.
@@ -3722,7 +3737,8 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   outside the standard library (`requests`, `bs4`), uses `while True`, sleeps (`time.sleep`, `tools.time_sleep`), calls
   memory functions (`memory_*`) or returns `{"alert": ...}` with a `changed`/`noteworthy` condition, or reads a key the
   tool's result never has (#366; `sentient.tasks.scripts.RESULT_KEYS`/`ITEM_KEYS`: `web_fetch` →
-  `{url, title, content, truncated}`, `web_search` → `{query, provider, results: [{title, url, snippet}], note?}`,
+  `{url, title, content, truncated}`, `web_search` → `{query, provider, results: [{title, url, snippet}], note?}` (`provider`: who answered; a search without a
+  key asks `duckduckgo`, then `brave`, `mojeek` and `startpage` until one does, without those the installed `ddgs` has switched off, #656),
   `news_search`/`news_top_headlines` → `{provider, query|country+category, articles: [{title, source, url,
   published_at, summary}]}`; for example `tools.web_fetch(...)["html"]`, or a string key on the `results` list). The
   planner prompt lists the same shapes. With the user's request (the original prompt, their messages in the task's
