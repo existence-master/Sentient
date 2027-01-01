@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS facts (
     scope           TEXT NOT NULL DEFAULT 'personal',       -- personal | work | always | a project's name (#155)
     recall_count    INTEGER NOT NULL DEFAULT 0,             -- times recalled into a prompt (dreaming promotes them)
     last_recalled_at TEXT,
+    recall_keys     TEXT NOT NULL DEFAULT '[]',             -- JSON: a short hash per different question it came up for (#181)
     merged_into     INTEGER,                                -- the memory the nightly tidy-up merged this one into (#353)
     merged_at       TEXT,                                   -- kept for undo
     merged_by       TEXT,

@@ -1,14 +1,15 @@
 /** Dreams: the nightly memory consolidation, as a timeline of first-person journal entries. */
-import { IconAlertTriangle, IconChevronDown, IconMoonStars, IconSparkles } from '@tabler/icons-react'
+import { IconAlertTriangle, IconArrowBackUp, IconArrowsJoin2, IconChevronDown, IconLanguage, IconMoonStars, IconPin, IconReplace, IconSparkles } from '@tabler/icons-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Alert, Button, EmptyState, Markdown, Skeleton, Spinner } from '@/components/ui'
+import { Alert, Button, ConfirmDialog, EmptyState, Markdown, Skeleton, Spinner } from '@/components/ui'
 import { useConfig } from '@/hooks/core'
 import { errorMessage, isNotImplemented } from '@/lib/api'
-import { useDreams, useRunDream } from '@/hooks/userModel'
-import type { Dream } from '@/lib/types'
+import { useDreams, useRunDream, useUndoDream } from '@/hooks/userModel'
+import type { Dream, DreamChange } from '@/lib/types'
 import { cn, formatDuration, formatTime, parseDate } from '@/lib/utils'
+import { DREAM_KEPT_REASON, dreamChangeNote, dreamUndoMessage } from './dreamChanges'
 import { dreamStatChips } from './meta'
 
 function dreamDay(d: Dream, now = new Date()): string {
@@ -95,6 +96,8 @@ function DreamEntry({ dream: d, defaultOpen }: { dream: Dream; defaultOpen: bool
   const chips = dreamStatChips(d.stats)
   const duration = d.finished_at ? (parseDate(d.finished_at)?.getTime() ?? 0) - (parseDate(d.started_at)?.getTime() ?? 0) : null
   const long = d.journal_md.length > 280
+  // a night that was cut short keeps what it had already done
+  const changes = d.changes?.length ? <DreamChanges dream={d} changes={d.changes} defaultOpen={defaultOpen} /> : null
 
   return (
     <motion.li layout="position" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="relative flex list-none gap-4">
@@ -153,9 +156,79 @@ function DreamEntry({ dream: d, defaultOpen }: { dream: Dream; defaultOpen: bool
             ) : (
               <p className="px-5 py-4 text-sm text-fg-subtle">Nothing needed tidying.</p>
             )}
+            {changes}
           </div>
         )}
+        {d.status === 'error' && changes && <div className="mt-2 rounded-2xl border border-border bg-surface [&>*]:border-t-0">{changes}</div>}
       </div>
     </motion.li>
+  )
+}
+
+const CHANGE_ICONS = { merged: IconArrowsJoin2, language: IconLanguage, contradiction: IconReplace, promoted: IconPin }
+
+/** Each memory a night changed, with a way back (#181). */
+function DreamChanges({ dream, changes, defaultOpen }: { dream: Dream; changes: DreamChange[]; defaultOpen: boolean }) {
+  const [open, setOpen] = useState(defaultOpen)
+  const [asking, setAsking] = useState(false)
+  const undo = useUndoDream()
+  const left = changes.filter((c) => c.can_undo).length
+
+  const run = (change?: number) =>
+    undo.mutateAsync({ id: dream.id, change }).then(
+      (r) => {
+        const { title, description } = dreamUndoMessage(r)
+        if (r.undone) toast.success(title, { description })
+        else toast(title, { description })
+      },
+      (e) => void toast.error('Couldn’t undo that', { description: errorMessage(e) })
+    )
+
+  return (
+    <div className="border-t border-border px-5 py-3">
+      <div className="flex min-h-7 items-center justify-between gap-3">
+        <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-1 text-xs font-medium text-fg-muted hover:text-fg">
+          {changes.length === 1 ? 'The memory I changed' : `The ${changes.length} memories I changed`}
+          <IconChevronDown size={13} className={cn('transition-transform', open && 'rotate-180')} />
+        </button>
+        {open && left > 1 && (
+          <Button size="sm" variant="ghost" leftIcon={<IconArrowBackUp size={14} />} disabled={undo.isPending} onClick={() => setAsking(true)}>
+            Undo all
+          </Button>
+        )}
+      </div>
+      {open && (
+        <ul className="mt-1.5 space-y-2.5 pb-1">
+          {changes.map((c) => {
+            const Icon = CHANGE_ICONS[c.kind] ?? IconSparkles
+            return (
+              <li key={c.id} className="flex items-start gap-3">
+                <Icon size={15} aria-hidden className="mt-0.5 shrink-0 text-fg-subtle" />
+                <div className="min-w-0 flex-1">
+                  <div className="break-words text-sm text-fg">{c.text}</div>
+                  <div className={cn('mt-0.5 break-words text-xs text-fg-subtle', c.undone_at && 'line-through')}>{dreamChangeNote(c)}</div>
+                </div>
+                {c.can_undo ? (
+                  <Button size="sm" variant="ghost" disabled={undo.isPending} aria-label={`Undo: ${c.text}`} onClick={() => void run(c.id)}>
+                    Undo
+                  </Button>
+                ) : (
+                  <span className="shrink-0 pt-0.5 text-xs text-fg-subtle">{c.undone_at ? 'Undone' : c.reason ? DREAM_KEPT_REASON[c.reason] : ''}</span>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      <ConfirmDialog
+        open={asking}
+        onOpenChange={setAsking}
+        tone="primary"
+        title="Undo what I changed?"
+        description="Your memories go back to how they were before that tidy-up. I won’t merge or replace the same ones again."
+        confirmLabel="Undo all"
+        onConfirm={() => run()}
+      />
+    </div>
   )
 }

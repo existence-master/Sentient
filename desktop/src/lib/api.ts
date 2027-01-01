@@ -42,6 +42,7 @@ import type {
   DeviceNode,
   DevicePairing,
   Dream,
+  DreamUndone,
   FeedStatus,
   HermesPart,
   MemoryExport,
@@ -838,7 +839,13 @@ export const api = {
     /** §15 dreams: overnight memory consolidation. */
     dreams: {
       list: (limit = 30) => withDemoFallback(() => http.get<Dream[]>('/api/memories/dreams', { query: { limit } }), () => demo.dreams()),
-      run: () => withDemoFallback(() => http.post<Dream>('/api/memories/dreams/run'), () => demo.runDream())
+      run: () => withDemoFallback(() => http.post<Dream>('/api/memories/dreams/run'), () => demo.runDream()),
+      /** One change, or the whole night when `changeId` is left out. */
+      undo: (id: string, changeId?: number) =>
+        withDemoFallback(
+          () => http.post<DreamUndone>(`/api/memories/dreams/${enc(id)}/undo`, { change_id: changeId ?? null }),
+          () => demo.undoDream(id, changeId)
+        )
     }
   },
 

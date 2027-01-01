@@ -3,6 +3,7 @@ import { IconPlus, IconRefresh, IconUserHeart } from '@tabler/icons-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Button, Dialog, Field, Select, Skeleton, Textarea } from '@/components/ui'
+import { Markdown } from '@/components/ui/Markdown'
 import { useBootstrap } from '@/hooks/core'
 import { errorMessage } from '@/lib/api'
 import { useUserModelActions } from '@/hooks/userModel'
@@ -56,7 +57,7 @@ export function Portrait({ model, loading, onAdd }: { model?: UserModel; loading
             <Skeleton className="h-4 w-2/3" />
           </div>
         ) : model?.summary?.trim() ? (
-          <p className="selectable mt-3 max-w-3xl text-[15px] leading-[1.75] text-fg-muted">{model.summary}</p>
+          <Markdown asWritten className="selectable mt-3 max-w-3xl !text-[15px] !leading-[1.75] text-fg-muted">{model.summary}</Markdown>
         ) : (
           <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-fg-muted">
             I’m still getting to know you. As we talk, I’ll write down what I notice here, and you can correct anything that isn’t quite right.
