@@ -117,7 +117,7 @@ def asked_to_stop(text: str) -> bool:
 
 
 def by_letters(text: str, pair: Pair) -> str | None:
-    """Which of the two it was, when the letters alone say so."""
+    """Which of the two it was, when the letters alone say so: kanji without kana may be Japanese or Chinese."""
     a, b = LANGUAGES[pair.mine][2], LANGUAGES[pair.theirs][2]
     if a == b:
         return None
@@ -127,7 +127,7 @@ def by_letters(text: str, pair: Pair) -> str | None:
     share = {code: sum(1 for c in letters if own and re.match(own, c)) / len(letters)
              for code, own in ((pair.mine, a), (pair.theirs, b))}
     if {pair.mine, pair.theirs} == {"ja", "zh"}:  # both write in characters, only Japanese in kana as well
-        return "ja" if share["ja"] > 0 else "zh"
+        return "ja" if share["ja"] > 0 else None
     best = max(share, key=lambda code: share[code])
     if share[best] > 0.3:
         return best
@@ -141,7 +141,7 @@ async def which(llm: Any, text: str, pair: Pair) -> str:
     if found:
         return found
     a, b = pair.names()
-    answer = await llm.complete_text("fast", [{"role": "system", "content": WHICH.format(a=a, b=b)},
+    answer = await llm.complete_text("voice", [{"role": "system", "content": WHICH.format(a=a, b=b)},
                                               {"role": "user", "content": text}])
     said = re.sub(r"<think>.*?</think>", "", answer or "", flags=re.DOTALL).lower()
     return pair.theirs if b.lower() in said and a.lower() not in said else pair.mine

@@ -28,6 +28,7 @@ from sentient.voice.numbers import missing, with_digits
     ("hi", "साढ़े सात सौ रुपये", "साढ़े सात सौ रुपये"),
     ("ru", "Поезд отходит без четверти девять, встретимся в половине восьмого.", "Поезд отходит 8:45, встретимся в 7:30."),
     ("ja", "電車は九時十五分前に出ます。七時半に会いましょう。", "電車は8:45に出ます。7:30に会いましょう。"),
+    ("ja", "十九時半に会いましょう。二十三時十五分前、19時半", "十九時半に会いましょう。二十三時十五分前、19時半"),  # not cut apart
     ("ta", "எட்டு மணிக்கு", "எட்டு மணிக்கு"),
 ])
 def test_times_in_words_become_digits(code, said, written):
@@ -46,6 +47,18 @@ def test_times_in_words_become_digits(code, said, written):
     ("Room 417 and 3 bags", "Habitación 471 y tres maletas", ["417"]),
     ("8:45", "८:४५ बजे", []),
     ("8:45", "8時45分", []),
+    ("19.90 euros", "1990 euros", ["19.90"]),
+    ("19.90 euros", "19 euros 90", []),
+    ("1,500 people and 1,50,000 rupees", "1 500 personnes et 150000 roupies", []),
+    ("1,500 people", "15 personnes", ["1,500"]),
+    ("At 8:45.", "45 euros at 8.", ["8:45"]),
+    ("At 8:45.", "A las 8 y 45.", []),
+    ("At 7:30.", "A las 7:45.", ["7:30"]),
+    ("At 7:00.", "A las 7:45.", ["7:00"]),
+    ("At 7:00.", "A las 7.", []),
+    ("At 7:30.", "A las 7.", ["7:30"]),
+    ("At 7:30.", "Um halb 8.", []),
+    ("At 12:30, on 12.05.2027", "00:30, le 12 mai 2027", []),
 ])
 def test_numbers_that_got_lost(source, translated, lost):
     assert missing(source, translated) == lost

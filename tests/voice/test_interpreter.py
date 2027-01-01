@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 import respx
@@ -20,7 +22,7 @@ from sentient.voice.interpreter import (
 from sentient.voice.stt import DeepgramSTT, ElevenLabsSTT, OpenAISTT
 from tests.conftest import FakeProvider
 from tests.nodes.conftest import hello, pair_device
-from tests.voice.conftest import collect_until, frames, silence, tone
+from tests.voice.conftest import SlowProvider, collect_until, frames, silence, tone
 
 ES = Pair("en", "es")
 VOICES = [{"id": "zira", "name": "Microsoft Zira Desktop - English (United States)", "language": "409"},
@@ -56,7 +58,7 @@ def test_language_names_and_codes():
 def test_letters_tell_languages_apart():
     assert by_letters("कितना किराया लगेगा?", Pair("en", "hi")) == "hi"
     assert by_letters("How much is it?", Pair("en", "hi")) == "en"
-    assert by_letters("この席は空いていますか", Pair("zh", "ja")) == "ja" and by_letters("多少钱", Pair("zh", "ja")) == "zh"
+    assert by_letters("この席は空いていますか", Pair("zh", "ja")) == "ja" and by_letters("東京駅", Pair("zh", "ja")) is None
     assert by_letters("¿Cuánto cuesta?", ES) is None and by_letters("किती", Pair("hi", "mr")) is None
 
 
@@ -250,6 +252,104 @@ def test_times_go_out_in_digits_and_a_lost_one_is_pointed_out(voice_client):
     assert lines[1]["translation"] == "Esté allí pronto." and lines[1]["note"] == "Check this one: it may not say 7:30."
     asked = client.core.llm.text_calls
     assert asked[0]["messages"][1]["content"] == "The train leaves at 8:45." and "8:45" in asked[1]["messages"][0]["content"]
+
+
+def until_listening(ws):
+    return collect_until(ws, lambda m: m.get("type") == "state" and m["state"] == "listening")
+
+
+def audio(got):
+    return [m for m in got if isinstance(m, dict) and m["type"] == "audio"]
+
+
+def held(client, name):
+    """``client.tts.synthesize`` or ``llm.complete_text`` waits until the test lets it go on."""
+    owner = client.tts if name == "synthesize" else client.core.llm
+    real, started, go = getattr(owner, name), asyncio.Event(), asyncio.Event()
+
+    async def wait(*args, **kwargs):
+        started.set()
+        await go.wait()
+        return await real(*args, **kwargs)
+
+    setattr(owner, name, wait)
+    return started, go
+
+
+def test_one_translation_plays_after_the_other(voice_client):
+    client = voice_client()
+    interpreted(client, [("One.", "en"), ("Two.", "en"), ("Three.", "en")], ["Uno.", "Dos.", "Tres."])
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        begin(ws)
+        ws.send_json({"type": "translate", "languages": ["en", "es"]})
+        collect_until(ws, lambda m: m.get("type") == "translating")
+        at = []
+        for _ in range(2):
+            speak(ws)
+            at += audio(until_listening(ws))
+        assert [m["sentence_index"] for m in at] == [0, 1]  # index 0 would stop the one that still plays
+        ws.send_json({"type": "interrupt"})
+        speak(ws)
+        assert [m["sentence_index"] for m in audio(collect_until(ws, lambda m: m.get("type") == "audio_end"))] == [0]
+
+
+def test_stopping_drops_what_is_being_spoken_and_what_waits(voice_client):
+    client = voice_client()
+    said = [("One.", "en"), ("Two.", "en"), ("Three.", "en")]
+    interpreted(client, said, ["Uno.", "Tres."])
+    started, go = held(client, "synthesize")
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        begin(ws)
+        ws.send_json({"type": "translate", "languages": ["en", "es"]})
+        speak(ws)
+        client.portal.call(started.wait)
+        speak(ws)  # waits for the first one
+        ws.send_json({"type": "ping"})
+        collect_until(ws, lambda m: m.get("type") == "pong")
+        ws.send_json({"type": "translate", "off": True})
+        off = collect_until(ws, lambda m: m.get("type") == "translating" and not m["on"])
+        ws.send_json({"type": "translate", "languages": ["es", "en"]})
+        client.portal.call(go.set)
+        again = collect_until(ws, lambda m: m.get("type") == "translating" and m["on"])
+        assert not audio(off + again)
+        assert said == [("Two.", "en"), ("Three.", "en")]  # the second was never listened to
+        said.pop(0)
+        speak(ws)
+        assert line(ws)[0]["translation"] == "Tres."
+
+
+def test_an_interruption_while_it_translates_counts(voice_client):
+    client = voice_client()
+    interpreted(client, [("One.", "en"), ("Two.", "en")], ["Uno.", "Dos."])
+    started, go = held(client, "complete_text")
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        begin(ws)
+        ws.send_json({"type": "translate", "languages": ["en", "es"]})
+        speak(ws)
+        client.portal.call(started.wait)
+        ws.send_json({"type": "interrupt"})
+        ws.send_json({"type": "ping"})
+        collect_until(ws, lambda m: m.get("type") == "pong")
+        client.portal.call(go.set)
+        got = collect_until(ws, lambda m: m.get("type") == "translation")
+        assert got[-1]["translation"] == "Uno." and not audio(got)
+        speak(ws)
+        got = collect_until(ws, lambda m: m.get("type") == "audio_end")
+        assert [m["text"] for m in audio(got)] == ["Dos."]
+
+
+def test_starting_ends_what_the_assistant_was_saying(voice_client):
+    client = voice_client(llm=SlowProvider(replies=["A long answer about the weather. " * 20]))
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        begin(ws)
+        ws.send_json({"type": "text", "text": "How is the weather?"})
+        collect_until(ws, lambda m: m.get("type") == "audio")
+        ws.send_json({"type": "translate", "languages": ["en", "es"]})
+        collect_until(ws, lambda m: m.get("type") == "translating")
+        ws.send_json({"type": "ping"})
+        assert not audio(collect_until(ws, lambda m: m.get("type") == "pong"))
+        session = next(iter(client.core.voice.sessions))
+        assert session._turn is None or session._turn.done()
 
 
 async def test_only_a_model_on_this_computer_is_loaded_early():

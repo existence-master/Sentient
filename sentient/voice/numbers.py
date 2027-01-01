@@ -11,6 +11,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 
 
 @dataclass(frozen=True)
@@ -156,7 +157,7 @@ def _build() -> dict[str, list[_Rule]]:
     for code, lang in _WORDS.items():
         hours = _hours(lang.hours) | _hours(lang.ordinals)
         minutes = {_plain(w): n for w, n in lang.minutes.items()} | {str(n): n for n in lang.minutes.values()}
-        edge = ("", "") if code == "ja" else (r"(?<![\w:.,])", r"(?![\w])(?![:.,]\d)")
+        edge = (r"(?<![一二三四五六七八九十百\d])", "") if code == "ja" else (r"(?<![\w:.,])", r"(?![\w])(?![:.,]\d)")
         end = _ONLY_TIMES.get(code, "")
         out[code] = []
         for pattern, fn in lang.rules:
@@ -186,28 +187,62 @@ def with_digits(text: str, code: str) -> str:
 
 
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
+_GROUPED = re.compile(r"\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*|\d{1,2}(?:,\d{2})+,\d{3}")  # 1,500 1.500.000 1,50,000
+_SPACED = re.compile(r"(?<=\d)[ \u00a0\u202f](?=\d{3}(?!\d))")  # 1 500
+# hour and minutes however a language writes them: 8:45, 8 h 45, 8時45分, las 8 y 45
+_CLOCK = re.compile(r"(?<![\d.,:])(\d{1,2})(?!\d)[^\d,;!?\n]{1,10}?(\d{2})(?![\d]|[.,:]\d)")
+# "half" in the languages of ``interpreter.LANGUAGES``: "7 e mezza", "halb 8"
+_HALF = re.compile(
+    r"half|hal[bv]|media|mezz|meia|demi|साढ़े|साडे|সাড়ে|అర|அரை|半|반|ครึ่ง|rưỡi|buçuk|setengah|pół|půl|fél|jumătate|"
+    r"полови|пів|μισ|puoli|نصف|חצי", re.I)
 
 
 def _western(text: str) -> str:
     return "".join(str(unicodedata.digit(c)) if c.isdigit() and not c.isascii() and unicodedata.digit(c, None) is not None else c for c in text)
 
 
+def _values(number: str) -> set[Decimal]:
+    """What a written number may mean: "1,500" is fifteen hundred to some and one and a half to others."""
+    out = set()
+    if _GROUPED.fullmatch(number):
+        out.add(Decimal(re.sub(r"[.,]", "", number)))
+    whole, mark, rest = max(number.rpartition("."), number.rpartition(","), key=lambda p: len(p[0]))
+    whole = re.sub(r"[.,]", "", whole)
+    out.add(Decimal(f"{whole}.{rest}" if mark else rest))
+    return out
+
+
+def _has_time(hour: int, minute: int, text: str) -> bool:
+    hours = {hour % 24, (hour + 12) % 24}
+    clocks = {(int(h) % 24, int(m)) for h, m in _CLOCK.findall(text) if int(m) < 60}
+    if any((h, minute) in clocks for h in hours):
+        return True
+    if minute not in (0, 30):
+        return False
+    with_minutes = {h for h, _ in clocks}
+    alone = {int(n) % 24 for n in re.findall(r"(?<![\d.,:])\d{1,2}(?![\d]|[.,:]\d)", text)} - with_minutes
+    if minute == 0:
+        return bool(hours & alone)
+    return bool(_HALF.search(text)) and bool((hours | {(h + 1) % 24 for h in hours}) & alone)  # "halb 8" is 7:30
+
+
 def missing(source: str, translated: str) -> list[str]:
     """Times, prices and numbers from ten up in ``source`` that ``translated`` doesn't have. An hour may be in 24 hours,
     and a half hour in words."""
     said, got = _western(source), _western(translated)
-    parts = set(re.findall(r"\d+", got))
-    whole = {re.sub(r"\D", "", n) for n in _NUMBER.findall(got)}
+    there = {v for text in (got, _SPACED.sub("", got)) for n in _NUMBER.findall(text) if ":" not in n for v in _values(n)}
     out = []
     for n in _NUMBER.findall(said):
         bits = re.findall(r"\d+", n)
-        if re.sub(r"\D", "", n) in whole or all(b in parts for b in bits):
-            continue
         if ":" in n:
-            hour = {str(int(bits[0]) % 24), str((int(bits[0]) + 12) % 24), bits[0], f"{int(bits[0]):02d}"}
-            if hour & parts and (bits[1] in parts or bits[1] in ("00", "30")):
-                continue
+            found = len(bits) == 2 and _has_time(int(bits[0]), int(bits[1]), got)
         elif len(bits) == 1 and int(n) < 10:  # "3 bags" may well be "tres maletas"
             continue
-        out.append(n)
+        elif len(bits) > 2 and not _GROUPED.fullmatch(n):  # a date: its month may be a word now
+            found = all(int(b) < 13 or Decimal(b) in there for b in bits) or n in got
+        else:
+            found = bool(_values(n) & there) or (  # "19 euros 90"
+                len(bits) == 2 and re.search(rf"(?<!\d){bits[0]}[^\d.,;:!?\n]{{1,12}}{bits[1]}(?!\d)", got) is not None)
+        if not found:
+            out.append(n)
     return out
