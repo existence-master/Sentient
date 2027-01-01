@@ -135,6 +135,9 @@ def test_a_key_cut_by_the_read_limit_leaves_nothing(caplog):
     # the last letters of a whole value are also how another one starts
     (["first-secret-ab", "ab-second-secret"], "key first-secret-ab", "key "),
     (["first-secret-ab", "ab-second-secret"], "key first-secret-ab-sec", "key "),
+    # one reaches into the next, which reaches into the one that was cut
+    (["first-long-secret-XY", "XY-middle-key-ZZ", "ZZ-tail-secret"], "key first-long-secret-XY-middle-key-ZZ-ta", "key "),
+    (["first-long-secret-XY"], "key first-long-secret-XY and fir", "key <secret> and "),
 ])
 def test_overlapping_keys_leave_nothing_at_the_cut(caplog, values, line, kept):
     caplog.set_level(logging.INFO, logger="sentient.integrations.mcp")
@@ -143,6 +146,20 @@ def test_overlapping_keys_leave_nothing_at_the_cut(caplog, values, line, kept):
     log.stream.close()
     os.close(log._read_fd)
     assert caplog.messages == [f"mcp server s: {kept}… [truncated]"]
+
+
+@pytest.mark.parametrize(("line", "kept"), [
+    ("key first-long-secret-XY-middle-key-ZZ-tail-secret end", "key <secret> end"),
+    ("ZZ-tail-secret, XY-middle-key-ZZ", "<secret>, <secret>"),
+    ("nothing here", "nothing here"),
+])
+def test_overlapping_keys_inside_a_line(caplog, line, kept):
+    caplog.set_level(logging.INFO, logger="sentient.integrations.mcp")
+    log = _ServerErrLog("s", {"a": "first-long-secret-XY", "b": "XY-middle-key-ZZ", "c": "ZZ-tail-secret"})
+    log._emit(line)
+    log.stream.close()
+    os.close(log._read_fd)
+    assert caplog.messages == [f"mcp server s: {kept}"]
 
 
 def test_a_process_the_server_left_running_does_not_keep_the_reader(caplog):

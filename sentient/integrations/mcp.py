@@ -111,15 +111,14 @@ class _ServerErrLog:
         self.name = name
         # stderr is read a line at a time, so a saved value that ends in a newline or spans several
         # lines (a pasted key, a PEM block) would never match whole. Hide the stripped value and
-        # each of its non-empty lines instead, longest first so a short piece cannot break a longer
-        # one before it is replaced.
+        # each of its non-empty lines instead.
         pieces = set()
         for value in env.values():
             text = str(value)
             for piece in [text.strip(), *(line.strip() for line in text.splitlines())]:
                 if len(piece) >= MIN_REDACTED_VALUE:
                     pieces.add(piece)
-        self._values = sorted(pieces, key=len, reverse=True)
+        self._values = sorted(pieces)
         self._read_fd, write_fd = os.pipe()
         self.stream = os.fdopen(write_fd, "w", encoding="utf-8", errors="replace")
         self._thread = threading.Thread(target=self._pump, name=f"mcp-errlog:{name}", daemon=True)
@@ -139,27 +138,31 @@ class _ServerErrLog:
             self.stream.close()
         self._thread.join(timeout=2)
 
-    def _redact(self, line: str) -> str:
+    def _redact(self, line: str, *, truncated: bool = False) -> str:
+        """Every key in the line is found before any is hidden, and keys that overlap are hidden as one: hiding one
+        first would leave the rest of the other. ``truncated``: the line was cut while reading, so a key it ends in
+        the middle of goes too, with every key that reaches into it."""
+        spans = [m.span(1) for v in self._values for m in re.finditer(f"(?=({re.escape(v)}))", line)]
+        cut = max((n for v in self._values for n in range(1, len(v) + 1) if line.endswith(v[:n])), default=0) if truncated else 0
+        if cut:
+            spans.append((len(line) - cut, len(line)))
+        merged: list[list[int]] = []
+        for start, end in sorted(spans):
+            if merged and start < merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        if cut:
+            line = line[:merged.pop()[0]]
+        for start, end in reversed(merged):
+            line = f"{line[:start]}<secret>{line[end:]}"
         # secrets.redact (#561) hides every key the engine has read; until it lands, the values this
-        # server was actually given are the ones it can print, so hide those by exact match.
+        # server was actually given are the ones it can print, so those are hidden above by exact match.
         redact = getattr(secrets, "redact", None)
-        if callable(redact):
-            line = redact(line)
-        for value in self._values:
-            line = line.replace(value, "<secret>")
-        return line
+        return redact(line) if callable(redact) else line
 
     def _emit(self, line: str, *, truncated: bool = False) -> None:
-        line = line.rstrip("\r\n")
-        if truncated:  # the line was cut while reading, perhaps in the middle of a value: its first part goes too
-            # looked for before anything is replaced: a shorter value inside that part would hide it from this
-            end = len(line) - max((n for v in self._values for n in range(1, len(v) + 1) if line.endswith(v[:n])), default=0)
-            for v in self._values:  # and a whole value that reaches into it goes with it
-                at = line.find(v, max(0, end - len(v) + 1))
-                if 0 <= at < end:
-                    end = at
-            line = line[:end]
-        line = self._redact(line)
+        line = self._redact(line.rstrip("\r\n"), truncated=truncated)
         if not line.strip():
             return
         if truncated or len(line) > MAX_SERVER_LOG_LINE:
