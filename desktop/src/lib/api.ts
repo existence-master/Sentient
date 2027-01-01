@@ -156,6 +156,9 @@ import type {
   SuggestionActionResponse,
   Task,
   TaskCreateRequest,
+  TaskFileBody,
+  TaskFileCheck,
+  TaskTemplate,
   TaskPatch,
   TaskPreview,
   TaskScript,
@@ -663,6 +666,14 @@ export const api = {
     email: (limit = 20) => http.get<EmailTasksStatus>(`/api/tasks/email?limit=${limit}`),
     get: (id: string) => http.get<Task>(`/api/tasks/${enc(id)}`),
     create: (body: TaskCreateRequest) => http.post<Task>('/api/tasks', body),
+    /** The ready tasks of the gallery (#184). */
+    templates: () => http.get<TaskTemplate[]>('/api/tasks/templates'),
+    /** A task as a file to pass on; 409 for parallel agents. */
+    file: (id: string) => http.get<{ filename: string; text: string }>(`/api/tasks/${enc(id)}/file`),
+    /** What a task file would add, with its safety check. Saves nothing. */
+    checkFile: (body: TaskFileBody) => http.post<TaskFileCheck>('/api/tasks/file/check', body),
+    /** 409 when the check found high-risk problems and `accept_risk` isn't set. */
+    addFile: (body: TaskFileBody) => http.post<Task>('/api/tasks/file', body),
     preview: (prompt: string) => http.post<TaskPreview>('/api/tasks/preview', { prompt }),
     update: (id: string, patch: TaskPatch) => http.patch<Task>(`/api/tasks/${enc(id)}`, patch),
     delete: (id: string) => http.delete<OkResponse>(`/api/tasks/${enc(id)}`),
@@ -823,6 +834,10 @@ export const api = {
       http.post<Skill>(`/api/skills/${enc(name)}/approve`, acceptRisk ? { accept_risk: true } : undefined),
     /** Add a skill from a web address; it waits in pending with its safety check (#146). */
     importUrl: (url: string) => http.post<SkillDetail>('/api/skills/import', { url }),
+    /** Add a skill from a file (#184): a SKILL.md's `text`, or a `zip` in base64. */
+    importFile: (body: { filename: string; text?: string; zip?: string }) => http.post<SkillDetail>('/api/skills/import', body),
+    /** The skill as a file to pass on: `text` when it is only a SKILL.md, else `zip`. */
+    file: (name: string) => http.get<{ filename: string; text?: string; zip?: string }>(`/api/skills/${enc(name)}/file`),
     /** `/learn` (#167): draft a skill from a web page, a file or a folder; it waits in pending. */
     learn: (source: string) => http.post<SkillDetail>('/api/skills/learn', { source }),
     reject: (name: string) => http.post<OkResponse>(`/api/skills/${enc(name)}/reject`),

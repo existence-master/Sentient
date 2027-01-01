@@ -76,6 +76,8 @@ for sql in sorted(PKG.rglob("schema.sql")):
     datas.append((str(sql), str(sql.parent.relative_to(REPO))))
 for sql in sorted((PKG / "store" / "migrations").glob("*.sql")):  # .sql migration steps (ADR 0030)
     datas.append((str(sql), str(sql.parent.relative_to(REPO))))
+for template in sorted((PKG / "tasks" / "templates").glob("*.json")):  # the ready tasks of the gallery (#184)
+    datas.append((str(template), str(template.parent.relative_to(REPO))))
 for asset in sorted((PKG / "nodes" / "web").rglob("*")):
     if asset.is_file():
         datas.append((str(asset), str(asset.parent.relative_to(REPO))))

@@ -1,6 +1,7 @@
 import {
   IconAlertTriangle,
   IconArchive,
+  IconDownload,
   IconArrowBackUp,
   IconBulb,
   IconChartBar,
@@ -24,7 +25,8 @@ import { toast } from 'sonner'
 import { Alert, Badge, Button, ConfirmDialog, Markdown, Sheet, Skeleton } from '@/components/ui'
 import { qk } from '@/hooks/queryKeys'
 import { useSkill, useSkillActions } from '@/hooks/skills'
-import { errorMessage } from '@/lib/api'
+import { api, errorMessage } from '@/lib/api'
+import { saveFile } from '@/lib/saveFile'
 import type { SkillDetail as SkillDetailType, SkillsList } from '@/lib/types'
 import { formatDateTime, relativeTime } from '@/lib/utils'
 import { LintList } from './LintList'
@@ -70,6 +72,15 @@ export function SkillBody({ body }: { body: string }) {
       ))}
     </div>
   )
+}
+
+async function saveAsFile(name: string) {
+  try {
+    const file = await api.skills.file(name)
+    saveFile(file.filename, file)
+  } catch (e) {
+    toast.error("Couldn't save the skill", { description: errorMessage(e) })
+  }
 }
 
 export function SkillDetailSheet({
@@ -168,6 +179,9 @@ export function SkillDetailSheet({
           <>
             <Button size="sm" variant="ghost" leftIcon={<IconPencil size={14} />} onClick={() => onEditingChange(true)}>
               Edit
+            </Button>
+            <Button size="sm" variant="ghost" leftIcon={<IconDownload size={14} />} onClick={() => void saveAsFile(s.name)}>
+              Save as a file
             </Button>
             {inActive ? (
               <Button size="sm" variant="ghost" leftIcon={<IconArchive size={14} />} onClick={() => void run('archive', 'archived', () => actions.archive.mutateAsync(s.name), `Archived ${s.name}`)}>

@@ -1,0 +1,21 @@
+{
+  "id": "umbrella",
+  "order": 80,
+  "category": "Keep an eye on",
+  "icon": "umbrella",
+  "title": "Do I need an umbrella?",
+  "summary": "A word in the morning, before you go out.",
+  "prompt": "Every day at {time}, look up today's weather for {place} and tell me in one sentence if I need an umbrella or a warm jacket.",
+  "blanks": [
+    {
+      "id": "place",
+      "label": "City",
+      "example": "Pune"
+    },
+    {
+      "id": "time",
+      "label": "Time",
+      "value": "7:30"
+    }
+  ]
+}

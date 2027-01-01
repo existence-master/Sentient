@@ -2646,6 +2646,37 @@ export interface SkillVetFinding extends SkillLintFinding {
   file?: string
 }
 
+/** A ready task of the gallery (#184). `prompt` has `{id}` where a blank goes. */
+export interface TaskTemplate {
+  id: string
+  category: string
+  icon: string
+  title: string
+  summary: string
+  prompt: string
+  blanks: Array<{ id: string; label: string; value?: string; example?: string }>
+  needs: TaskFileApp[]
+}
+
+export interface TaskFileApp {
+  id: string
+  name: string
+  connected: boolean
+}
+
+export interface TaskFileBody {
+  text: string
+  filename: string
+  accept_risk?: boolean
+}
+
+/** What a task file would add. */
+export interface TaskFileCheck {
+  task: Pick<Task, 'name' | 'description' | 'priority' | 'schedule' | 'plan' | 'script'>
+  vetting: SkillVetting
+  apps: TaskFileApp[]
+}
+
 export interface SkillVetting {
   verdict: VetVerdict
   /** One plain sentence for the top of the report. */
@@ -2657,7 +2688,7 @@ export interface SkillVetting {
   programs: string[]
   hash: string
   scanner: string
-  source: 'link' | 'hermes' | 'learn' | 'shown' | string | null
+  source: 'link' | 'file' | 'hermes' | 'learn' | 'shown' | string | null
   /** The web address or Hermes folder it came from (for `learn`: the page, file or folder it was learned from). */
   origin: string | null
   imported_at?: ISODate
