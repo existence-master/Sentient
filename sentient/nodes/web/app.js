@@ -787,7 +787,9 @@
       voice.pressHeld = true;
       player.unlock();
       node.send({ type: "event", event: "button", data: { action: "press" } });
-      if (voice.state === "speaking" || player.busy) voice.interrupt();
+      const talking = voice.state === "speaking" || player.busy;
+      if (talking) voice.interrupt();
+      if (translation.on && !translation.remote) { if (!talking) translation.stop(); return; }
       if (voice.micOn) { voice.stopMic(true); return; } // second tap ends hands-free listening
       try {
         await voice.startMic();

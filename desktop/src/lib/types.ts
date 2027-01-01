@@ -3035,6 +3035,9 @@ export type VoiceServerMessage =
   | { type: 'audio_end'; session_id?: string; sentences?: number; metrics?: VoiceAudioMetrics; interrupted?: boolean; reason?: 'client' | 'barge_in' | 'cancelled' }
   /** The user talks over a reply whose turn is over but which is still playing: stop the sound. */
   | { type: 'audio_stop'; session_id?: string; reason: 'barge_in' }
+  /** A spoken translation (#187) began or ended; `languages` are two codes such as "es", the user's own first. */
+  | { type: 'translating'; on: boolean; languages: string[]; session_id?: string }
+  | { type: 'translation'; id: number; from: string; to: string; text: string; translation: string; note?: string; ms?: number; session_id?: string }
   /** `code: "mic_stopped"`: the microphone was turned off from the indicator (#170); the socket closes next. */
   | { type: 'error'; message: string; recoverable?: boolean; session_id?: string; code?: string }
   | ApprovalAckEvent
