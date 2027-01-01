@@ -59,7 +59,7 @@ import { isAlarm, useAlarm } from '@/stores/alarm'
 import { useUI } from '@/stores/ui'
 import { getBridge } from './bridge'
 import { approvalTarget, settledApprovalRun } from './nativeApproval'
-import type { DeviceNode, Dream, Notification, NotificationList, Session, Task } from './types'
+import type { DeviceNode, Notification, NotificationList, Session, Task } from './types'
 import { live, type SocketState } from './ws'
 
 export function notificationRoute(n: Notification): string {
