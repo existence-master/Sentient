@@ -72,6 +72,24 @@ def test_parts_however_the_model_wrote_them():
     assert parts_of("nothing") == [] and parts_of({"parts": "one"}) == []
 
 
+def test_what_a_small_model_says_about_tools_is_left_out():
+    """From a real run on qwen3:8b."""
+    assert parts_of({"parts": ["Delegate_task: Plan the travel.", "Plan the food."]}) == ["Plan the travel.", "Plan the food."]
+    goal = "Split the trip planning into travel, stay, and food. Use delegate_task for each part to ensure budget adherence."
+    assert coordinator.without_tool_names(goal) == "Split the trip planning into travel, stay, and food."
+    assert coordinator.without_tool_names("Explain how delegate_task works") == "Explain how delegate_task works"
+
+
+async def test_a_part_cant_be_made_into_a_task(config, isolated_home):
+    app = await start(config, isolated_home, FakeProvider())
+    try:
+        ordinary = await app.subagents._tool_names("Plan the travel", "", ["tasks"], "executor")
+        part = await app.subagents._tool_names("Plan the travel", "", ["tasks"], "executor", part=True)
+    finally:
+        await app.stop()
+    assert "create_task_from_prompt" in ordinary and part == ["search_tasks", "get_task_status"]
+
+
 async def test_one_request_several_helpers_one_answer(config, isolated_home):
     llm = Helpers([[tool_call("coordinate_goal", goal="Plan a trip to Goa", context="5 days in December")],
                    "Two things are being looked into."], json_replies=[{"parts": PARTS}])
@@ -92,7 +110,12 @@ async def test_one_request_several_helpers_one_answer(config, isolated_home):
         assert "Plan a trip to Goa" in train and "5 days in December" in train and f"leave them out:\n- {PARTS[1]}" in train
         combined = next(c for c in llm.text_calls if c["role"] == "planner")["messages"][1]["content"]
         assert all(f"Report on: {p}" in combined for p in PARTS)
-        posted = [m["content"] for m in await app.store.recent_messages(sid, 50) if "Background work finished" in str(m["content"])]
+
+        async def messages():
+            return [m["content"] for m in await app.store.recent_messages(sid, 50) if "Background work finished" in str(m["content"])]
+
+        await until(messages)  # posted just after it has ended
+        posted = await messages()
         assert len(posted) == 1 and posted[0].endswith(boss["summary"])  # one message, none from each helper
     finally:
         await app.stop()

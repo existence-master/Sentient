@@ -5,6 +5,7 @@ import { errorMessage } from '@/lib/api'
 import type { Subagent } from '@/lib/types'
 import { cn, relativeTime } from '@/lib/utils'
 import { Shimmer } from './cards/bits'
+import { coordinatorProgress, helpersWorking } from './helpers'
 import { useCancelSubagent, useResumeSubagent, useSessionSubagents } from './subagents'
 
 const STATUS_TEXT: Record<Subagent['status'], string> = {
@@ -21,6 +22,11 @@ export function HelpersTray({ sessionId }: { sessionId: string | undefined }) {
   const resume = useResumeSubagent()
   const background = (data ?? []).filter((s) => s.background || s.can_resume)
   const running = background.filter((s) => s.status === 'running')
+  const working = helpersWorking(running, data ?? [])
+  const doing = (s: Subagent): string => {
+    const parts = s.kind === 'coordinator' ? (data ?? []).filter((h) => h.parent_call_id === s.subagent_id) : []
+    return parts.length ? coordinatorProgress(parts.length, parts) : STATUS_TEXT.running
+  }
   if (!background.length) return null
   const recent = [...running, ...background.filter((s) => s.status !== 'running')].slice(0, 6)
 
@@ -38,7 +44,7 @@ export function HelpersTray({ sessionId }: { sessionId: string | undefined }) {
             <IconUserBolt size={14} />
             {running.length > 0 && <span className="absolute -right-0.5 -top-0.5 size-1.5 animate-pulse rounded-full bg-accent" />}
           </span>
-          {running.length ? `${running.length} ${running.length === 1 ? 'helper' : 'helpers'} working` : 'Helpers'}
+          {working ? `${working} ${working === 1 ? 'helper' : 'helpers'} working` : 'Helpers'}
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-1.5">
@@ -53,7 +59,7 @@ export function HelpersTray({ sessionId }: { sessionId: string | undefined }) {
               <div className="min-w-0 flex-1">
                 <div className="line-clamp-2 text-sm text-fg">{s.goal}</div>
                 <div className="text-xs text-fg-subtle">
-                  {s.status === 'running' ? <Shimmer>{STATUS_TEXT.running}</Shimmer> : s.can_resume ? 'Stopped when Sentient restarted' : STATUS_TEXT[s.status]}
+                  {s.status === 'running' ? <Shimmer>{doing(s)}</Shimmer> : s.can_resume ? 'Stopped when Sentient restarted' : STATUS_TEXT[s.status]}
                   {s.tool_calls ? ` · ${s.tool_calls} steps` : ''} · {relativeTime(s.status === 'running' ? s.started_at : (s.finished_at ?? s.started_at))}
                 </div>
               </div>

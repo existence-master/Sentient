@@ -370,7 +370,7 @@ class SubagentManager(Service):
         (#109). Like ``delegate``, plus ``parts``: what each helper does. The splitting is done before this returns,
         so the user hears it. A goal that is only one piece of work gets one ordinary helper."""
         limits = {"origin": origin, "untrusted": untrusted, "memory_allowed": memory_allowed}
-        goal = (goal or "").strip()
+        goal = coordinator.without_tool_names(goal or "")
         parts: list[str] = []
         if goal and self.app.config.subagents.enabled and self.app.agent is not None:
             parts = await coordinator.split(self.app.llm, goal, context)
@@ -539,20 +539,23 @@ class SubagentManager(Service):
 
         return check
 
-    def _usable_tools(self, *, memory_allowed: bool) -> list[Tool]:
+    def _usable_tools(self, *, memory_allowed: bool, part: bool = False) -> list[Tool]:
+        """``part``: for a coordinator's helper. It can't turn its part into a Sentient task: a small model did that and
+        reported it as done, so nobody did the work (#109)."""
         return [
             t for t in self.app.registry.tools()
             if t.plugin != PLUGIN_ID and not (t.risk >= Risk.send and t.risk_fn is None)
+            and not (part and t.plugin == "tasks" and t.risk > Risk.read)
             and (memory_allowed or t.name not in MEMORY_TOOLS)
         ]
 
     async def _tool_names(
         self, goal: str, context: str, tools: list[str] | None, role: str, model: str | None = None,
-        *, memory_allowed: bool = True,
+        *, memory_allowed: bool = True, part: bool = False,
     ) -> list[str]:
         """The helper's tools: never wider than its parent turn's, so without memory (#525) no memory tools, even
         when the goal names them."""
-        usable = self._usable_tools(memory_allowed=memory_allowed)
+        usable = self._usable_tools(memory_allowed=memory_allowed, part=part)
         usable_names = {t.name for t in usable}
         if tools:
             wanted: list[str] = []
@@ -652,11 +655,12 @@ class SubagentManager(Service):
                 # where it would use the primary model, a helper uses the chat's own model (#312)
                 model = await agent.helper_model(job.session_id, cfg.role)
                 if resumed:  # the tools it had, as far as they are still there: never others in their place
-                    usable = {t.name for t in self._usable_tools(memory_allowed=allowed)}
+                    usable = {t.name for t in self._usable_tools(memory_allowed=allowed, part=bool(job.part_of))}
                     names = [n for n in job.tools or [] if n in usable]
                 else:
                     names = await self._tool_names(
-                        job.goal, job.context, job.tools, cfg.role, model, memory_allowed=allowed)
+                        job.goal, job.context, job.tools, cfg.role, model, memory_allowed=allowed,
+                        part=bool(job.part_of))
                 if resumed:
                     job.messages = self._carry_on_messages(job)
                     result.action_call_history.extend(action_call_history(job.messages, self.app.registry))

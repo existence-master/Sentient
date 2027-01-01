@@ -2758,7 +2758,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   else wrote. `None` uses `sentient.tools.rules.brings_untrusted`: look-ups (base risk `read`) of every app outside
   `TRUSTED_PLUGINS` (`memory`, `files`, `skills`, `time`, `tasks`, `task_questions`, `subagents`, `devices`,
   `weather`, `charts`) count; internal tools, writes and sends do not. Marked explicitly: every browser tool,
-  `execute_code`, every MCP server tool, `delegate_task`/`delegate_tasks`, `device_take_photo`, `device_capture_screen`.
+  `execute_code`, every MCP server tool, `delegate_task`/`delegate_tasks`/`coordinate_goal`, `device_take_photo`, `device_capture_screen`.
 - A chat turn with an attachment under `screens/` (`rules.is_screen_capture`, section 2 Files) starts marked with
   `rules.SCREEN_SOURCE` (`"your screen"`), and one under `selections/` (`rules.is_selection`) with
   `rules.SELECTION_SOURCE` (`"another app"`); the mark is saved on the session before the first model call, because
@@ -2999,6 +2999,13 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     `{subagent_id, status: "running"}` at once; when it finishes, a summary is added to the chat as an assistant message,
     `subagent.updated` fires and a notification is created.
   - `delegate_tasks(tasks: list[{goal, context?}])` runs up to `subagents.max_concurrent` in parallel and returns every summary.
+  - `coordinate_goal(goal, context="")` (risk `write`, internal; #109) takes on a goal with several parts. The `planner`
+    role splits it into 2 to 5 parts that don't need each other, a helper works on each (`subagents.max_concurrent` at a
+    time; each also gets the whole goal and hears what the others do), and the `planner` role makes one answer of their
+    reports. In a chat it returns `{subagent_id, status: "running", parts: [string]}` once it is split, and the answer is
+    added to the chat like that of a background helper. In a task run, or without a chat, it waits and returns
+    `{subagent_id, status, summary, files_created, parts}`. A goal that is only one piece of work gets one ordinary helper
+    and no `parts`. A part that fails is named in the answer; when none is finished the status is `error`.
   - `read_with_reader(tool, fields: {name: kind}, arguments?: dict)` (risk `read`, internal; #144, ADR 0031) runs the
     look-up `tool` with `arguments` in code and hands its result to the **reader**: one model call with no tools
     (`fast` role, then the primary; Claude Code only inside a chat reply), the document marked as outside content and
@@ -3011,10 +3018,12 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     could send data out, whose rule is Ask, Only if I asked or Hand it to me, that are hidden, the subagent tools, and
     an address that could carry data to a site a marked run hasn't visited, and, in a turn without memory (below), the
     memory and history tools. Tool selection offers it with any tool that reads outside content.
-- **Subagent** `{subagent_id, session_id, parent_call_id, goal, kind: "worker"|"reader", status: "running"|"completed"|"error"|"cancelled", background, summary, error, tool_calls, files_created, started_at, finished_at, can_resume, events: [ProgressUpdate]}`.
+- **Subagent** `{subagent_id, session_id, parent_call_id, goal, kind: "worker"|"reader"|"coordinator", status: "running"|"completed"|"error"|"cancelled", background, summary, error, tool_calls, files_created, started_at, finished_at, can_resume, events: [ProgressUpdate]}`.
   A reader (`kind: "reader"`) has `tool_calls: 0`, `goal` `"Read <source> for: <field names>"`, `summary` the JSON of
   the fields returned, and two events: `info` (the fields asked for, with their kinds) and `final_answer` (the fields
   returned), or `error`. `POST /api/subagents/{id}/cancel` stops a running reader (`status: "cancelled"`).
+  A coordinator (`kind: "coordinator"`) is the `parent_call_id` of its helpers, and its `tool_calls` and `files_created`
+  are theirs together once it has ended. Stopping it stops them all; stopping one of them leaves that part out.
 - `GET /api/sessions/{id}/subagents` → `[Subagent]` newest first; `GET /api/subagents/{id}` → `Subagent`;
   `POST /api/subagents/{id}/cancel` → `Subagent`. Domain event `subagent.updated` → `Subagent` (without `events`).
 - **After a restart** (#577). A worker's transcript is saved before and after every tool call. One that was working when
@@ -3027,7 +3036,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   the helper is told it may or may not have happened. (A helper can't send, buy, delete or run code, before or after.)
   A task run that resumes finishes the helpers it was waiting on by itself (`SubagentManager.finish_for_run`) and reads
   their results; those have `can_resume: false`. Incognito chats are deleted with their helpers, and a helper that was
-  stopped or finished keeps no transcript.
+  stopped or finished keeps no transcript. A coordinator carries on as a whole: finished parts are kept, the others go
+  on where they were. Its helpers have `can_resume: false`.
 - While a foreground subagent runs, the parent emits `tool_progress` with `kind: "subagent"` and `data: {subagent_id, message}`.
 - Subagents cannot spawn subagents, use the voice role, or run tools of effective risk `send` or `exec`; those calls are
   denied with an explanation the parent can relay.
@@ -3035,7 +3045,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   (`Agent.memory_allowed(session, channel)`: false in an incognito chat while `chat.incognito_uses_memory` is off,
   and in a `/v1` turn while `openai_api.allow_memory` is off)
   and carries the answer in `ToolContext.memory_allowed`. Everything the turn starts copies it: helpers
-  (`delegate_task`, `delegate_tasks`, background ones too), the reader and `execute_code` scripts. Without memory,
+  (`delegate_task`, `delegate_tasks`, `coordinate_goal`, background ones too), the reader and `execute_code` scripts. Without memory,
   the memory tools (`memory_recall`, `memory_search_by_source`, `memory_search_history`, `history_semantic_search`,
   `history_time_search`, `user_model_ask`, `memory_forget`, `meeting_search`, `meeting_read`) are not offered by `run_loop` whoever built the list,
   are not listed to scripts, and refuse to run (`{error}`) however they are called. A helper's prompt then leaves out

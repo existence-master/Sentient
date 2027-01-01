@@ -8,10 +8,11 @@ import { errorMessage } from '@/lib/api'
 import { wasDenied, type ToolCallView } from '@/lib/chatFold'
 import type { DelegateResult, Subagent, SubagentStatus } from '@/lib/types'
 import { cn, safeJsonParse } from '@/lib/utils'
+import { coordinatorProgress } from '../helpers'
 import { useCancelSubagent, useResumeSubagent, useSessionSubagents, useSubagent } from '../subagents'
 import { asRecord, DeclinedText, Shimmer, StatusGlyph } from './bits'
 
-export const isSubagentTool = (name: string) => name === 'delegate_task' || name === 'delegate_tasks'
+export const isSubagentTool = (name: string) => name === 'delegate_task' || name === 'delegate_tasks' || name === 'coordinate_goal'
 
 type HelperStatus = SubagentStatus | 'awaiting_result'
 
@@ -31,7 +32,7 @@ function useCutOffHelpers(tool: ToolCallView): Subagent[] {
   return lost ? (data ?? []).filter((s) => s.parent_call_id === tool.callId) : []
 }
 
-/** `delegate_task` / `delegate_tasks` (§10): helpers working on part of the request. */
+/** `delegate_task` / `delegate_tasks` / `coordinate_goal` (§10): helpers working on part of the request. */
 export function SubagentCard({ tool }: { tool: ToolCallView }) {
   const args = tool.arguments as { goal?: string; background?: boolean }
   const cutOff = useCutOffHelpers(tool)
@@ -39,7 +40,7 @@ export function SubagentCard({ tool }: { tool: ToolCallView }) {
     return (
       <div className="flex items-center gap-3 rounded-xl border border-border bg-surface px-3.5 py-2.5">
         <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/12 text-warning">
-          {tool.name === 'delegate_tasks' ? <IconUsersGroup size={17} /> : <IconUserBolt size={17} />}
+          {tool.name !== 'delegate_task' ? <IconUsersGroup size={17} /> : <IconUserBolt size={17} />}
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-medium">
@@ -53,10 +54,13 @@ export function SubagentCard({ tool }: { tool: ToolCallView }) {
   }
   if (tool.name === 'delegate_tasks') return <SubagentGroup tool={tool} />
   const res = asRecord<DelegateResult>(tool.result)
+  const split = tool.name === 'coordinate_goal'
+  if (split && (res?.parts || cutOff[0]?.kind === 'coordinator' || (!res && statusFromTool(tool) === 'running')))
+    return <CoordinatorCard tool={tool} result={res} cutOff={cutOff[0]} />
   return (
     <HelperRow
       goal={args.goal ?? 'A helper task'}
-      background={!!args.background}
+      background={split ? res?.status === 'running' : !!args.background}
       subagentId={res?.subagent_id ?? tool.progress?.subagent?.subagentId ?? cutOff[0]?.subagent_id}
       lost={cutOff.length > 0}
       status={res?.status ?? statusFromTool(tool)}
@@ -234,6 +238,96 @@ function SubagentGroup({ tool }: { tool: ToolCallView }) {
           />
         ))}
       </div>
+    </div>
+  )
+}
+
+/** `coordinate_goal` (#109): a goal split into parts, a helper on each, and one answer that is posted to the chat. */
+function CoordinatorCard({ tool, result, cutOff }: { tool: ToolCallView; result: DelegateResult | null; cutOff?: Subagent }) {
+  const { sessionId } = useParams()
+  const id = result?.subagent_id ?? cutOff?.subagent_id
+  const sub = useSubagent(id).data ?? cutOff
+  const { data } = useSessionSubagents(id ? sessionId : undefined)
+  const cancel = useCancelSubagent()
+  const resume = useResumeSubagent()
+  const helpers = (data ?? []).filter((s) => !!id && s.parent_call_id === id).reverse() // oldest first
+  const parts = result?.parts ?? helpers.map((h) => h.goal)
+  const status: HelperStatus = sub?.status ?? result?.status ?? statusFromTool(tool)
+  const canResume = !!sub?.can_resume
+  const running = status === 'running'
+  const progress = coordinatorProgress(parts.length, helpers)
+  return (
+    <div className="overflow-hidden rounded-xl border border-border bg-surface">
+      <div className="flex items-center gap-3 px-3.5 py-2.5">
+        <div
+          className={cn(
+            'relative flex size-8 shrink-0 items-center justify-center rounded-lg',
+            status === 'error' && !canResume ? 'bg-danger/10 text-danger' : 'bg-accent/10 text-accent-text'
+          )}
+        >
+          <IconUsersGroup size={17} />
+          {running && <span className="absolute -right-0.5 -top-0.5 size-2 animate-pulse rounded-full bg-accent ring-2 ring-surface" />}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-2xs font-medium uppercase tracking-wide text-fg-subtle">{parts.length ? `${parts.length} helpers, one answer` : 'Helpers'}</div>
+          <div className="line-clamp-2 text-sm font-medium text-fg">{(tool.arguments as { goal?: string }).goal ?? 'A big goal'}</div>
+          <div className={cn('truncate text-xs', status === 'error' && !canResume ? 'text-danger' : 'text-fg-subtle')}>
+            {running ? (
+              <Shimmer>{parts.length ? progress : 'Splitting it into parts'}</Shimmer>
+            ) : canResume ? (
+              'Stopped when Sentient restarted'
+            ) : status === 'completed' ? (
+              'Done'
+            ) : status === 'cancelled' ? (
+              'Stopped'
+            ) : status === 'awaiting_result' ? (
+              'Waiting for result'
+            ) : (
+              (sub?.error ?? result?.error ?? 'Ran into a problem')
+            )}
+          </div>
+        </div>
+        {running && id && (
+          <>
+            <Badge size="xs" icon={<IconClockHour4 />}>
+              Keeps going if you leave
+            </Badge>
+            <Button
+              size="xs"
+              variant="ghost"
+              loading={cancel.isPending}
+              onClick={() => cancel.mutate(id, { onError: (e) => toast.error("Couldn't stop the helpers", { description: errorMessage(e) }) })}
+            >
+              Stop
+            </Button>
+          </>
+        )}
+        {canResume && id && (
+          <Button size="xs" variant="secondary" loading={resume.isPending} onClick={() => resume.mutate(id)}>
+            Carry on
+          </Button>
+        )}
+      </div>
+      {parts.length > 0 && (
+        <div className="divide-y divide-border border-t border-border">
+          {parts.map((goal, i) => {
+            const helper = helpers.find((h) => h.goal === goal)
+            return (
+              <HelperRow
+                key={i}
+                nested
+                goal={goal}
+                background={false}
+                subagentId={helper?.subagent_id}
+                status={helper?.status ?? (running ? 'awaiting_result' : status)}
+                summary={helper?.summary ?? null}
+                error={helper?.error ?? null}
+                messages={[]}
+              />
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

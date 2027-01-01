@@ -94,8 +94,9 @@ async def delegate_tasks(ctx: ToolContext, tasks: list[dict]) -> dict:
 async def coordinate_goal(ctx: ToolContext, goal: str, context: str = "") -> dict:
     """Take on a big goal with several parts, such as planning a trip or comparing options: it is split up, a helper
     works on each part at the same time, and their results become one answer. In a chat it returns at once with the
-    parts and the answer is posted to the chat later: tell the user what is being worked on and stop there. The
-    helpers cannot see this chat: put everything they need (dates, places, budget, wishes) in goal and context."""
+    parts and the answer is posted to the chat later: tell the user what is being worked on and stop there. ``goal``
+    is what the user wants in the end, not how to split it. The helpers cannot see this chat: put everything they need
+    (dates, places, budget, wishes) in goal and context."""
     mgr = _manager(ctx)
     if ctx.extra.get("subagent_id"):
         return {"error": "Subagents cannot start other subagents. Do this part yourself or report it back."}
