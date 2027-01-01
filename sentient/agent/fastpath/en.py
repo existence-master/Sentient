@@ -66,6 +66,9 @@ _POLITE_TAIL = r"\s+(?:please|thanks|thank\s+you|for\s+me)$"
 # "Tomorrow's meeting" only names a thing.
 _PART = r"(?:day|morning|noon|afternoon|evening|night|week|weekend|month|year|time|date)"
 _SPAN = r"(?:seconds?|minutes?|mins?|hours?|hrs?|days?|nights?|weeks?|months?|years?)"
+_LONG_PART = rf"(?:{_PART}|january|february|march|april|may|june|july|august|september|october|november|december)"
+_SHORT_DAY = r"(?:mon|tues?|weds?|thu(?:rs?)?|fri|sat|sun)\.?"
+_NTH = r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|\w+teenth|twentieth|thirtieth|(?:twenty|thirty)[\s-]\w+)"
 _MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 _LEFT_OVER_WHEN = re.compile(
     r"\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|today|tonight|tomorrow|yesterday)\b(?!['\u2019])"
@@ -73,6 +76,11 @@ _LEFT_OVER_WHEN = re.compile(
     rf"|\b(?:{_PART}|{_SPAN})\s+(?:before|after|earlier|later|prior|ahead|from\s+now)\b"
     rf"|\b(?:in|after|within)\s+(?:\w+\s+){{1,3}}{_SPAN}\b"
     r"|\b(?:at|by|around|before|until|till)\s+(?:\d|noon\b|midnight\b)"
+    # short and spelled-out days only after a word that makes them one: "on Wed", "by the first", never "sat down"
+    rf"|\b(?:on|by|before|until|till|from|since|next|this)\s+(?:{_SHORT_DAY}|the\s+{_NTH})(?=$|\s+(?:of|at|in|to)\b)"
+    rf"|\b(?:end|start|beginning|middle|first|last)\s+(?:day\s+)?of\s+(?:the\s+|this\s+|next\s+)?{_LONG_PART}\b(?!['\u2019])"
+    r"|\b(?:on|before|after|until|till)\s+(?:christmas|easter|diwali|eid|holi|thanksgiving|halloween|new\s+year)\b(?!['\u2019])"
+    r"|\b(?:when|once|if|unless|as\s+soon\s+as)\s+(?:i|we|he|she|it|they|you|the|my)\b"
     rf"|\b\d{{1,2}}(?:st|nd|rd|th)\b|\b\d{{1,4}}[/-]\d{{1,2}}\b|\b{_MONTH}\s+\d|\b\d{{1,2}}\s+(?:of\s+)?{_MONTH}\b"
     r"|\bthen$", re.I,
 )

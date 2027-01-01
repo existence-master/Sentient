@@ -66,6 +66,9 @@ REMINDERS = [  # (text, (day offset, hour, minute) or seconds from now, message,
     ("remind me in 20 minutes to ask Ravi about Wednesday", 1200, "ask Ravi about Wednesday", "to"),
     ("remind me to take the 6 pm train at 5 pm", (0, 17, 0), "take the 6 pm train", "to"),
     ("remind me to fetch the 3D print for the 5B class at 5pm", (0, 17, 0), "fetch the 3D print for the 5B class", "to"),
+    ("remind me to say that we sat down on the first floor at 5 pm", (0, 17, 0), "say that we sat down on the first floor", "to"),
+    ("remind me to send the first draft to Jan at 5 pm", (0, 17, 0), "send the first draft to Jan", "to"),
+    ("remind me to wrap the Christmas presents at 5 pm", (0, 17, 0), "wrap the Christmas presents", "to"),
     ("remind me to pick up the day care forms at 5 pm", (0, 17, 0), "pick up the day care forms", "to"),
 ]
 CANCELS = [
@@ -103,6 +106,13 @@ TO_THE_MODEL = [
     "remind me to check in two days at 6 pm",
     "remind me to check in at 6 pm in two days",
     "remind me to call Ravi next week at 6 pm",
+    "remind me to call Ravi on Wed at 6 pm",
+    "remind me at 6 pm to call Ravi on Fri",
+    "remind me to call Ravi on the first at 6 pm",
+    "remind me to call Ravi on the twenty-first at 6 pm",
+    "remind me to call Ravi at the end of the month at 6 pm",
+    "remind me to buy sweets before Diwali at 6 pm",
+    "remind me to call Ravi when he lands at 6 pm",
     "remind me to buy a gift the day before at 6 pm",  # it leans on what was said before
     "remind me to buy a gift a day earlier at 6 pm",
     "remind me at 9 pm that day to leave for the airport",
