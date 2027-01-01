@@ -1202,7 +1202,24 @@ export interface UserInterjectionEvent extends TurnScoped {
   type: 'user_interjection'
   text: string
 }
-export type ToolProgressKind = 'stdout' | 'stderr' | 'status' | 'frame' | 'subagent'
+export type ToolProgressKind = 'stdout' | 'stderr' | 'status' | 'frame' | 'subagent' | 'question'
+
+/** One field of a question an MCP server asks during a tool call (#579). */
+export interface QuestionField {
+  name: string
+  label: string
+  help: string
+  kind: 'text' | 'number' | 'integer' | 'boolean' | 'choice' | 'choices'
+  required: boolean
+  default?: string | number | boolean | string[]
+  options?: { value: string; label: string }[]
+  /** Smallest and largest number, length or count of choices. */
+  min?: number
+  max?: number
+  format?: 'email' | 'uri' | 'date' | 'date-time'
+}
+
+export type QuestionStatus = 'waiting' | 'answered' | 'declined' | 'expired'
 /** §10 Streaming output of long tools (code runs, browser, subagents) before their `tool_result`. */
 export interface ToolProgressEvent extends TurnScoped {
   type: 'tool_progress'

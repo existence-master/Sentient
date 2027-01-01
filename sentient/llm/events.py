@@ -41,7 +41,7 @@ class ToolProgress(_Event):
     type: Literal["tool_progress"] = "tool_progress"
     call_id: str
     name: str
-    kind: Literal["stdout", "stderr", "status", "frame", "subagent"] = "status"
+    kind: Literal["stdout", "stderr", "status", "frame", "subagent", "question"] = "status"
     text: str | None = None
     image: str | None = None
     data: Any = None
@@ -165,7 +165,7 @@ AgentEvent = (
     | Done
 )
 
-PROGRESS_KINDS = ("stdout", "stderr", "status", "frame", "subagent")
+PROGRESS_KINDS = ("stdout", "stderr", "status", "frame", "subagent", "question")
 
 
 def tool_progress_event(call_id: str, name: str, payload: dict, **ev: Any) -> ToolProgress:

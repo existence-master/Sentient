@@ -29,6 +29,7 @@ from sentient.files import names as file_names
 from sentient.files import preview as files_preview
 from sentient.gateway.auth import require_token
 from sentient.gateway.deps import MCP_OK, get_core
+from sentient.integrations.mcp_ask import BadAnswer
 from sentient.llm import availability
 from sentient.llm.events import Done, Error
 from sentient.llm.provider import PlainProviderError, ProviderError, Stopped
@@ -610,6 +611,24 @@ async def undo_send(request: Request, body: UndoBody):
     if not get_core(request).undo.respond(body.undo_id, body.action):
         raise HTTPException(404, "nothing is waiting with that id")
     return {"done": True, "action": body.action}
+
+
+class QuestionBody(BaseModel):
+    question_id: str
+    action: Literal["accept", "decline"]
+    content: dict[str, Any] | None = None
+
+
+@router.post("/api/questions", dependencies=_auth)
+async def answer_question(request: Request, body: QuestionBody):
+    """Answer what an MCP server asked in the middle of a tool call (#579). The answer goes to that server only."""
+    try:
+        done = get_core(request).integrations.mcp.questions.answer(body.question_id, body.action, body.content)
+    except BadAnswer as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not done:
+        raise HTTPException(404, "nothing is waiting with that id")
+    return {"done": True}
 
 
 @router.get("/api/approvals/grants", dependencies=_auth)
