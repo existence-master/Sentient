@@ -321,7 +321,7 @@ class ChatConfig(BaseModel):
         "(faster and more accurate on local models). all: always offer every tool.",
     )
     max_tools_local: int = Field(12, ge=3, le=200, description="Tool budget per turn for local models.")
-    max_tools_cloud: int = Field(64, ge=3, le=500, description="Tool budget per turn for cloud models.")
+    max_tools_cloud: int = Field(80, ge=3, le=500, description="Tool budget per turn for cloud models.")
     tool_result_max_chars: int = Field(
         16000,
         ge=1000,

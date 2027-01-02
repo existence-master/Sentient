@@ -7,6 +7,8 @@ like around it); anything else, or anything that could mean two things, is left 
 
 - a clock time without AM or PM ("at 6") is ambiguous, unless it is written as 24-hour time ("18:00", "06:30");
 - a repeating wish ("every day", "each Monday") is a task, not a one-off reminder;
+- a day or time left over in what to remind about ("call Ravi on Wednesday" at 6 PM) may be when to remind, and "that
+  day" or "about that" points at the chat, which only the model knows;
 - "today at 9 AM" when 9 AM has passed, a day name, "tonight" without a time, "in a bit" all go to the model.
 
 An alarm is the exception to the AM/PM rule, as on a phone: "set an alarm for 6:30" rings at the next 6:30, and
@@ -20,6 +22,7 @@ from collections.abc import Sequence
 from datetime import datetime, time, timedelta
 
 from sentient.agent.fastpath.base import ALARM, ANY, LIGHT, REMINDER, SWITCH, TIMER, Command
+from sentient.lists.names import COMMON, name_key, split_items
 
 code = "en"
 
@@ -55,7 +58,34 @@ _POLITE_HEAD = [
     r"(?:can|could|would|will)\s+you(?:\s+please)?\s+",
     r"(?:i\s+(?:want|need|would\s+like)\s+you\s+to|i'd\s+like\s+you\s+to)\s+",
 ]
+_STUCK_UNIT = re.compile(
+    r"(?<=\d)(?=(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|[ap]\.?m|[AP]\.?M)(?![a-zA-Z]))"
+)
 _POLITE_TAIL = r"\s+(?:please|thanks|thank\s+you|for\s+me)$"
+
+# When a reminder's text still names a day or time, or points back to the chat, that may be part of when it is due (#688).
+# "Tomorrow's meeting" only names a thing.
+_PART = r"(?:day|morning|noon|afternoon|evening|night|week|weekend|month|year|time|date)"
+_SPAN = r"(?:seconds?|minutes?|mins?|hours?|hrs?|days?|nights?|weeks?|months?|years?)"
+_LONG_PART = rf"(?:{_PART}|january|february|march|april|may|june|july|august|september|october|november|december)"
+_SHORT_DAY = r"(?:mon|tues?|weds?|thu(?:rs?)?|fri|sat|sun)\.?"
+_NTH = r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|\w+teenth|twentieth|thirtieth|(?:twenty|thirty)[\s-]\w+)"
+_MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_LEFT_OVER_WHEN = re.compile(
+    r"\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|today|tonight|tomorrow|yesterday)\b(?!['\u2019])"
+    rf"|\b(?:that|this|the\s+same|the\s+next|next|coming|following|previous|last)\s+(?:\w+\s+)?{_PART}\b(?!['\u2019])"
+    rf"|\b(?:{_PART}|{_SPAN})\s+(?:before|after|earlier|later|prior|ahead|from\s+now)\b"
+    rf"|\b(?:in|after|within)\s+(?:\w+\s+){{1,3}}{_SPAN}\b"
+    r"|\b(?:at|by|around|before|until|till)\s+(?:\d|noon\b|midnight\b)"
+    # short and spelled-out days only after a word that makes them one: "on Wed", "by the first", never "sat down"
+    rf"|\b(?:on|by|before|until|till|from|since|next|this)\s+(?:{_SHORT_DAY}|the\s+{_NTH})(?=$|\s+(?:of|at|in|to)\b)"
+    rf"|\b(?:end|start|beginning|middle|first|last)\s+(?:day\s+)?of\s+(?:the\s+|this\s+|next\s+)?{_LONG_PART}\b(?!['\u2019])"
+    r"|\b(?:on|before|after|until|till)\s+(?:christmas|easter|diwali|eid|holi|thanksgiving|halloween|new\s+year)\b(?!['\u2019])"
+    r"|\b(?:when|once|if|unless|as\s+soon\s+as)\s+(?:i|we|he|she|it|they|you|the|my)\b"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)\b|\b\d{{1,4}}[/-]\d{{1,2}}\b|\b{_MONTH}\s+\d|\b\d{{1,2}}\s+(?:of\s+)?{_MONTH}\b"
+    r"|\bthen$", re.I,
+)
+_POINTS_BACK = re.compile(r"^(?:\w+\s+){0,2}(?:it|that|this|them|those|these)$", re.I)
 
 _VERB = r"(?:set|start|create|make|put\s+on|run|add|begin|give\s+me)"
 _TIMER_A = re.compile(
@@ -132,7 +162,7 @@ _CALENDAR_NEXT = [
 # ---------------------------------------------------------------------------- text helpers
 def _normalize(text: str) -> str:
     s = (text or "").replace(chr(0x2019), "'").replace(chr(0x2018), "'")
-    s = re.sub(r"(?<=\d)(?=[a-zA-Z])", " ", s)  # "10min" -> "10 min", "6pm" -> "6 pm"
+    s = _STUCK_UNIT.sub(" ", s)  # "10min" -> "10 min", "6pm" -> "6 pm"; "the 7th" and "the 3D print" stay
     s = re.sub(r"\s*,\s*", " ", s)
     s = " ".join(s.split())
     return s.strip(" .!?;:")
@@ -384,7 +414,11 @@ def _reminder(s: str, now: datetime) -> Command | None:
         for link in _LINK.finditer(rest):
             when = parse_when(rest[: link.start()], now)
             if when is not None:
-                return _reminder_command(when, rest[link.end():], link.group(1).lower())
+                connector, message = link.group(1).lower(), rest[link.end():]
+                # "at 6 pm to call Ravi on Wednesday" is unclear; "in 20 minutes" can't mean another day
+                if when[1] is None and _says_when(connector, message):
+                    return None
+                return _reminder_command(when, message, connector)
         return None
     # "remind me to call Ravi at 6 pm"
     m = re.match(r"^(to|that|about)\s+(.+)$", rest, re.I)
@@ -394,14 +428,20 @@ def _reminder(s: str, now: datetime) -> Command | None:
     for split in re.finditer(rf"\s+(?={_WHEN_WORD}\b)", body, re.I):
         when = parse_when(body[split.end():], now)
         if when is not None:
-            return _reminder_command(when, body[: split.start()], connector)
+            message = body[: split.start()]
+            return None if _says_when(connector, message) else _reminder_command(when, message, connector)
     return None
+
+
+def _says_when(connector: str, message: str) -> bool:
+    """Whether what to remind about holds a day or time of its own: "call Ravi on Wednesday", "that" + "day to leave"."""
+    return bool(_LEFT_OVER_WHEN.search(f"{connector} {message}"))
 
 
 def _reminder_command(when: tuple[datetime, float | None], message: str, connector: str) -> Command | None:
     at, seconds = when
     message = _clean_message(message)
-    if connector and not message:
+    if (connector and not message) or _POINTS_BACK.match(message):
         return None
     return Command("reminder", at=at, seconds=seconds, message=message, connector=connector if message else "")
 
@@ -483,6 +523,106 @@ _DEVICES = {
     "plug": (SWITCH, False), "plugs": (SWITCH, True), "socket": (SWITCH, False), "sockets": (SWITCH, True),
 }
 # never a quick home command: settings, Sentient's own things, and locks and alarms (they always ask) go to the model
+# ---------------------------------------------------------------------------- lists (#690)
+_ON_LIST = r"(?:my\s+|the\s+|our\s+)?(?:(?P<name>[\w'-]+(?:\s+[\w'-]+){0,3}?)\s+)?list"
+_LIST_ADD = re.compile(
+    rf"^(?:add|put|stick|write|note)\s+(?:down\s+)?(?P<items>.+?)\s+(?:on\s*to|on|to|in\s*to|in)\s+{_ON_LIST}$", re.I)
+_LIST_TAKE = [
+    re.compile(rf"^(?:take|remove|delete|strike|scratch|cross|tick|check)\s+(?:off\s+)?(?P<items>.+?)\s+(?:off\s+of|off|from)\s+{_ON_LIST}$", re.I),
+    re.compile(rf"^(?:cross|tick|check)\s+(?:off\s+)?(?P<items>.+?)\s+(?:off\s+)?on\s+{_ON_LIST}$", re.I),
+]
+_LIST_CLEAR = re.compile(rf"^(?:clear|empty)\s+(?:out\s+)?{_ON_LIST}$", re.I)
+_LIST_READ = [
+    re.compile(rf"^what(?:'s|\s+is|\s+do\s+i\s+have)\s+(?:left\s+)?(?:on|in)\s+{_ON_LIST}$", re.I),
+    re.compile(rf"^(?:show|read|tell|give|check)\s+(?:me\s+)?(?:what's\s+on\s+)?{_ON_LIST}$", re.I),
+]
+_LIST_GOT = re.compile(r"^(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:just\s+|already\s+)?(?:got|bought|picked\s+up|grabbed)\s+(?P<items>.+?)"
+                       r"(?:\s+(?:now|already))?$", re.I)
+_LIST_NAMES = re.compile(r"^(?:(?:show|read|tell)\s+(?:me\s+)?(?:all\s+)?(?:of\s+)?my\s+lists|(?:what|which)\s+lists\s+do\s+i\s+have|"
+                         r"what\s+are\s+my\s+lists)$", re.I)
+_AND_IS_TWO = {"shopping", "packing", "gift", "gifts"}  # "eggs and milk" are two things on these
+# what only the model can turn into things: words that point at something said before, or stand for several things
+_NOT_ITEMS = re.compile(r"\b(?:it|this|that|these|those|them|everything|all|ingredients?|stuff|things?|items?|something|anything|"
+                        r"same|what|which|whatever|from|then|also|but|instead)\b", re.I)
+# "eggs to my shopping list and milk", "eggs to shopping and milk": two lists in one sentence
+_TWO_LISTS = re.compile(r"\blists?\b|\s(?:on|onto|to|in|into|from|off)\s.+\sand\s", re.I)
+_ITEM_WHEN = re.compile(r"\b(?:today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|next|by|before|until|at\s+\d)\b", re.I)
+
+
+def _lists(text: str, names: Sequence[str]) -> Command | None:
+    """ "Add eggs, milk and bread to my shopping list", from the words as written: a comma here is between two things."""
+    raw = " ".join((text or "").replace(chr(0x2019), "'").split())
+    s = _strip_polite(re.sub(r"^((?:hey|hi|ok|okay|hello)?\s*[\w]+),\s+", r"\1 ", raw, flags=re.I), names)
+    if _LIST_NAMES.match(s):
+        return Command("list_names")
+    for pattern in _LIST_READ:
+        if m := pattern.match(s):
+            return Command("list_read", list_name=m["name"] or "")
+    if m := _LIST_CLEAR.match(s):
+        return Command("list_take", list_name=m["name"] or "", all=True)
+    if (m := _LIST_GOT.match(s)) and not _NOT_ITEMS.search(m["items"]):
+        return Command("list_got", items=split_items(m["items"]))
+    for action, pattern in [("list_add", _LIST_ADD), *(("list_take", p) for p in _LIST_TAKE)]:
+        m = pattern.match(s)
+        if m is None:
+            continue
+        said = m["items"]
+        if _NOT_ITEMS.search(said) or _ITEM_WHEN.search(said) or _TWO_LISTS.search(said):
+            return None
+        items = split_items(said)
+        if re.search(r"\sand\s", said, re.I) and name_key(m["name"] or "") not in _AND_IS_TWO:
+            if "," in said or not list_is_common(m["name"] or ""):
+                return None
+            items = [said]  # "Pride and Prejudice" and "sign and send the form" are one thing
+        return Command(action, list_name=m["name"] or "", items=items) if items and len(items) <= 20 else None
+    return None
+
+
+def list_is_common(name: str) -> bool:
+    return name_key(name) in COMMON
+
+
+def _list_name(name: str) -> str:
+    """ "your shopping list", "your Goa trip list"."""
+    return f"your {name.lower() if list_is_common(name) else name} list"
+
+
+def _plain_join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + f" and {items[-1]}"
+
+
+def list_added(result: dict) -> str:
+    where, added, already = _list_name(str(result.get("list") or "")), result.get("added") or [], result.get("already_on_it") or []
+    said = f"Added {_plain_join(added)} to {where}." if added else ""
+    if already:
+        said += f"{' ' if said else ''}Already on {'it' if said else where}: {_plain_join(already)}."
+    return said
+
+
+def list_read(result: dict) -> str:
+    if "lists" in result:
+        names = [f"{x['name']} ({x['left_on_list']})" for x in result["lists"]]
+        return f"Your lists: {_plain_join(names)}." if names else 'You have no lists yet. Say "add eggs to my shopping list" to start one.'
+    where, items = _list_name(str(result.get("list") or "")), result.get("items") or []
+    if not items:
+        return f"There is nothing on {where}."
+    more = int(result.get("left_on_list") or 0) - 20
+    return f"On {where}: " + (_plain_join(items) if more <= 0 else ", ".join(items[:20]) + f" and {more} more") + "."
+
+
+def list_taken(result: dict, everything: bool) -> str:
+    where, taken = _list_name(str(result.get("list") or "")), result.get("taken_off") or []
+    if everything:
+        return f"Cleared {where}." if taken else f"There was nothing on {where}."
+    said = [f"Took {_plain_join(taken)} off {where}."] if taken else []
+    if missing := result.get("not_on_it"):
+        said.append(f"{_plain_join(missing)[:1].upper()}{_plain_join(missing)[1:]} {'is' if len(missing) == 1 else 'are'} not on "
+                    f"{'it' if said else where}.")
+    if unclear := result.get("more_than_one_matches"):
+        said.append(f"More than one thing matches {_plain_join(unclear)}. Which one?")
+    return " ".join(said)
+
+
 _NOT_HOME = re.compile(r"\b(?:timers?|reminders?|notifications?|alerts?|approvals?|sentient|wi-?fi|bluetooth|"
                        r"computer|laptop|phone|everything|all of it|alarms?|locks?|unlock(?:ed)?)\b", re.I)
 
@@ -590,6 +730,9 @@ def parse(text: str, now: datetime, names: Sequence[str] = ()) -> Command | None
     s = _strip_polite(_normalize(text), names)
     if not s or len(s) > 300 or "\n" in (text or "").strip():
         return None
+    listed = _lists(text, names)
+    if listed is not None:
+        return listed
     for read in (_timer, _cancel, _list, _calendar):
         cmd = read(s)
         if cmd is not None:

@@ -14,6 +14,7 @@ import { holdScreenShare } from '@/features/chat/screenShare'
 import { DevicesPage } from '@/features/devices/DevicesPage'
 import { IntegrationsPage } from '@/features/integrations/IntegrationsPage'
 import { ChatGPTWelcome } from '@/features/models/ChatGPTWelcome'
+import { ListsPage } from '@/features/lists/ListsPage'
 import { MeetingsPage } from '@/features/meetings/MeetingsPage'
 import { MemoryPage } from '@/features/memory/MemoryPage'
 import { NotificationsPage } from '@/features/notifications/NotificationsPage'
@@ -73,6 +74,7 @@ export function App() {
                     <Route path="/tasks" element={<TasksPage />} />
                     <Route path="/tasks/:taskId" element={<TasksPage />} />
                     <Route path="/activity" element={<ActivityPage />} />
+                    <Route path="/lists/:listId?" element={<ListsPage />} />
                     <Route path="/meetings/:meetingId?" element={<MeetingsPage />} />
                     <Route path="/memory" element={<MemoryPage />} />
                     <Route path="/integrations" element={<IntegrationsPage />} />

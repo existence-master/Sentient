@@ -46,7 +46,7 @@ from sentient.tools.rules import (
 )
 
 BLOCKED_PLUGINS = frozenset({"code", "subagents", "voice", "terminal"})
-BLOCKED_TOOLS = frozenset({"execute_code", "delegate_task", "delegate_tasks", "terminal_run"})
+BLOCKED_TOOLS = frozenset({"execute_code", "delegate_task", "delegate_tasks", "coordinate_goal", "terminal_run"})
 
 
 class Refused(Exception):

@@ -70,6 +70,7 @@ def _apps(log: list[str]) -> list[ToolPlugin]:
 @pytest.fixture
 async def start(config, isolated_home):
     """An app where sending is set to Allow and approvals are off: nothing but #575 is left to ask."""
+    config.chat.tool_selection = "all"  # the apps below are always offered, however many tools Sentient has
     config.tools.approvals.mode = "off"
     config.tools.approvals.undo_seconds = 0
     config.tools.approvals.rules = {"mail": "allow", "chatapp": "allow", "cal": "allow", "mcp_desk": "allow"}

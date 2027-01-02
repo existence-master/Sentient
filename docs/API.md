@@ -111,6 +111,7 @@ Envelope: `{"type": "task.updated", "data": {...}, "ts": "..."}`
 | `import.updated` | **MemoryImportJob** (section 19): an import from ChatGPT, Claude or OpenClaw started, read a batch or finished |
 | `backup.updated` | `{what: "backup"\|"snapshot"\|"restore_staged"\|"restore_cancelled"\|"restore_dismissed", name?, source?}` (section 20): refetch `GET /api/backups` |
 | `folders.updated` | `{id, removed?: true, progress?: {done, total}}` (section 22): a folder was added, removed or queued, or a look through it started, moved on (at most once a second) or ended; refetch `GET /api/folders` |
+| `lists.updated` | `{list_id, deleted}` (section 27): a list changed, by anyone; refetch `GET /api/lists` and the open list |
 | `meetings.updated` | `{id, recording, removed?: true}` (section 25): a meeting changed; `recording` is the id of the meeting being recorded now, or null. Refetch `GET /api/meetings`; a client that records another id stops its microphone |
 | `reminder.updated` | **Reminder** (section 23): a timer or reminder was set, cancelled or went off, or a ringing alarm was stopped or snoozed |
 
@@ -2813,7 +2814,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   else wrote. `None` uses `sentient.tools.rules.brings_untrusted`: look-ups (base risk `read`) of every app outside
   `TRUSTED_PLUGINS` (`memory`, `files`, `skills`, `time`, `tasks`, `task_questions`, `subagents`, `devices`,
   `weather`, `charts`) count; internal tools, writes and sends do not. Marked explicitly: every browser tool,
-  `execute_code`, every MCP server tool, `delegate_task`/`delegate_tasks`, `device_take_photo`, `device_capture_screen`.
+  `execute_code`, every MCP server tool, `delegate_task`/`delegate_tasks`/`coordinate_goal`, `device_take_photo`, `device_capture_screen`.
 - A chat turn with an attachment under `screens/` (`rules.is_screen_capture`, section 2 Files) starts marked with
   `rules.SCREEN_SOURCE` (`"your screen"`), and one under `selections/` (`rules.is_selection`) with
   `rules.SELECTION_SOURCE` (`"another app"`); the mark is saved on the session before the first model call, because
@@ -3054,6 +3055,13 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     `{subagent_id, status: "running"}` at once; when it finishes, a summary is added to the chat as an assistant message,
     `subagent.updated` fires and a notification is created.
   - `delegate_tasks(tasks: list[{goal, context?}])` runs up to `subagents.max_concurrent` in parallel and returns every summary.
+  - `coordinate_goal(goal, context="")` (risk `write`, internal; #109) takes on a goal with several parts. The `planner`
+    role splits it into 2 to 5 parts that don't need each other, a helper works on each (`subagents.max_concurrent` at a
+    time; each also gets the whole goal and hears what the others do), and the `planner` role makes one answer of their
+    reports. In a chat it returns `{subagent_id, status: "running", parts: [string]}` once it is split, and the answer is
+    added to the chat like that of a background helper. In a task run, another app's turn (`api`, `mcp`) or without a chat, it waits and returns
+    `{subagent_id, status, summary, files_created, parts}`. A goal that is only one piece of work gets one ordinary helper
+    and no `parts`. A part that fails is named in the answer; when none is finished the status is `error`.
   - `read_with_reader(tool, fields: {name: kind}, arguments?: dict)` (risk `read`, internal; #144, ADR 0031) runs the
     look-up `tool` with `arguments` in code and hands its result to the **reader**: one model call with no tools
     (`fast` role, then the primary; Claude Code only inside a chat reply), the document marked as outside content and
@@ -3066,10 +3074,12 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
     could send data out, whose rule is Ask, Only if I asked or Hand it to me, that are hidden, the subagent tools, and
     an address that could carry data to a site a marked run hasn't visited, and, in a turn without memory (below), the
     memory and history tools. Tool selection offers it with any tool that reads outside content.
-- **Subagent** `{subagent_id, session_id, parent_call_id, goal, kind: "worker"|"reader", status: "running"|"completed"|"error"|"cancelled", background, summary, error, tool_calls, files_created, started_at, finished_at, can_resume, events: [ProgressUpdate]}`.
+- **Subagent** `{subagent_id, session_id, parent_call_id, goal, kind: "worker"|"reader"|"coordinator", status: "running"|"completed"|"error"|"cancelled", background, summary, error, tool_calls, files_created, started_at, finished_at, can_resume, events: [ProgressUpdate]}`.
   A reader (`kind: "reader"`) has `tool_calls: 0`, `goal` `"Read <source> for: <field names>"`, `summary` the JSON of
   the fields returned, and two events: `info` (the fields asked for, with their kinds) and `final_answer` (the fields
   returned), or `error`. `POST /api/subagents/{id}/cancel` stops a running reader (`status: "cancelled"`).
+  A coordinator (`kind: "coordinator"`) is the `parent_call_id` of its helpers, and its `tool_calls` and `files_created`
+  are theirs together once it has ended. Stopping it stops them all; stopping one of them leaves that part out.
 - `GET /api/sessions/{id}/subagents` → `[Subagent]` newest first; `GET /api/subagents/{id}` → `Subagent`;
   `POST /api/subagents/{id}/cancel` → `Subagent`. Domain event `subagent.updated` → `Subagent` (without `events`).
 - **After a restart** (#577). A worker's transcript is saved before and after every tool call. One that was working when
@@ -3082,7 +3092,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   the helper is told it may or may not have happened. (A helper can't send, buy, delete or run code, before or after.)
   A task run that resumes finishes the helpers it was waiting on by itself (`SubagentManager.finish_for_run`) and reads
   their results; those have `can_resume: false`. Incognito chats are deleted with their helpers, and a helper that was
-  stopped or finished keeps no transcript.
+  stopped or finished keeps no transcript. A coordinator carries on as a whole: finished parts are kept, the others go
+  on where they were. Its helpers have `can_resume: false`.
 - While a foreground subagent runs, the parent emits `tool_progress` with `kind: "subagent"` and `data: {subagent_id, message}`.
 - Subagents cannot spawn subagents, use the voice role, or run tools of effective risk `send` or `exec`; those calls are
   denied with an explanation the parent can relay.
@@ -3090,7 +3101,7 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   (`Agent.memory_allowed(session, channel)`: false in an incognito chat while `chat.incognito_uses_memory` is off,
   and in a `/v1` turn while `openai_api.allow_memory` is off)
   and carries the answer in `ToolContext.memory_allowed`. Everything the turn starts copies it: helpers
-  (`delegate_task`, `delegate_tasks`, background ones too), the reader and `execute_code` scripts. Without memory,
+  (`delegate_task`, `delegate_tasks`, `coordinate_goal`, background ones too), the reader and `execute_code` scripts. Without memory,
   the memory tools (`memory_recall`, `memory_search_by_source`, `memory_search_history`, `history_semantic_search`,
   `history_time_search`, `user_model_ask`, `memory_forget`, `meeting_search`, `meeting_read`) are not offered by `run_loop` whoever built the list,
   are not listed to scripts, and refuse to run (`{error}`) however they are called. A helper's prompt then leaves out
@@ -4447,6 +4458,7 @@ language under `sentient/agent/fastpath/`, tried for `assistant.language` and th
 | list | "what timers do I have", "how much time is left", "what are my reminders" | |
 | cancel | "cancel the timer", "stop the pasta timer", "cancel the 10 minute timer", "cancel my reminder to stretch", "cancel all timers", "turn off the gym alarm" | two or more match and "all" was not said; nothing matches the words given; a plural without "all" |
 | home (#175) | "turn off the living room lights", "turn on the bedroom lamp", "living room lights off", "turn the lights in the kitchen off", "switch off all the lights", "dim the living room lights to 30%", "turn on the coffee maker" | Home Assistant not connected or not reachable; the words name no room or device exactly (one light named that, the lights of the room named that, or the lights whose names hold every word); "the bedroom light" when the bedroom has two; "the lights" without a room or "all"; a device left out by the entity picker; locks, alarms, doors, garage doors and gates, and switches that sound like one (never quick); a question ("is the porch light on") |
+| lists (#690) | "add eggs, milk and bread to my shopping list", "take milk off the shopping list", "I got the eggs", "what's on my packing list", "clear my shopping list", "what lists do I have" | a list with a name of your own that isn't there yet ("the guest list" may be in another app); "it", "the ingredients", "everything"; a day or time ("call Ravi tomorrow"); "a and b" for a list of your own naming (one thing or two?); "I got the eggs" when eggs are on no list, or on two; a list with something on it from outside content, so the model reads it with its marks |
 | alarm (#359) | "wake me at 7", "wake me up at 6:30 am", "set an alarm for 6:30", "set an alarm for 6:30 tomorrow", "set a 6:30 alarm", "set an alarm for 7 called gym", "wake me up in 20 minutes" | a repeating wish, a day name, "today" at a time that has passed, "tomorrow morning" |
 | stop or snooze a ringing alarm (#390) | only while a Sentient alarm rings: "stop", "stop the alarm", "turn it off", "turn off the gym alarm", "I'm up" (`stop_alarm`, "Alarm stopped."); "snooze", "snooze for 5 minutes", "snooze 10", "5 more minutes" (`snooze_alarm`, "Snoozed until 7:39 AM.") | nothing ringing ("stop the alarm" may mean a house alarm, #175: the usual commands and then the model have it); the words name another alarm ("stop the pasta alarm"); a snooze that is unclear ("snooze for a bit") or over 3 hours |
 | calendar (#359) | "what's next on my calendar", "what's my next meeting", "when is my next meeting", "what do I have next" | no calendar connected; anything more ("... and email it to Ravi"), another day ("what's on my calendar tomorrow"), a bare "what's next" |
@@ -4677,3 +4689,44 @@ Small pages in the chat: ones the assistant writes (`show_card`) and the pages M
   first) and `ui/request-display-mode` (always `inline`), and sends the tool's input, result and changes of the look. It
   refuses everything else, `ui/message` too: a page can't write in the chat.
 - **Diagrams.** A `mermaid` code block in a reply is drawn by the window and shown as an image.
+
+## 27. Lists (owner: lists, #690)
+
+The user's own lists: shopping, packing, books to read. They stay in Sentient (tables `lists` and `list_items`).
+
+- A list is made the first time something is put on it. Names are compared without "my", "the", "list", capitals and word
+  order: "groceries" is "Shopping", "Packing for Goa" is "Goa packing". Reading and taking off also accept a part of a
+  name when only one list has it ("packing" for "Goa packing"); adding never guesses like that and makes a new list.
+- Adding what is already there keeps one ("egg", "the eggs"). Adding something that was ticked off puts it back.
+- Taking something off ticks it. Only the Lists page deletes, and a deleted list or item can be restored for 30 days.
+- An item the model wrote in a run that had read outside content keeps where that came from (`source`, ADR 0018), and so
+  does the name of a list made there, unless it is an everyday one ("Shopping"). Every tool result that repeats one is
+  marked as outside content, in any chat. Changing the text or the name in the window clears it.
+- At most 100 lists, and 500 things on a list that aren't ticked, also after restoring or unticking.
+- Restoring an item that is on the list again meanwhile changes nothing, so there is one of it.
+
+**Shapes.** List `{id, name, open, done, source, created_at, updated_at}` (`open` and `done` are counts). ListDetail = List +
+`items: [{id, text, done, done_at, created_at, source}]`, in the order they were added.
+
+### Tools (plugin `lists`, "Lists"; the writes are `internal`, so nothing asks)
+- `add_to_list(list_name, items)` (risk `write`) → `{status, list, added, already_on_it, left_on_list}`.
+- `read_list(list_name = "")` (risk `read`) → `{status, list, items, left_on_list}`, at most 100 things; without a name
+  `{status, lists: [{name, left_on_list}]}`.
+- `take_off_list(list_name, items, everything = false)` (risk `write`) → `{status, list, taken_off, left_on_list,
+  not_on_it?, more_than_one_matches?}`. What matches two things on the list is left alone.
+
+A list that isn't there is `{error}` with the names of the lists there are. Plain requests are quick commands (section 23).
+
+### REST
+- `GET /api/lists` → `{lists: [List]}`, the one changed last first. `GET /api/lists/{id}` → ListDetail.
+- `POST /api/lists` `{name}` → ListDetail. `PATCH /api/lists/{id}` `{name}` → ListDetail. 400 with a plain `detail` for an
+  empty name or one another list has.
+- `DELETE /api/lists/{id}` → `{ok}`. `POST /api/lists/{id}/restore` → ListDetail; 409 when a new list has its name or there
+  are 100 lists.
+- `POST /api/lists/{id}/items` `{items: [text]}` → `{list: ListDetail, added: [text], already: [text]}`. Each entry is one
+  thing, taken as written.
+- `PATCH /api/lists/{id}/items/{item_id}` `{text?, done?}` → ListDetail.
+- `DELETE /api/lists/{id}/items/{item_id}` and `POST /api/lists/{id}/clear-done` (everything ticked off) → `{list:
+  ListDetail, deleted: [id]}`; `POST /api/lists/{id}/items/restore` `{ids}` → ListDetail brings them back;
+  409 when that is more than a list holds.
+- 404 when the list or the item is gone. Event `lists.updated` (section 1).

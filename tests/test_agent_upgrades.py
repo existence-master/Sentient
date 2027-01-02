@@ -633,6 +633,29 @@ async def test_a_skill_called_like_a_tool_is_explained(config, isolated_home):
         await s.stop()
 
 
+async def test_an_app_called_like_a_tool_is_explained(config, isolated_home):
+    """A plan names apps: qwen3:8b called "files" three times over and the run ended with nothing done (#680)."""
+    llm = FakeProvider(replies=[[{"id": "c1", "name": "files", "arguments": {"name": "a.md"}}], "I see."])
+    s = await start(config, isolated_home, llm, "app-name")
+    try:
+        sid = await s.store.create_session(channel="cli")
+        async for _ in s.agent.run_turn(sid, "read a.md", channel="cli"):
+            pass
+        said = next(m["content"] for m in llm.calls[-1]["messages"] if m["role"] == "tool")
+        assert said.startswith('{"error": "unknown tool files. ') and "is an app, not a tool" in said and "file_read" in said
+
+        meant = s.agent._unknown_tool
+        assert meant("Files", {"file_read", "web_fetch"}) == 'unknown tool Files. "Files" is an app, not a tool. Its tools: file_read'
+        assert meant("files", {"web_fetch"}) == "unknown tool files"  # only what this turn was offered
+        assert meant("read_file", {"file_read", "file_write"}) == "unknown tool read_file. Did you mean file_read?"
+        assert meant("user_ask", {"ask_user"}) == "unknown tool user_ask. Did you mean ask_user?"  # only tasks get that one
+        assert meant("readFile", {"file_read"}) == "unknown tool readFile"
+        assert meant("file_write", {"file_read"}) == "unknown tool file_write"  # it exists, but not for this turn
+        assert meant("delete_file", {"file_read", "file_write"}) == "unknown tool delete_file"  # never another action
+    finally:
+        await s.stop()
+
+
 async def test_turn_completed_carries_errors_and_skills(config, isolated_home):
     calls = [
         {"id": "c1", "name": "skill_view", "arguments": {"name": "demo-skill"}},

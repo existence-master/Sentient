@@ -1351,6 +1351,7 @@ export interface DomainEventMap {
   'backup.updated': BackupUpdated
   // §22
   'folders.updated': FoldersUpdated
+  'lists.updated': { list_id: string; deleted: boolean }
   // §25
   'meetings.updated': MeetingsUpdated
   // §23
@@ -1396,8 +1397,9 @@ export interface Subagent {
   session_id: string | null
   parent_call_id: string | null
   goal: string
-  /** `reader`: the tool-less reader behind `read_with_reader` (#144); it never makes tool calls. */
-  kind?: 'worker' | 'reader'
+  /** `reader`: the tool-less reader behind `read_with_reader` (#144); it never makes tool calls. `coordinator`: a goal
+   *  split between helpers (#109), which have its id as their `parent_call_id`. */
+  kind?: 'worker' | 'reader' | 'coordinator'
   status: SubagentStatus
   background: boolean
   summary: string | null
@@ -1419,6 +1421,8 @@ export interface DelegateResult {
   summary?: string | null
   files_created?: string[]
   error?: string | null
+  /** `coordinate_goal`: what each helper does. Missing when it was only one piece of work. */
+  parts?: string[]
 }
 
 // ============================================================================ §11 Code execution
@@ -3621,6 +3625,33 @@ export interface MeetingAction {
   due: string
   /** The task made from it, if any. */
   task_id: string | null
+}
+
+/** One of the user's own lists (#690): shopping, packing, books to read. */
+export interface UserList {
+  id: string
+  name: string
+  /** How many things are still on it, and how many are ticked off. */
+  open: number
+  done: number
+  /** As on ListItem, for a name that isn't an everyday one. */
+  source: string
+  created_at: ISODate
+  updated_at: ISODate
+}
+
+export interface ListItem {
+  id: string
+  text: string
+  done: boolean
+  done_at: ISODate | null
+  created_at: ISODate
+  /** Where outside content came from in the chat that wrote it ("Gmail"); '' for the user's own words. */
+  source: string
+}
+
+export interface ListDetail extends UserList {
+  items: ListItem[]
 }
 
 export interface Meeting {
