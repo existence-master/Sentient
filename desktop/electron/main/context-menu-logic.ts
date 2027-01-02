@@ -84,7 +84,8 @@ export function contextMenuItems(params: ContextMenuInput, appURL: string): Cont
     edit('copy', 'Copy', flags.canCopy)
   }
 
-  if (params.linkURL) {
+  // The sidebar's entries and other ways around the app are links too, to a file on this computer: not one to copy.
+  if (params.linkURL && !isAppDocumentUrl(params.linkURL, appURL)) {
     nextGroup()
     items.push({ kind: 'copy-link', label: 'Copy link', url: params.linkURL })
     if (canOpenExternalUrl(params.linkURL)) items.push({ kind: 'open-link', label: 'Open link', url: params.linkURL })

@@ -97,6 +97,12 @@ test('links use the existing open-link policy and copy the original target, not 
   }
 })
 
+test("the app's own links, such as the sidebar's, have no link items", () => {
+  assert.deepEqual(labels(input({ linkURL: main + '#/tasks' })), [])
+  assert.deepEqual(labels(input({ linkURL: 'http://localhost:5199/#/tasks', frameURL: 'http://localhost:5199/' }), 'http://localhost:5199/'), [])
+  assert.deepEqual(labels(input({ linkURL: main + '#/tasks', selectionText: 'Tasks' })), ['Copy'])
+})
+
 test('link and selection/edit groups combine without duplicate copy or stray separators', () => {
   const linkURL = 'https://example.test/'
   assert.deepEqual(labels(input({ selectionText: 'link', linkURL })), ['Copy', '|', 'Copy link', 'Open link'])
