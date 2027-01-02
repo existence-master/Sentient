@@ -65,7 +65,10 @@ _ASKS = re.compile(
     r"\?|^\W*(?:(?:hey|hi|hello|ok|okay|so|and|sentient|please|just|(?:can|could|would|will)\s+you|do\s+you\s+know|any\s+idea|"
     r"tell\s+me|let\s+me\s+know|find\s+out|check|i\s+wonder|i(?:\s+want|'d\s+like)\s+to\s+know)\W+)*"
     r"(?:(?:who|what|where|how)s?|whens|whom|whose|when(?!\s+(?:i|we|you)\b)|which|why|is|are|was|were|does|did|has|look\s+up|"
-    r"(?:do|have)\s+(?:i|we|they|you|people|any|most|all)|(?:can|will|should)\s+(?!you\b|do\b))\b",
+    r"(?:do|have)\s+(?:i|we|they|you|people|any|most|all)|(?:can|will|should)\s+(?!you\b|do\b)|"
+    # "do banks open on Sundays", "have mortgage rates changed", never "do the dishes tonight" or "have the report sent"
+    r"do\s+(?:the\s+)?(?!this\b)(?:\w+\s+)?\w+s\s+(?!for\b|in\b|on\b|at\b|to\b|with\b|and\b|now\b|today\b|tonight\b|tomorrow\b|please\b)\w+|"
+    r"have\s+(?!the\b|my\b|this\b)(?:\w+\s+){0,2}\w+s\s+(?:\w+\s+)?(?:been|gone|\w+e[dn]))\b",
     re.IGNORECASE,
 )
 # Trigger phrases for capabilities small embedding models match poorly. Keys are tool-name prefixes, so
@@ -123,6 +126,7 @@ TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
 TRIGGER_BOOST = 0.45
 # A plugin with more tools than the room left keeps at least this many slots when it is offered partially.
 MIN_PARTIAL = 4
+MIN_ROOM = 2  # an app is offered with at least two tools: one to find something, one to act on it
 MAX_LAST_TOOLS = 4  # tools of the last reply that stay offered for the next message, whatever it says
 # Words that mark a server's discovery tools and its action tools (search-then-execute MCP servers).
 DISCOVER_WORDS = frozenset({"search", "list", "schema", "find", "discover"})
@@ -339,7 +343,8 @@ class ToolSelector:
         chosen += [n for n in last if n not in chosen][: room // 2 if named - going_on else room]
         # after the tools the user named, so those always fit first
         chosen += [n for n in ALWAYS_WHEN_AVAILABLE if n in visible_names and n not in chosen and len(chosen) < budget]
-        if SEARCH_TOOL in visible_names and SEARCH_TOOL not in chosen and len(chosen) < budget and _ASKS.search(text):
+        if SEARCH_TOOL in visible_names and SEARCH_TOOL not in chosen and _ASKS.search(text) \
+                and len(chosen) + 1 + MIN_ROOM <= budget:  # an app needs two places (find it, then act on it)
             chosen.append(SEARCH_TOOL)
         scores: dict[str, float] = {}
         triggered: set[str] = set()
@@ -377,7 +382,7 @@ class ToolSelector:
             # too big for the room left: offer its best tools when it was named, is the best match, a trigger
             # phrase points at it, or some of its tools match the message by name or description
             scored = _tool_scores({**p, "tools": tools}, stems)
-            if room < 2 or not (
+            if room < MIN_ROOM or not (
                 p["id"] in named or p["id"] in triggered or p["id"] in going_on or i == 0 or any(s[0] > 0 for s in scored)
             ):
                 continue
@@ -392,6 +397,8 @@ class ToolSelector:
                 if n and reserve + n <= room - keep:
                     reserve += n
             chosen.extend(_best_tools(tools, scored, room - reserve))
+        if SEARCH_TOOL in visible_names and SEARCH_TOOL not in chosen and len(chosen) < budget and _ASKS.search(text):
+            chosen.append(SEARCH_TOOL)  # a small budget: after the apps the question is about
         if READER_TOOL in visible_names and READER_TOOL not in chosen and any(
             (t := registry.get(n)) is not None and brings_untrusted(t)
             for n in chosen if n not in ALWAYS_TOOLS and n not in ALWAYS_WHEN_AVAILABLE

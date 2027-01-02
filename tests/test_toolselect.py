@@ -95,15 +95,25 @@ async def test_a_question_always_comes_with_web_search():
                  "Tell me who won Wimbledon", "can you find out when the Louvre opens", "why is the rupee falling",
                  "will it be a leap year", "I wonder how old the pope is", "look up the CEO of Starbucks",
                  "whats the price of bitcoin", "whos the CEO of Starbucks", "hows the pound doing", "hello, who won wimbledon",
-                 "do people still use fax", "when does the Louvre open"):
+                 "do people still use fax", "when does the Louvre open", "have mortgage rates changed", "do banks open on Sundays",
+                 "do the shops close early on Friday", "have interest rates gone up"):
         assert "web_search" in await pick(asks, model="ollama_chat/qwen3:8b")
     weather = await pick("will it rain tomorrow? check the weather forecast", model="ollama_chat/qwen3:8b")
     assert {"web_search", "weather_current", "weather_forecast"} <= set(weather) and len(weather) <= 8
     for tells in ("hello there, how are you", "thanks, that is all", "whoever it is, tell them I am out",
                   "can you turn off the lights", "tell me a joke", "please start the washing", "check in for my flight",
                   "can you do me a favor and send an email to Sam", "will do", "have the report sent to Sam", "do the washing",
-                  "when you get a minute, write to Sam"):
+                  "when you get a minute, write to Sam", "do the dishes tonight", "have the files deleted", "do my taxes"):
         assert "web_search" not in await pick(tells, model="ollama_chat/qwen3:8b")
+
+
+async def test_web_search_doesnt_take_the_last_place_from_the_app_asked_about():
+    o = owner(budget_local=len(ALWAYS_TOOLS) + 2)
+    o.registry.register(plugin("internet_search", "search the internet", "web_search"))
+    pick = ToolSelector(o).select
+    mail = await pick("What did Priya email me?", model="ollama_chat/qwen3:8b")
+    assert {"gmail_search", "gmail_send"} <= set(mail) and "web_search" not in mail
+    assert "web_search" in await pick("who won Wimbledon?", model="ollama_chat/qwen3:8b")  # no app is meant
 
 
 # ---------------------------------------------------------------------------- large MCP servers

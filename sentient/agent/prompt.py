@@ -116,9 +116,9 @@ CAPABILITY_RULES: tuple[tuple[str, str], ...] = (
     (
         "web_search",
         "- What you learned in training is old. When the answer may have changed since (who won or happened last, who holds "
-        "a post, the newest version, prices, opening hours), call web_search first, without asking. Answer at once "
-        "what never changes (a capital, who wrote a book, a sum). If the search finds nothing, answer from memory and say "
-        "that it may be out of date.",
+        "a post, the newest version, prices, opening hours), call web_search first when it is one of your tools, without "
+        "asking. Answer at once what never changes (a capital, who wrote a book, a sum). If you can't search, or the search "
+        "fails or finds nothing, answer from memory and say so: that it is from memory and may be out of date.",
     ),
     (
         "document_create",
