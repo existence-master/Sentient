@@ -23,6 +23,16 @@ HELP = ("It can repeat \"daily\", \"weekdays\", \"weekends\", on named days (\"m
         "\"monthly\" or \"yearly\".")
 
 
+_NTH = re.compile(r"(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:day\s+)?(?:of\s+)?(?:every|each|the)\s+month"
+                  r"|(?:every\s+month|monthly)\s+on\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?")
+
+
+def _first_with_day(at: datetime, day: int) -> datetime:
+    while at.day != day:
+        at += timedelta(days=1)
+    return at
+
+
 class RepeatError(ValueError):
     """A repeat that can't be understood, in a plain sentence."""
 
@@ -65,6 +75,9 @@ def read(repeat: str, at: str, now: datetime) -> tuple[dict, datetime]:
     ``now`` is aware, in the user's timezone. Raises ``RepeatError``."""
     tz = now.tzinfo or UTC
     times, start = _times_and_date(at or "", tz)
+    repeat = re.sub(r"\s+at\s.*$", "", str(repeat or "").strip().lower())  # the time is in `at`
+    if (m := _NTH.fullmatch(repeat)) and 1 <= (day := int(m[1] or m[2])) <= 31:  # "on the 3rd of every month"
+        repeat, start = "monthly", _first_with_day(start or now, day)
     if not times:
         raise RepeatError("Say at what time: `at` (HH:MM, or several like \"08:00, 20:00\").")
     if len(times) > MAX_TIMES:

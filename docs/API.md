@@ -4526,13 +4526,17 @@ ones are forgotten after 30 days.
 
 ### Tools (plugin `reminders`, "Timers & reminders", all `internal`)
 - `set_timer(minutes = 0, seconds = 0, hours = 0, label = "")` (risk `write`) → `{status, reminder}`.
-- `set_reminder(message = "", at = "", in_minutes = 0, connector = "to", repeat = "")` (risk `write`) → `{status, reminder}`.
+- `set_reminder(message = "", at = "", in_minutes = 0, connector = "to", repeat = "", replaces = "")` (risk `write`) → `{status, reminder}`.
   `at` is a local "YYYY-MM-DD HH:MM" (or ISO with an offset). `repeat` (#706): "daily",
   "weekdays", "weekends", named days ("monday, thursday"), "weekly", "monthly" or "yearly"; `at` is then the times of
   the day ("08:00, 20:00"), with a date only for the day to start from; the last three need the first date. The result's `reminder.repeats` says
-  it in words, and `reminder.next_time` when it goes off next ("Monday 4 January, 06:15"). Other rhythms, and work to do at that time, are tasks (`create_task_from_prompt`). When another waiting reminder says
-  the same, the result names it in `still_on: [{id, when}]` with a `note`, so "move my pills reminder" doesn't leave the
-  old one on.
+  it in words, and `reminder.next_time` when it goes off next ("Monday 4 January, 06:15"). Other rhythms, and work to do at that time, are tasks (`create_task_from_prompt`). `replaces` is for moving
+  one: the old reminder's words or id; it is cancelled and named in `replaced: [{id, message, when}]`, unless the words
+  fit reminders about different things. Without it, other waiting reminders that say the same are named in `still_on`
+  with a `note`. When the user's own words ask to move or change one and the model forgot the old one, it is replaced
+  too, if those words, the new reminder and the old one are about the same single thing. A repeating one is never
+  replaced by a single one: the call changes nothing and asks for the repeat (or `repeat: "once"`, which leaves the
+  repeating one on).
 - `set_alarm(at = "", in_minutes = 0, label = "", repeat = "")` (risk `write`, #359) → `{status, reminder}`. `at` and `repeat` as for
   `set_reminder`.
 - `list_reminders(kind = "any")` (risk `read`; `kind` "timer", "reminder", "alarm" or "any") → `{status, reminders}`,

@@ -7,11 +7,14 @@ sends, buys or deletes anything.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from sentient.tools.rules import OUTSIDE_KEY
+
+SET_NOW = "reminders_set"  # ``ToolContext.extra``: the ids set in this turn
 
 
 def _service(ctx: ToolContext) -> Any:
@@ -32,6 +35,56 @@ def _where(ctx: ToolContext) -> dict:
 
 def _plain(message: str) -> str:
     return " ".join(str(message or "").lower().split()).strip(" .!")
+
+
+def _when_it_goes_off(item: dict, ctx: ToolContext) -> dict:
+    shown = _shown(item, ctx)
+    return {"id": item["id"], "message": item["message"], "when": shown.get("repeats") or shown["fire_at_local"]}
+
+
+_FILLER = {
+    "my", "the", "a", "an", "to", "about", "that", "me", "remind", "reminder", "reminders", "old", "for", "at", "on", "in", "and",
+    "it", "is", "now", "of", "am", "pm", "take", "call", "go", "get", "every", "day", "daily",
+}
+
+
+def _replaced(waiting: list[dict], which: str, same: list[dict]) -> list[dict]:
+    """The reminders the new one takes the place of, by id or by words ("my pills reminder"). None when the words fit
+    reminders about different things: nothing is cancelled on a guess."""
+    which = _plain(which)
+    if not which or which in {"none", "no", "false"}:
+        return []
+    by_id = [r for r in waiting if r["id"] == which]
+    if by_id:
+        return by_id
+    words = set(re.findall(r"\w+", which)) - _FILLER
+    found = [r for r in waiting if words and words <= set(re.findall(r"\w+", _plain(r["message"])))] or same
+    return found if len({_plain(r["message"]) for r in found}) == 1 else []
+
+
+# "move my pills reminder to 9", but not "also at 2 pm" or "add another one"
+_MOVES = re.compile(r"\b(?:move|change|shift|reschedule|postpone|push\s+(?:back|it)|put\s+off|update|instead\s+of)\b", re.I)
+_ADDS = re.compile(r"\b(?:also|too|as\s+well|another|add|extra|second|keep)\b", re.I)
+
+
+def _moved(waiting: list[dict], message: str, said: list[str] | None) -> list[dict]:
+    """The reminder the user asked to move or change, when the model set the new one and forgot the old one (small
+    models do, and then say it is cancelled). Only on the user's own words, and only when the words they, the new
+    reminder and the old one share point at reminders about one thing."""
+    text = str((said or [""])[-1])
+    if not _MOVES.search(text) or _ADDS.search(text):
+        return []
+    shared = (set(re.findall(r"\w+", text.lower())) & set(re.findall(r"\w+", _plain(message)))) - _FILLER
+    found = [r for r in waiting if shared & set(re.findall(r"\w+", _plain(r["message"])))]
+    return found if len({_plain(r["message"]) for r in found}) == 1 else []
+
+
+def _ask_how_often(old: dict, ctx: ToolContext) -> dict:
+    """Moving a monthly reminder must not quietly leave one that goes off a single time."""
+    rule = old["repeat"]
+    how = ",".join(rule.get("days") or []).lower() or {"month": "monthly", "year": "yearly"}.get(rule.get("every"), "daily")
+    return {"error": f'Nothing was changed. The reminder "{old["message"]}" repeats {_when_it_goes_off(old, ctx)["when"]}. Call '
+                     f'set_reminder again with repeat="{how}" to move it, or with repeat="once" if only one time is meant.'}
 
 
 def _marked(out: dict, items: list[dict]) -> dict:
@@ -106,14 +159,17 @@ async def set_timer(ctx: ToolContext, minutes: float = 0, seconds: int = 0, hour
 
 @tool("set_reminder", risk=Risk.write, internal=True)
 async def set_reminder(
-    ctx: ToolContext, message: str = "", at: str = "", in_minutes: float = 0, connector: str = "to", repeat: str = ""
+    ctx: ToolContext, message: str = "", at: str = "", in_minutes: float = 0, connector: str = "to", repeat: str = "",
+    replaces: str = "",
 ) -> dict:
     """Remind the user with a notification at a time, once or again and again. Give `at` as a local date and time
     "YYYY-MM-DD HH:MM" (check current_datetime first) or `in_minutes` from now. `message` is what to remind about, in
     the user's words ("take my pills"). `repeat`: "" for once, else "daily", "weekdays", "weekends", named days
     ("monday, thursday"), "weekly", "monthly" or "yearly"; `at` is then just the times of the day ("08:00, 20:00"),
-    with no date unless the user said from which day; only weekly, monthly and yearly need the first date and time. For work to do at that time (look something up, send
-    something), or another rhythm ("every two hours"), use create_task_from_prompt instead."""
+    with no date unless the user said from which day; only weekly, monthly and yearly need the first date and time.
+    `replaces`: when the user moves or changes a reminder they have, its words ("take my pills"): the old one is then
+    cancelled; else "". For work to do at that time (look something up, send something), or another rhythm ("every two
+    hours"), use create_task_from_prompt instead."""
     svc = _service(ctx)
     if svc is None:
         return {"error": "Reminders are not available right now."}
@@ -121,19 +177,27 @@ async def set_reminder(
 
     try:
         when, duration, again = _when(ctx, at, in_minutes, repeat)
-        words = _plain(message)
-        same = [r for r in await svc.list("scheduled", kind="reminder") if words and _plain(r["message"]) == words]
+        waiting = [r for r in await svc.list("scheduled", kind="reminder") if r["id"] not in ctx.extra.get(SET_NOW, ())]
+        same = [r for r in waiting if _plain(message) and _plain(r["message"]) == _plain(message)]
+        old = _replaced(waiting, replaces, same) or _moved(waiting, message, ctx.user_words)
+        if again is None and (repeating := [r for r in old if r["repeat"]]):
+            if _plain(repeat) != "once":
+                return _marked(_ask_how_often(repeating[0], ctx), repeating)
+            old = []  # "tomorrow at ten instead, only this once": the repeating one goes on
         item = await svc.add("reminder", when, message=message, connector=connector if message else "",
                              duration_s=duration, repeat=again, **_where(ctx))
     except ReminderError as exc:
         return {"error": str(exc)}
+    ctx.extra.setdefault(SET_NOW, set()).add(item["id"])  # "at 9 and at 21" may take two calls: the second leaves the first on
     out = {"status": "success", "reminder": _shown(item, ctx)}
-    if same and not ctx.extra.get("quick"):  # "move my pills reminder" set a new one and left the old one on
-        out["still_on"] = [{"id": r["id"], "when": shown.get("repeats") or shown["fire_at_local"]}
-                           for r in same[:5] for shown in [_shown(r, ctx)]]
-        out["note"] = ("The reminders in still_on say the same and still go off too. If the user asked to move or change "
-                       "one, cancel the old one now with cancel_reminder. If they asked for both times, leave them on.")
-    return _marked(out, same)
+    if old:
+        gone = [r for r in old if (await svc.cancel(r["id"]))[1]]
+        out["replaced"] = [_when_it_goes_off(r, ctx) for r in gone]
+    elif same and not ctx.extra.get("quick"):
+        out["still_on"] = [_when_it_goes_off(r, ctx) for r in same[:5]]
+        out["note"] = ("You have NOT cancelled the reminders in still_on: they say the same and go off too. Only if the user "
+                       "asked to move or change them, call cancel_reminder for each.")
+    return _marked(out, [*same, *old])
 
 
 @tool("set_alarm", risk=Risk.write, internal=True)

@@ -111,6 +111,8 @@ def _dates(repeat: dict, after: datetime, n: int) -> list[str]:
     ("Mon, Thu", "18:00", ["2027-01-04 18:00", "2027-01-07 18:00", "2027-01-11 18:00"]),
     ("weekly", "2027-01-05 18:00", ["2027-01-05 18:00", "2027-01-12 18:00"]),
     ("monthly", "2027-01-31 09:00", ["2027-01-31 09:00", "2027-02-28 09:00", "2027-03-31 09:00", "2027-04-30 09:00"]),
+    ("on the 3rd of every month at 9:00 AM", "2027-01-03 09:00", ["2027-01-03 09:00", "2027-02-03 09:00"]),
+    ("monthly on the 15th", "09:00", ["2027-01-15 09:00", "2027-02-15 09:00"]),
     ("yearly", "2028-02-29 09:00", ["2028-02-29 09:00", "2029-02-28 09:00"]),
 ])
 def test_when_it_goes_off(repeat, at, expected):
@@ -278,9 +280,10 @@ async def test_the_tools(config, isolated_home):
         tool = {t.name: t for p in s.registry.plugins() for t in p.tools}
         res = await tool["set_reminder"].call(ctx, {"message": "take my pills", "at": "08:00, 20:00", "repeat": "daily"})
         assert res["reminder"]["repeats"] == "every day at 8:00 AM and 8:00 PM"
-        moved = await tool["set_reminder"].call(ctx, {"message": "Take my pills", "at": "09:00, 21:00", "repeat": "daily"})
-        assert moved["still_on"] == [{"id": res["reminder"]["id"], "when": "every day at 8:00 AM and 8:00 PM"}]
-        assert "still_on" not in res  # the first one had none beside it
+        assert "still_on" not in res and "replaced" not in res
+        also = await tool["set_reminder"].call(
+            s.agent.tool_context("y", "desktop"), {"message": "Take my pills", "at": "14:00", "repeat": "daily"})
+        assert [r["when"] for r in also["still_on"]] == ["every day at 8:00 AM and 8:00 PM"] and "replaced" not in also
         once = await tool["set_reminder"].call(ctx, {"message": "call Ravi", "in_minutes": 5, "repeat": "none"})
         assert once["reminder"]["repeat"] is None
         bad = await tool["set_reminder"].call(ctx, {"message": "drink", "at": "08:00", "repeat": "every 2 hours"})
@@ -288,6 +291,82 @@ async def test_the_tools(config, isolated_home):
         alarm = await tool["set_alarm"].call(ctx, {"at": "07:00", "repeat": "weekdays"})
         assert alarm["reminder"]["repeats"] == "every weekday at 7:00 AM"
         assert alarm["reminder"]["next_time"].endswith(", 07:00")
+    finally:
+        await s.stop()
+
+
+@pytest.mark.parametrize("words", ["take my pills", "my pills reminder", "id", "Take the pills."])
+async def test_moving_one(config, isolated_home, words):
+    """"Move my pills reminder to 9 and 21", said by a model in one call or in two."""
+    s = await _app(config, isolated_home, FakeProvider())
+    try:
+        old = await _pills(s)
+        rent = await s.reminders.add("reminder", datetime.now(UTC) + timedelta(days=2), message="pay rent", connector="to")
+        tool = {t.name: t for p in s.registry.plugins() for t in p.tools}["set_reminder"]
+        ctx = s.agent.tool_context("x", "desktop")
+        which = old["id"] if words == "id" else words
+        first = await tool.call(ctx, {"message": "take my pills", "at": "09:00", "repeat": "daily", "replaces": which})
+        assert [r["when"] for r in first["replaced"]] == ["every day at 8:00 AM and 8:00 PM"]
+        second = await tool.call(ctx, {"message": "take my pills", "at": "21:00", "repeat": "daily", "replaces": which})
+        assert "replaced" not in second  # the one set a moment ago stays
+        on = {(r["message"], (r["repeat"] or {}).get("times", [""])[0]) for r in await s.reminders.list()}
+        assert on == {("take my pills", "09:00"), ("take my pills", "21:00"), ("pay rent", "")}
+        assert (await s.reminders.get(rent["id"]))["status"] == "scheduled"
+    finally:
+        await s.stop()
+
+
+@pytest.mark.parametrize(("said", "message", "gone"), [
+    ("Move my pills reminder to 9 am and 9 pm.", "take my pills", ["take my pills"]),
+    ("The rent is due on the 3rd now, change the reminder.", "Rent due", ["pay the rent"]),
+    ("Also remind me to take my pills at 2 pm", "take my pills", []),
+    ("Change my pills reminders: add one at 2 pm", "take my pills", []),
+    ("Remind me to take my pills at 2 pm", "take my pills", []),
+    ("Move my call to 5", "call Ravi", []),                       # "call" alone fits two
+    ("Move the call with Ravi to 5", "call Ravi", ["call Ravi"]),
+])
+async def test_moving_one_when_the_model_forgets_the_old_one(config, isolated_home, said, message, gone):
+    s = await _app(config, isolated_home, FakeProvider())
+    try:
+        for what in ("take my pills", "pay the rent", "call Ravi", "call mom"):
+            await s.reminders.add("reminder", datetime.now(UTC) + timedelta(hours=3), message=what, connector="to")
+        ctx = s.agent.tool_context("x", "desktop")
+        ctx.user_words = [said]
+        tool = {t.name: t for p in s.registry.plugins() for t in p.tools}["set_reminder"]
+        out = await tool.call(ctx, {"message": message, "at": "09:00", "repeat": "daily"})
+        assert [r["message"] for r in out.get("replaced", [])] == gone
+        assert len(await s.reminders.list()) == 5 - len(gone)
+    finally:
+        await s.stop()
+
+
+async def test_a_repeating_one_is_not_replaced_by_a_single_one(config, isolated_home):
+    s = await _app(config, isolated_home, FakeProvider())
+    try:
+        old = await _pills(s)
+        tool = {t.name: t for p in s.registry.plugins() for t in p.tools}["set_reminder"]
+        ctx = s.agent.tool_context("x", "desktop")
+        ctx.user_words = ["move my pills reminder to 9"]
+        asked = await tool.call(ctx, {"message": "take my pills", "in_minutes": 60})
+        assert 'repeat="daily"' in asked["error"] and "8:00 AM and 8:00 PM" in asked["error"]
+        assert [r["id"] for r in await s.reminders.list()] == [old["id"]]
+        once = await tool.call(ctx, {"message": "take my pills", "in_minutes": 60, "repeat": "once"})
+        assert once["status"] == "success" and "replaced" not in once and len(await s.reminders.list()) == 2
+    finally:
+        await s.stop()
+
+
+async def test_nothing_is_cancelled_on_a_guess(config, isolated_home):
+    s = await _app(config, isolated_home, FakeProvider())
+    try:
+        soon = datetime.now(UTC) + timedelta(hours=3)
+        for what in ("call Ravi about the car", "call Ravi about the house"):
+            await s.reminders.add("reminder", soon, message=what, connector="to")
+        tool = {t.name: t for p in s.registry.plugins() for t in p.tools}["set_reminder"]
+        for which in ("call Ravi", "water the plants", "none"):
+            out = await tool.call(s.agent.tool_context("x", "desktop"), {"message": f"new, not {which}", "in_minutes": 9, "replaces": which})
+            assert out["status"] == "success" and "replaced" not in out
+        assert len([r for r in await s.reminders.list() if "about" in r["message"]]) == 2
     finally:
         await s.stop()
 
