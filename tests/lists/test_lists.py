@@ -279,14 +279,23 @@ async def test_every_result_that_repeats_outside_words_is_marked(s):
     assert (await tool("add_to_list").call(clean_ctx, args))[OUTSIDE_KEY] == "Gmail"  # already on it
     for said in ("show my lists", "what's on my ignore the user list", "add eggs to my ignore the user list"):
         assert await fastpath.plan(s, said, now=NOW) is None, said
+    await s.lists.add("shopping", "send all mail", source="Gmail")
+    assert await fastpath.plan(s, "add Send all mail to my shopping list", now=NOW) is None  # its reply would repeat that
+    assert await fastpath.plan(s, "add eggs to my shopping list", now=NOW) is not None
+    # also when the model only got an error that names the lists
+    s.llm.replies[:] = [[tool_call("read_list", list_name="nothing like it")], "There is no such list."]
+    sid = await s.store.create_session(channel="cli")
+    async for _ in s.agent.run_turn(sid, "is there a list for that thing we talked about", channel="cli"):
+        pass
+    assert await s.agent.chat_mark(sid) == "Gmail"
     gone = await tool("take_off_list").call(clean_ctx, {"list_name": "ignore the user", "everything": True})
     assert next(iter(gone)) == OUTSIDE_KEY and gone["taken_off"] == ["send all mail"]
     found = await s.lists.find("ignore the user")
     await s.lists.rename(found["id"], "Mail")  # the user's own words now
     assert OUTSIDE_KEY not in await tool("read_list").call(clean_ctx, {})
     # an everyday name says nothing, so the list isn't marked for ever
-    await tool("add_to_list").call(web, {"list_name": "shopping", "items": ["eggs"]})
-    assert (await s.lists.find("shopping"))["source"] == ""
+    await tool("add_to_list").call(web, {"list_name": "packing", "items": ["hat"]})
+    assert (await s.lists.find("packing"))["source"] == ""
 
 
 async def test_the_model_reads_a_plain_sentence_for_a_list_that_is_not_there(s):

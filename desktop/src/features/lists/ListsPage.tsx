@@ -268,7 +268,8 @@ function Item({ listId, item, onRemove }: { listId: string; item: ListItem; onRe
         role="checkbox"
         aria-checked={item.done}
         aria-label={item.text}
-        onClick={() => tick.mutate({ id: item.id, done: !item.done })}
+        // one at a time, so a tick that fails goes back to what the engine has
+        onClick={() => !tick.isPending && tick.mutate({ id: item.id, done: !item.done })}
         className={cn(
           'flex size-5 shrink-0 items-center justify-center rounded-md border outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent/40',
           item.done ? 'border-accent bg-accent text-accent-fg' : 'border-border-strong hover:border-accent'

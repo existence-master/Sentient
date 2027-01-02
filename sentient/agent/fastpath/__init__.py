@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from sentient.agent.fastpath import en
 from sentient.agent.fastpath.base import ALARM, ANY, REMINDER, TIMER, Command, Language
+from sentient.lists.names import item_key
 from sentient.llm.provider import ToolCall
 from sentient.store.db import new_id
 
@@ -248,6 +249,9 @@ async def _list_plan(app: SentientApp, out: QuickPlan) -> QuickPlan | None:
     if found and found["source"]:
         return None
     if cmd.action == "list_add":
+        keys = {item_key(i) for i in cmd.items}
+        if any(i["source"] and not i["done"] and item_key(i["text"]) in keys for i in (found or {}).get("items", [])):
+            return None  # the reply would repeat it
         out.calls = [_call("add_to_list", list_name=name, items=cmd.items)]
         out.reply = lambda results: pack.list_added(results[0][0])
         return out
