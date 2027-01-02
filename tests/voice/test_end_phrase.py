@@ -381,3 +381,79 @@ def test_end_phrase_interrupt_suppresses_goodbye_audio_and_duplicate_audio_end(v
 )
 def test_first_person_done_phrases_do_not_end(text: str, language: str) -> None:
     assert match_end_phrase(text, lang=language) is None
+
+
+def test_end_phrase_uses_matching_voice_and_skips_audio_when_missing(voice_client):
+    client = voice_client(stt_texts=["さようなら。"])
+    client.core.config.assistant.language = "ja"
+    seen: list[str] = []
+
+    async def fake_voice_for(code: str):
+        seen.append(code)
+        return "ja-voice"
+
+    client.core.voice.voice_for = fake_voice_for
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws)
+        _speak(ws)
+        items = collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "idle")
+        _receive_close(ws)
+
+    msgs = [m for m in items if isinstance(m, dict)]
+    assert seen == ["ja"]
+    assert client.tts.voices_used == ["ja-voice"]
+    assert next(m for m in msgs if m["type"] == "audio")["language"] == "ja"
+    assert next(m for m in msgs if m["type"] == "ended")["reason"] == "end_phrase"
+
+    client2 = voice_client(stt_texts=["さようなら。"])
+    client2.core.config.assistant.language = "ja"
+
+    async def no_voice(code: str):
+        return None
+
+    client2.core.voice.voice_for = no_voice
+    with client2.websocket_connect(f"/ws/voice?token={client2.token}") as ws:
+        _start(ws)
+        _speak(ws)
+        items2 = collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "idle")
+        _receive_close(ws)
+
+    msgs2 = [m for m in items2 if isinstance(m, dict)]
+    assert client2.tts.texts == []
+    assert not any(m["type"] == "audio" for m in msgs2)
+    assert next(m for m in msgs2 if m["type"] == "text_delta")["text"] == "またね。"
+    assert next(m for m in msgs2 if m["type"] == "done")["content"] == "またね。"
+    assert next(m for m in msgs2 if m["type"] == "audio_end")["sentences"] == 0
+    assert next(m for m in msgs2 if m["type"] == "ended")["reason"] == "end_phrase"
+
+
+def test_end_phrase_wake_mode_clears_pending_judgement_before_standby(voice_client):
+    from sentient.voice.session import _Judging
+
+    client = voice_client(wake=lambda: FakeWakeDetector())
+    with client.websocket_connect(f"/ws/voice?token={client.token}") as ws:
+        _start(ws, mode="wake")
+        ws.send_json({"type": "wake"})
+        collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "listening")
+
+        # Grab the live VoiceSession and simulate a pending judgement active when goodbye finishes.
+        session = next(iter(client.core.voice.sessions))
+        seen_at_standby: dict[str, object] = {}
+        orig_set_state = session.set_state
+
+        async def spy_set_state(state: str):
+            if state == "standby":
+                seen_at_standby["current"] = session._current
+                seen_at_standby["judging"] = session._judging
+            return await orig_set_state(state)
+
+        session.set_state = spy_set_state
+        before = session._current
+        session._judging = _Judging(None, before + 1, b"\x00\x00", 0.0, False)  # type: ignore[arg-type]
+
+        ws.send_json({"type": "text", "text": "Goodbye."})
+        collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "standby")
+
+    assert seen_at_standby["current"] > before  # type: ignore[operator]
+    assert seen_at_standby["judging"] is None
+

@@ -990,32 +990,35 @@ class VoiceSession:
         self._sentence_index = 0
         self._approvals = {}
         sentences = 0
-        t0 = time.perf_counter()
-        try:
-            wav = await self.service.synthesize(farewell.reply)
-        except VoiceError as exc:
-            await self._error(str(exc))
-        else:
-            if not self._muted:
-                self.metrics["tts_ms"] = _ms(t0)
-                self.metrics["first_tts_ms"] = _ms(t0)
-                self.metrics["first_audio_ms"] = _ms(started)
-                self._audio_started = True
-                await self.set_state("speaking")
-                header = {
-                    "type": "audio",
-                    "format": "wav",
-                    "sentence_index": 0,
-                    "text": farewell.reply,
-                    "session_id": self.session_id,
-                }
-                try:
-                    if not self._muted:
-                        await self._deliver_audio(header, wav)
-                        sentences = 1
-                except Exception as exc:
-                    log.warning("voice goodbye delivery failed: %s", exc)
-                    await self._error(f"could not send audio: {exc}")
+        voice = await self.service.voice_for(farewell.language)
+        if voice is not None:
+            t0 = time.perf_counter()
+            try:
+                wav = await self.service.synthesize(farewell.reply, voice)
+            except VoiceError as exc:
+                await self._error(str(exc))
+            else:
+                if not self._muted:
+                    self.metrics["tts_ms"] = _ms(t0)
+                    self.metrics["first_tts_ms"] = _ms(t0)
+                    self.metrics["first_audio_ms"] = _ms(started)
+                    self._audio_started = True
+                    await self.set_state("speaking")
+                    header = {
+                        "type": "audio",
+                        "format": "wav",
+                        "sentence_index": 0,
+                        "text": farewell.reply,
+                        "language": farewell.language,
+                        "session_id": self.session_id,
+                    }
+                    try:
+                        if not self._muted:
+                            await self._deliver_audio(header, wav)
+                            sentences = 1
+                    except Exception as exc:
+                        log.warning("voice goodbye delivery failed: %s", exc)
+                        await self._error(f"could not send audio: {exc}")
         store = getattr(self.app, "store", None)
         if store is not None and self.session_id is not None and hasattr(store, "add_message"):
             try:
@@ -1046,6 +1049,8 @@ class VoiceSession:
                 self.vad.reset()
             if self.wake is not None:
                 self.wake.reset()
+            self._current = self._next_request()  # what was said during the goodbye must not start a turn in standby
+            self._judging = None
             await self.set_state("standby")
             return
         await self.service.close_session(self, cancel_turn=False)
