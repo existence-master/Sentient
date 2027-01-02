@@ -831,7 +831,7 @@ class VoiceSession:
             lang = cfg.voice.stt_language or cfg.assistant.language
             farewell = match_end_phrase(text, lang, names=[cfg.assistant.name])
             if farewell is not None:
-                await self._end_conversation(farewell, started)
+                await self._end_conversation(farewell, started, text)
                 return
             await self._run_turn(text, started)
         except asyncio.CancelledError:
@@ -982,7 +982,7 @@ class VoiceSession:
         finally:
             self._unfinished = ""
 
-    async def _end_conversation(self, farewell: Farewell, started: float) -> None:
+    async def _end_conversation(self, farewell: Farewell, started: float, user_text: str | None = None) -> None:
         """Say a short goodbye without calling the model, emit ``ended``, then go to standby or close."""
         self._muted = False
         self._audio_started = False
@@ -1016,6 +1016,15 @@ class VoiceSession:
                 except Exception as exc:
                     log.warning("voice goodbye delivery failed: %s", exc)
                     await self._error(f"could not send audio: {exc}")
+        store = getattr(self.app, "store", None)
+        if store is not None and self.session_id is not None and hasattr(store, "add_message"):
+            try:
+                if user_text is not None:
+                    await store.add_message(self.session_id, "user", user_text)
+                await store.add_message(self.session_id, "assistant", farewell.reply)
+            except Exception as exc:
+                log.warning("could not persist farewell exchange: %s", exc)
+        await self.send({"type": "text_delta", "text": farewell.reply, "session_id": self.session_id})
         await self.send({"type": "done", "content": farewell.reply, "session_id": self.session_id})
         self.metrics["total_ms"] = _ms(started)
         if not self._audio_end_sent:
@@ -1171,6 +1180,11 @@ class VoiceSession:
             await self.set_state("thinking")
 
     async def _answer_approval(self, text: str) -> None:
+        cfg = self.app.config
+        lang = cfg.voice.stt_language or cfg.assistant.language
+        if match_end_phrase(text, lang, names=[cfg.assistant.name]) is not None:
+            await self._begin(None, text=text)  # cancels pending turn and ends the conversation
+            return
         await self.send({"type": "transcript", "text": text, "final": True, "session_id": self.session_id})
         decision = parse_decision(text)
         pending = list(self._approvals.values())
