@@ -4530,7 +4530,9 @@ ones are forgotten after 30 days.
   `at` is a local "YYYY-MM-DD HH:MM" (or ISO with an offset). `repeat` (#706): "daily",
   "weekdays", "weekends", named days ("monday, thursday"), "weekly", "monthly" or "yearly"; `at` is then the times of
   the day ("08:00, 20:00"), with a date only for the day to start from; the last three need the first date. The result's `reminder.repeats` says
-  it in words, and `reminder.next_time` when it goes off next ("Monday 4 January, 06:15"). Other rhythms, and work to do at that time, are tasks (`create_task_from_prompt`).
+  it in words, and `reminder.next_time` when it goes off next ("Monday 4 January, 06:15"). Other rhythms, and work to do at that time, are tasks (`create_task_from_prompt`). When another waiting reminder says
+  the same, the result names it in `still_on: [{id, when}]` with a `note`, so "move my pills reminder" doesn't leave the
+  old one on.
 - `set_alarm(at = "", in_minutes = 0, label = "", repeat = "")` (risk `write`, #359) → `{status, reminder}`. `at` and `repeat` as for
   `set_reminder`.
 - `list_reminders(kind = "any")` (risk `read`; `kind` "timer", "reminder", "alarm" or "any") → `{status, reminders}`,

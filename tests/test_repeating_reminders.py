@@ -278,6 +278,9 @@ async def test_the_tools(config, isolated_home):
         tool = {t.name: t for p in s.registry.plugins() for t in p.tools}
         res = await tool["set_reminder"].call(ctx, {"message": "take my pills", "at": "08:00, 20:00", "repeat": "daily"})
         assert res["reminder"]["repeats"] == "every day at 8:00 AM and 8:00 PM"
+        moved = await tool["set_reminder"].call(ctx, {"message": "Take my pills", "at": "09:00, 21:00", "repeat": "daily"})
+        assert moved["still_on"] == [{"id": res["reminder"]["id"], "when": "every day at 8:00 AM and 8:00 PM"}]
+        assert "still_on" not in res  # the first one had none beside it
         once = await tool["set_reminder"].call(ctx, {"message": "call Ravi", "in_minutes": 5, "repeat": "none"})
         assert once["reminder"]["repeat"] is None
         bad = await tool["set_reminder"].call(ctx, {"message": "drink", "at": "08:00", "repeat": "every 2 hours"})

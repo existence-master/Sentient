@@ -30,6 +30,10 @@ def _where(ctx: ToolContext) -> dict:
     }
 
 
+def _plain(message: str) -> str:
+    return " ".join(str(message or "").lower().split()).strip(" .!")
+
+
 def _marked(out: dict, items: list[dict]) -> dict:
     """``out``, marked as outside content when it repeats the words of a reminder that came from there (ADR 0018)."""
     source = next((i["outside"] for i in items if i.get("outside")), "")
@@ -117,11 +121,19 @@ async def set_reminder(
 
     try:
         when, duration, again = _when(ctx, at, in_minutes, repeat)
+        words = _plain(message)
+        same = [r for r in await svc.list("scheduled", kind="reminder") if words and _plain(r["message"]) == words]
         item = await svc.add("reminder", when, message=message, connector=connector if message else "",
                              duration_s=duration, repeat=again, **_where(ctx))
     except ReminderError as exc:
         return {"error": str(exc)}
-    return {"status": "success", "reminder": _shown(item, ctx)}
+    out = {"status": "success", "reminder": _shown(item, ctx)}
+    if same and not ctx.extra.get("quick"):  # "move my pills reminder" set a new one and left the old one on
+        out["still_on"] = [{"id": r["id"], "when": shown.get("repeats") or shown["fire_at_local"]}
+                           for r in same[:5] for shown in [_shown(r, ctx)]]
+        out["note"] = ("The reminders in still_on say the same and still go off too. If the user asked to move or change "
+                       "one, cancel the old one now with cancel_reminder. If they asked for both times, leave them on.")
+    return _marked(out, same)
 
 
 @tool("set_alarm", risk=Risk.write, internal=True)
