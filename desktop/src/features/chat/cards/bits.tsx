@@ -43,6 +43,7 @@ export function actionTarget(tool: ToolCallView, approval?: { target?: string | 
     case 'execute_code':
       return str(a.purpose) ?? 'Running code'
     case 'delegate_task':
+    case 'coordinate_goal':
       return str(a.goal) ?? 'Asking a helper'
     case 'delegate_tasks':
       return 'Asking helpers'

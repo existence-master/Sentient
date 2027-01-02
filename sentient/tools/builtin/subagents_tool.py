@@ -90,6 +90,29 @@ async def delegate_tasks(ctx: ToolContext, tasks: list[dict]) -> dict:
     return {"results": results}
 
 
+@tool("coordinate_goal", risk=Risk.write, internal=True, untrusted_output=True)
+async def coordinate_goal(ctx: ToolContext, goal: str, context: str = "") -> dict:
+    """Take on a big goal with several parts, such as planning a trip or comparing options: it is split up, a helper
+    works on each part at the same time, and their results become one answer. In a chat it returns at once with the
+    parts and the answer is posted to the chat later: tell the user what is being worked on and stop there. ``goal``
+    is what the user wants in the end, not how to split it. The helpers cannot see this chat: put everything they need
+    (dates, places, budget, wishes) in goal and context."""
+    mgr = _manager(ctx)
+    if ctx.extra.get("subagent_id"):
+        return {"error": "Subagents cannot start other subagents. Do this part yourself or report it back."}
+    if mgr is None:
+        return {"error": "Subagents are not available."}
+    run_id = ctx.extra.get("run_id")
+    # a task run, another app's turn or work without a chat needs the answer itself: nobody reads a later message there
+    background = bool(ctx.session_id) and not run_id and ctx.channel not in {"api", "mcp"}
+    ctx.progress({"kind": "status", "text": "Splitting it into parts"})
+    return await mgr.coordinate(
+        goal, context=context, session_id=ctx.session_id, parent_call_id=ctx.call_id, background=background,
+        on_update=None if background else _progress(ctx), origin=ctx.origin, untrusted=ctx.untrusted,
+        memory_allowed=ctx.memory_allowed, run_id=run_id,
+    )
+
+
 def _refuse_source(app: Any, name: str, ctx: ToolContext) -> str:
     """Why the reader can't use ``name`` to fetch its document, or "". Never a tool the turn itself can't use: in a
     turn without memory (#525) the memory and history look-ups are refused here before anything runs."""
@@ -168,7 +191,7 @@ class SubagentsPlugin(ToolPlugin):
     category = "core"
     icon = "IconAffiliate"
     selection_hint = "large or multi-part work: research several things in parallel, long jobs in the background, deep dives"
-    tools = [delegate_task, delegate_tasks, read_with_reader]
+    tools = [delegate_task, delegate_tasks, coordinate_goal, read_with_reader]
 
 
 PLUGIN = SubagentsPlugin()

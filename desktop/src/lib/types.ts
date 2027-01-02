@@ -1396,8 +1396,9 @@ export interface Subagent {
   session_id: string | null
   parent_call_id: string | null
   goal: string
-  /** `reader`: the tool-less reader behind `read_with_reader` (#144); it never makes tool calls. */
-  kind?: 'worker' | 'reader'
+  /** `reader`: the tool-less reader behind `read_with_reader` (#144); it never makes tool calls. `coordinator`: a goal
+   *  split between helpers (#109), which have its id as their `parent_call_id`. */
+  kind?: 'worker' | 'reader' | 'coordinator'
   status: SubagentStatus
   background: boolean
   summary: string | null
@@ -1419,6 +1420,8 @@ export interface DelegateResult {
   summary?: string | null
   files_created?: string[]
   error?: string | null
+  /** `coordinate_goal`: what each helper does. Missing when it was only one piece of work. */
+  parts?: string[]
 }
 
 // ============================================================================ §11 Code execution
