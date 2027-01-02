@@ -692,7 +692,7 @@ _VOLUME_TO = re.compile(
     r"(?:\s*%|\s+per\s*cent)?$", re.I)
 _MUTE = re.compile(rf"^(?P<un>un)?mute\s+(?:{_SOUND}|(?:the\s+|my\s+)?(?:computer|laptop|pc))$", re.I)
 _LOCK = re.compile(r"^lock\s+(?:(?:the|my|this)\s+)?(?:computer|laptop|pc|screen)$", re.I)
-_OPEN_APP = re.compile(r"^(?:open|launch|start\s+up)\s+(?:up\s+)?(?:the\s+)?(?P<app>\S+(?:\s+\S+){0,4}?)(?:\s+(?:app|application|program))?$", re.I)
+_OPEN_APP = re.compile(r"^(?:open|launch|start\s+up)\s+(?:up\s+)?(?:(?:the|my)\s+)?(?P<app>\S+(?:\s+\S+){0,4}?)(?:\s+(?:app|application|program))?$", re.I)
 
 
 def _computer(s: str) -> Command | None:

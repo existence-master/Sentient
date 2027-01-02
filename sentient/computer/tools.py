@@ -7,6 +7,7 @@ from typing import Any
 
 from sentient.computer.service import ComputerError, MediaAction
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
+from sentient.tools.rules import OUTSIDE_KEY
 
 NO_PLAYER = "No music or video player is open on this computer."
 SHOWN = 8
@@ -37,8 +38,12 @@ async def media_control(ctx: ToolContext, action: MediaAction) -> dict:
     return {"error": "The player didn't do that."}
 
 
-# a web page or a video sets its own title, so it is outside content (ADR 0018)
-@tool(risk=Risk.read, untrusted_output=True)
+def _named(players: list[dict]) -> list[dict]:
+    return [{"title": p["title"][:200], "artist": p["artist"][:200]} for p in players]
+
+
+# a web page or a video sets its own title, so a result with one is marked as outside content (ADR 0018)
+@tool(risk=Risk.read, untrusted_output=False)
 async def media_now_playing(ctx: ToolContext) -> dict:
     """What song or video is playing on the user's computer right now: its title and artist."""
     try:
@@ -47,9 +52,9 @@ async def media_now_playing(ctx: ToolContext) -> dict:
         return {"error": str(exc)}
     if not players:
         return {"status": "success", "playing": [], "detail": NO_PLAYER}
-    return {"status": "success",
-            "playing": [{"title": p["title"][:200], "artist": p["artist"][:200]} for p in players if p["playing"]],
-            "paused": [{"title": p["title"][:200], "artist": p["artist"][:200]} for p in players if not p["playing"]]}
+    return {OUTSIDE_KEY: "a song or video title", "status": "success",
+            "playing": _named([p for p in players if p["playing"]]),
+            "paused": _named([p for p in players if not p["playing"]])}
 
 
 @tool(risk=Risk.write, internal=True)

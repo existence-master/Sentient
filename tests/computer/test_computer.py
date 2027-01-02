@@ -91,7 +91,7 @@ async def say(app, text: str, channel: str = "cli") -> str:
     ("volume to 30", ("volume", 30)), ("set the volume to 30%", ("volume", 30)), ("turn the volume down to twenty five percent", ("volume", 25)),
     ("set the computer's volume to max", ("volume", 100)), ("volume 0", ("volume", 0)),
     ("mute the computer", ("mute", "off")), ("unmute the sound", ("mute", "on")),
-    ("open Spotify", ("open_app", "Spotify")), ("launch the calculator app", ("open_app", "calculator")),
+    ("open Spotify", ("open_app", "Spotify")), ("open up my calculator", ("open_app", "calculator")), ("launch the calculator app", ("open_app", "calculator")),
     ("lock my computer", ("lock", "")), ("lock the screen", ("lock", "")),
 ])
 def test_plain_words(text, want):
@@ -180,7 +180,14 @@ async def test_a_song_title_is_outside_content(s, pc):
     sid = await s.store.create_session(channel="cli")
     async for _ in s.agent.run_turn(sid, "what song is this?", channel="cli"):
         pass
-    assert await s.agent.chat_mark(sid) == "This computer"
+    assert await s.agent.chat_mark(sid) == "a song or video title"
+    pc.playing = []  # no title, no mark
+    s.llm.replies[:] = [[tool_call("media_now_playing")], "Nothing."]
+    sid = await s.store.create_session(channel="cli")
+    async for _ in s.agent.run_turn(sid, "what song is this?", channel="cli"):
+        pass
+    assert await s.agent.chat_mark(sid) == ""
+    pc.playing = [True]
     done = await s.registry.get("media_control").call(s.agent.tool_context("x", "cli"), {"action": "next"})
     assert pc.title not in str(done)
 

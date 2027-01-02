@@ -4743,7 +4743,7 @@ registered. Nothing leaves the computer, and there is no REST route.
   `{status: "nothing_to_do", detail}` when it is already so, or `{error}` when no player is open. It reaches every player
   that tells Windows what it plays. `pause` pauses all that play; the others act on one: the one that plays, else the one
   Windows puts first. It never returns a title.
-- `media_now_playing()` (risk `read`, outside content: a web page sets its own title) → `{status, playing: [{title,
+- `media_now_playing()` (risk `read`; a result with a title is marked as outside content, as a web page sets its own) → `{status, playing: [{title,
   artist}], paused: [{title, artist}]}`.
 - `computer_volume(level?, change = 0, mute?)` (risk `write`, `internal`) → `{status, volume, muted}`. Choosing a volume
   above 0 or making it louder turns the sound back on, as the volume keys do.
