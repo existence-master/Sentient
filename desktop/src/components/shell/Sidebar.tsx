@@ -2,6 +2,7 @@ import {
   IconActivity,
   IconBell,
   IconBrain,
+  IconChecklist,
   IconDevices,
   IconDots,
   IconEdit,
@@ -56,6 +57,7 @@ import { useUI } from '@/stores/ui'
 const NAV: Array<{ to: string; label: string; icon: Icon; match: string }> = [
   { to: '/chat', label: 'Chat', icon: IconMessageCircle, match: '/chat' },
   { to: '/tasks', label: 'Tasks', icon: IconListCheck, match: '/tasks' },
+  { to: '/lists', label: 'Lists', icon: IconChecklist, match: '/lists' },
   { to: '/activity', label: 'Activity', icon: IconActivity, match: '/activity' },
   { to: '/meetings', label: 'Meetings', icon: IconUsers, match: '/meetings' },
   { to: '/memory', label: 'Memory', icon: IconBrain, match: '/memory' },
