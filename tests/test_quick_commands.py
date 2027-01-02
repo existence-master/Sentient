@@ -61,6 +61,15 @@ REMINDERS = [  # (text, (day offset, hour, minute) or seconds from now, message,
     ("Remind me about the meeting in 15 min", 900, "the meeting", "about"),
     ("remind me in an hour that the laundry is done", 3600, "the laundry is done", "that"),
     ("could you remind me in 3 days to renew the passport", 3 * 86400, "renew the passport", "to"),
+    # a day that is only part of a name, or a wait that can't mean another day (#688)
+    ("remind me at 8 pm to prepare for tomorrow's meeting", (0, 20, 0), "prepare for tomorrow's meeting", "to"),
+    ("remind me in 20 minutes to ask Ravi about Wednesday", 1200, "ask Ravi about Wednesday", "to"),
+    ("remind me to take the 6 pm train at 5 pm", (0, 17, 0), "take the 6 pm train", "to"),
+    ("remind me to fetch the 3D print for the 5B class at 5pm", (0, 17, 0), "fetch the 3D print for the 5B class", "to"),
+    ("remind me to say that we sat down on the first floor at 5 pm", (0, 17, 0), "say that we sat down on the first floor", "to"),
+    ("remind me to send the first draft to Jan at 5 pm", (0, 17, 0), "send the first draft to Jan", "to"),
+    ("remind me to wrap the Christmas presents at 5 pm", (0, 17, 0), "wrap the Christmas presents", "to"),
+    ("remind me to pick up the day care forms at 5 pm", (0, 17, 0), "pick up the day care forms", "to"),
 ]
 CANCELS = [
     ("cancel the timer", "timer", "", False),
@@ -89,6 +98,28 @@ TO_THE_MODEL = [
     "remind me every day at 6 pm to stretch",        # repeating: a task
     "remind me each Monday to water the plants",
     "remind me on Friday to call Ravi",              # a day name
+    "remind me to call Ravi on Friday at 6 pm",      # a day in the text may be when to remind (#688)
+    "remind me at 6 pm to call Ravi on Friday",
+    "remind me to pay before Friday at 5 pm",
+    "remind me to call Ana on Jan 12 at 6 pm",
+    "remind me to pay the rent on the 7th at 10 am",
+    "remind me to check in two days at 6 pm",
+    "remind me to check in at 6 pm in two days",
+    "remind me to call Ravi next week at 6 pm",
+    "remind me to call Ravi on Wed at 6 pm",
+    "remind me at 6 pm to call Ravi on Fri",
+    "remind me to call Ravi on the first at 6 pm",
+    "remind me to call Ravi on the twenty-first at 6 pm",
+    "remind me to call Ravi at the end of the month at 6 pm",
+    "remind me to buy sweets before Diwali at 6 pm",
+    "remind me to call Ravi when he lands at 6 pm",
+    "remind me to buy a gift the day before at 6 pm",  # it leans on what was said before
+    "remind me to buy a gift a day earlier at 6 pm",
+    "remind me at 9 pm that day to leave for the airport",
+    "remind me that day at 9 pm",
+    "remind me to call her then at 6 pm",
+    "remind me at 6 pm about that",
+    "remind me at 6 pm to do that",
     "remind me tonight to call Ravi",                # no time
     "remind me to call Ravi",
     "remind Ravi at 6 pm to call me",                # a message to someone else
