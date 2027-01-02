@@ -62,8 +62,8 @@ go back.
 ## 4. Connect your apps
 
 Open **Integrations**. Each app has a **Connect** button with step-by-step instructions. Web search, weather, maps,
-news, web pages and charts work without any setup. Connecting Gmail and Calendar lets Sentient notice things and
-suggest actions in **Notifications**; approve one and it becomes a task.
+news, web pages, charts and currency work without any setup. Connecting Gmail and Calendar lets Sentient notice
+things and suggest actions in **Notifications**; approve one and it becomes a task.
 
 ## 5. Take it with you
 

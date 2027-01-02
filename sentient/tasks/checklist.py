@@ -39,7 +39,7 @@ MAX_REDIRECTS = 5
 # plugins a run always has: never "the source"
 _HELPERS = frozenset({"memory", "time", "files", "skills", "task_questions", "task_notepad", "tasks"})
 # built-in look-ups with nothing to connect: a step using one isn't a source the checklist can check
-_LOOKUPS = frozenset({"web", "internet_search", "search", "news", "weather", "maps", "charts"})
+_LOOKUPS = frozenset({"web", "internet_search", "search", "news", "weather", "maps", "charts", "currency"})
 _URL = re.compile(r"https?://[^\s<>\"'`)\]]+", re.IGNORECASE)
 _PATH = re.compile(r"(?:\b[A-Za-z]:[\\/]|~[\\/])[^\s\"'<>|*?]+")
 

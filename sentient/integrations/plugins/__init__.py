@@ -5,7 +5,7 @@ Each module exposes ``PLUGIN`` (or ``PLUGINS``), instances of IntegrationPlugin.
 
 PLUGIN_MODULES = [
     # keyless builtins
-    "search", "web", "weather", "maps", "news", "charts",
+    "search", "web", "weather", "maps", "news", "charts", "currency",
     # Google (OAuth, one shared Desktop client)
     "gmail", "gcalendar", "gdrive", "gdocs", "gsheets", "gslides", "gpeople",
     # any email account with an app password (IMAP push + SMTP)
