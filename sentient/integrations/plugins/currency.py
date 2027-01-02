@@ -84,10 +84,24 @@ def _day(said: str, today: Date) -> Date | None:
     except ValueError as exc:
         raise IntegrationError(f"'{text}' isn't a date I can read. Write it like 2026-08-15.") from exc
     if day > today:
-        raise IntegrationError(f"{_spoken(day)} is in the future, so there is no rate for it yet.")
+        last = _last_time(day, today)
+        raise IntegrationError(f"{_spoken(day)} is in the future, so there is no rate for it yet. If the user gave no year, "
+                               f"they mean {_spoken(last)}: call this again with date {last.isoformat()}.")
     if day < FIRST_DAY:
         raise IntegrationError(f"The European Central Bank's rates start on {_spoken(FIRST_DAY)}.")
     return None if day == today else day
+
+
+def _last_time(day: Date, today: Date) -> Date:
+    """The same day in the last year that has had it: a small model writes the coming 15 August for "on 15 August"."""
+    year = today.year
+    while True:
+        try:
+            if (last := day.replace(year=year)) <= today:
+                return last
+        except ValueError:  # 29 February
+            pass
+        year -= 1
 
 
 def _spoken(day: Date) -> str:

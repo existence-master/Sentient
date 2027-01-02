@@ -8,7 +8,14 @@ import respx
 
 from sentient.agent.toolselect import ToolSelector, triggered_prefixes
 from sentient.integrations.base import IntegrationError
-from sentient.integrations.plugins.currency import ALIASES, API, CURRENCIES, UNCLEAR, currency_code
+from sentient.integrations.plugins.currency import (
+    ALIASES,
+    API,
+    CURRENCIES,
+    UNCLEAR,
+    _day,
+    currency_code,
+)
 from sentient.tools.rules import brings_untrusted
 
 
@@ -78,6 +85,13 @@ async def test_what_it_cannot_convert_is_a_plain_error_without_a_request(app, ct
     with respx.mock():  # any request would fail the test
         res = await convert(app, ctx, **{"amount": 5, "from_currency": "USD", "to_currency": "EUR", **args})
     assert set(res) == {"error"} and says in res["error"]
+
+
+def test_a_coming_day_points_at_the_last_one():
+    today = date(2027, 1, 2)
+    for said, last in (("2027-08-15", "2026-08-15"), ("2027-01-03", "2026-01-03"), ("2028-02-29", "2024-02-29")):
+        with pytest.raises(IntegrationError, match=f"in the future.* with date {last}"):
+            _day(said, today)
 
 
 @pytest.mark.parametrize("answer", [rates("1999-01-04"), httpx.Response(404, json={"message": "not found"})])
