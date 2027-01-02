@@ -363,8 +363,24 @@ async def test_oauth_refreshes_expired_and_rejected_tokens(app, keychain, monkey
     mock.valid.clear()
     mock.refresh_tokens.clear()
     conn.refresh_tried = False
+
+    async def told() -> list[str]:
+        return [n["title"] for n in await app.notifications.list() if n["payload"].get("event") == "signed_out"]
+
+    assert await told() == []  # not while it was being set up, nor for a token that could be refreshed
     conn.broken.set()
     await _wait(app, "Notes", "needs_sign_in")
+    for _ in range(100):
+        if await told():
+            break
+        await asyncio.sleep(0.02)
+    conn.broken.set()  # still signed out at the next try
+    await asyncio.sleep(0.3)
+    await _wait(app, "Notes", "needs_sign_in")
+    assert await told() == ["Notes is signed out"]  # once (#709)
+    assert (await _sign_in(app, mock, "Notes")).status_code == 200
+    await _wait(app, "Notes", "connected")
+    assert await told() == []
 
 
 META_KEYS = ("server_url", "auth_server_url", "oauth_metadata", "protected_resource_metadata")

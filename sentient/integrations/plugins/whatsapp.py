@@ -7,7 +7,14 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from sentient.integrations.base import IntegrationError, IntegrationPlugin, SetupField, creds, itool
+from sentient.integrations.base import (
+    IntegrationError,
+    IntegrationPlugin,
+    SetupField,
+    SignedOut,
+    creds,
+    itool,
+)
 from sentient.integrations.common import http_client
 from sentient.tools.base import Risk, ToolContext
 
@@ -30,7 +37,7 @@ def normalize_number(raw: str) -> str:
 
 def _check_session(resp: httpx.Response, session: str) -> None:
     if resp.status_code in (401, 403):
-        raise IntegrationError("The WAHA server rejected the API key.")
+        raise SignedOut("The WAHA server rejected the API key.")
     if resp.status_code == 404:
         raise IntegrationError(f"WAHA has no session called '{session}'. Start it in the WAHA dashboard.")
     if resp.status_code >= 400:
@@ -50,7 +57,7 @@ async def whatsapp_send_message(ctx: ToolContext, message: str) -> dict:
         r = await http.post(f"{c['base_url']}/api/sendText",
                             json={"session": c.get("session") or "default", "chatId": c["chat_id"], "text": message})
     if r.status_code in (401, 403):
-        raise IntegrationError("The WAHA server rejected the API key. Reconnect WhatsApp.")
+        raise SignedOut("The WAHA server rejected the API key. Reconnect WhatsApp.")
     r.raise_for_status()
     data = r.json() if r.content else {}
     msg_id = data.get("id")

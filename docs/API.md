@@ -1587,6 +1587,14 @@ in Settings > Tasks (`tasks.email`):
 - `POST /api/integrations/{id}/disconnect` → `Integration` (also disables tasks that depend on it, v2 behaviour).
   `?forget=true` also forgets what Sentient learned from it and adds `forgotten: ForgetCounts` (section 7, #153)
 - `POST /api/integrations/{id}/test` → `{ok, detail}`
+- **Signed out (#709).** When a service refuses the saved sign-in while the app is in use (`base.SignedOut`: a revoked or
+  expired token, a changed password), `status` becomes `error` and the user gets one `info` notification, title
+  `"Gmail is signed out"`, `payload: {event: "signed_out", integration}` (an MCP server: `{event, mcp_server}`, when it
+  had a sign-in or worked before). Google, mail and Home Assistant say so clearly; for the others the plugin's `test` is
+  asked first, as a service can have a bad minute. It comes once per sign-out, also across restarts (`meta`
+  `signed_out:<id>`), goes to paired chats with `channels.deliver_task_results`, and is removed when the app is connected
+  again, disconnected, or a call goes through (`status` is then `connected` again). Never for a limit, a missing
+  permission or a server that is down.
 - `PUT /api/integrations/{id}/access` `{access: "read"|"read_write"}` → `Integration` (also emits `integration.updated`;
   404 unknown integration, 422 any other value)
 - `GET /api/integrations/{id}/privacy-filters` → `{keywords: [], emails: [], labels: []}`

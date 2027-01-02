@@ -32,6 +32,7 @@ from sentient.integrations.base import (
     IntegrationError,
     IntegrationPlugin,
     SetupField,
+    SignedOut,
     creds,
     itool,
     manager_from,
@@ -51,6 +52,8 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 PID = "home_assistant"
+TOKEN_REFUSED = ("Home Assistant didn't accept the saved token. Make a new long-lived access token and reconnect "
+                 "Home Assistant.")
 STATES_TTL_S = 10.0
 REGISTRY_TTL_S = 300.0
 WS_TIMEOUT_S = 15.0
@@ -147,8 +150,7 @@ async def rest(c: dict, method: str, path: str, *, body: Any = None) -> Any:
     async with http_client(timeout=20.0, headers=headers, verify=_ssl_context()) as http:
         r = await http.request(method, f"{c['url']}{path}", content=None if body is None else json.dumps(body))
     if r.status_code in (401, 403):
-        raise IntegrationError("Home Assistant didn't accept the saved token. Make a new long-lived access token and "
-                               "reconnect Home Assistant.")
+        raise SignedOut(TOKEN_REFUSED)
     if r.status_code == 404 and path.startswith("/api/states/"):
         raise IntegrationError("Home Assistant has no device with that id. Use home_assistant_find_entities first.")
     if r.status_code == 400 and path.startswith("/api/services/"):
@@ -182,8 +184,7 @@ class Socket:
             await self.ws.send(json.dumps({"type": "auth", "access_token": self.c["token"]}))
             first = json.loads(await asyncio.wait_for(self.ws.recv(), WS_TIMEOUT_S))
         if first.get("type") != "auth_ok":
-            raise IntegrationError("Home Assistant didn't accept the saved token. Make a new long-lived access "
-                                   "token and reconnect Home Assistant.")
+            raise SignedOut(TOKEN_REFUSED)
 
     async def __aexit__(self, *exc: Any) -> None:
         with contextlib.suppress(Exception):
@@ -913,8 +914,8 @@ class HomeAssistantPlugin(IntegrationPlugin):
                 raise
             except Exception as exc:
                 failure = exc
-                if isinstance(exc, IntegrationError) and "token" in str(exc):
-                    await mgr.set_error(PID, str(exc))
+                if isinstance(exc, SignedOut):
+                    await mgr.signed_out(PID, str(exc), sure=True)
             res = await mgr.feeds.record_failure(PID, failure, base=BACKOFF_BASE_S)
             await asyncio.sleep(res["retry_in_s"])
 

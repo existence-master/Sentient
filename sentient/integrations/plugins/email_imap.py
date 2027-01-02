@@ -31,6 +31,7 @@ from sentient.integrations.base import (
     IntegrationError,
     IntegrationPlugin,
     SetupField,
+    SignedOut,
     creds,
     itool,
     manager_from,
@@ -108,7 +109,11 @@ in a file. New email reaches Sentient within seconds (IMAP push), and watching y
 """
 
 
-class ImapAuthError(IntegrationError):
+# A refused login that isn't about the password (RFC 5530 codes, and Gmail's "Too many simultaneous connections")
+_BUSY = re.compile(r"\[(?:UNAVAILABLE|INUSE|LIMIT|SERVERBUG|CONTACTADMIN)\]|too many|temporar", re.I)
+
+
+class ImapAuthError(SignedOut):
     """The server refused the username/app password."""
 
 
@@ -409,6 +414,9 @@ class ImapSession:
             ) from exc
         res = await self._c.login(self.username, self.password)
         if res.result != "OK":
+            said = b" ".join(x for x in res.lines if isinstance(x, bytes | bytearray)).decode("utf-8", "replace")
+            if _BUSY.search(said):  # not about the password: it works again by itself
+                raise IntegrationError("The mail server is busy or allows no more connections right now.")
             raise ImapAuthError("The mail server didn't accept the username and app password. Use an app password, "
                                 "not your normal password (see the steps).")
         await self.select(mailbox)
@@ -1007,7 +1015,7 @@ class EmailImapPlugin(IntegrationPlugin):
             except Exception as exc:
                 res = await mgr.feeds.record_failure(PID, exc, base=BACKOFF_BASE_S)
                 if isinstance(exc, ImapAuthError):
-                    await mgr.set_error(PID, str(exc))
+                    await mgr.signed_out(PID, str(exc), sure=True)
                 await asyncio.sleep(res["retry_in_s"])
             finally:
                 if session is not None:

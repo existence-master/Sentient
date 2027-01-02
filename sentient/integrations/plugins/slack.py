@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sentient.integrations.base import IntegrationError, IntegrationPlugin, SetupField, creds, itool
+from sentient.integrations.base import (
+    IntegrationError,
+    IntegrationPlugin,
+    SetupField,
+    SignedOut,
+    creds,
+    itool,
+)
 from sentient.integrations.common import http_client
 from sentient.tools.base import Risk, ToolContext
 
@@ -13,12 +20,15 @@ if TYPE_CHECKING:  # pragma: no cover
 
 API = "https://slack.com/api"
 PID = "slack"
+SIGNED_OUT = {"invalid_auth", "token_revoked", "token_expired", "account_inactive"}
 FRIENDLY = {
     "not_in_channel": "Sentient's Slack app isn't in that channel. Invite it to the channel first.",
     "channel_not_found": "That Slack channel doesn't exist or isn't visible to the token.",
     "missing_scope": "The Slack token is missing a permission this needs. Add the scope and reinstall the app.",
     "invalid_auth": "Slack rejected the saved token. Reconnect Slack.",
     "token_revoked": "The Slack token was revoked. Reconnect Slack.",
+    "token_expired": "The Slack token expired. Reconnect Slack.",
+    "account_inactive": "Slack closed the account this token belongs to. Reconnect Slack.",
     "ratelimited": "Slack is rate limiting requests. Try again in a minute.",
 }
 
@@ -34,7 +44,7 @@ async def slack_call(token: str, method: str, *, params: dict | None = None, jso
     if not data.get("ok"):
         err = data.get("error", "unknown_error")
         extra = f" (needs {data.get('needed')})" if data.get("needed") else ""
-        raise IntegrationError(FRIENDLY.get(err, f"Slack error: {err}") + extra)
+        raise (SignedOut if err in SIGNED_OUT else IntegrationError)(FRIENDLY.get(err, f"Slack error: {err}") + extra)
     return data
 
 
