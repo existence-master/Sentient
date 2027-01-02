@@ -12,6 +12,7 @@ import { useBootstrap, useConfig, useMessages, useRuleProposals, useSessions, us
 import { qk } from '@/hooks/queryKeys'
 import { api, errorMessage, isApiError } from '@/lib/api'
 import { foldTranscript, resendable, type AttachmentView, type TimelineItem } from '@/lib/chatFold'
+import { keepsFollowing } from '@/lib/follow'
 import { chatModelLabel } from '@/lib/models'
 import { queryClient } from '@/lib/queryClient'
 import type { ApprovalDecision, Session } from '@/lib/types'
@@ -478,6 +479,7 @@ function Timeline({ items, streaming, loading, children }: { items: TimelineItem
   const content = useRef<HTMLDivElement>(null)
   const [atBottom, setAtBottom] = useState(true)
   const stick = useRef(true)
+  const lastTop = useRef(0)
 
   const scrollToBottom = useCallback((smooth = false) => {
     const el = scroller.current
@@ -494,14 +496,15 @@ function Timeline({ items, streaming, loading, children }: { items: TimelineItem
     if (!loading && !atTop.current) scrollToBottom()
   }, [loading, scrollToBottom])
 
-  // Keep pinned to the bottom while content grows (streaming, images loading).
+  // Keep pinned to the bottom while content grows (streaming, images loading) or its space shrinks (a notice appears).
   useEffect(() => {
     const el = content.current
-    if (!el) return
+    if (!el || !scroller.current) return
     const ro = new ResizeObserver(() => {
       if (stick.current) scrollToBottom()
     })
     ro.observe(el)
+    ro.observe(scroller.current)
     return () => ro.disconnect()
   }, [scrollToBottom])
 
@@ -527,9 +530,9 @@ function Timeline({ items, streaming, loading, children }: { items: TimelineItem
         ref={scroller}
         onScroll={(e) => {
           const el = e.currentTarget
-          const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-          stick.current = bottom
-          setAtBottom(bottom)
+          stick.current = keepsFollowing(el, lastTop.current, stick.current)
+          lastTop.current = el.scrollTop
+          setAtBottom(stick.current)
         }}
         className="h-full overflow-y-auto"
       >
