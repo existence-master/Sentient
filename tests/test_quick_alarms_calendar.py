@@ -35,8 +35,8 @@ ALARMS = [  # (text, (day offset, hour, minute) or seconds from now, label)
 ]
 ALARMS_TO_THE_MODEL = [
     "set an alarm",                                # when?
-    "set an alarm for every day at 7",             # repeating
-    "wake me up every weekday at 6",
+    "set an alarm for every other day at 7",       # a rhythm an alarm does not have (#706)
+    "wake me up every weekday",
     "set an alarm for Friday at 7",                # a day name
     "set an alarm for 2 pm today",                 # already passed today
     "set an alarm for 6:30 tomorrow morning",

@@ -140,6 +140,8 @@ async def plan(app: SentientApp, text: str, *, now: datetime | None = None) -> Q
         args: dict[str, Any] = {"message": cmd.message, "connector": cmd.connector}
         if cmd.seconds is not None:
             args["in_minutes"] = cmd.seconds / 60
+        elif cmd.repeat:
+            args |= {"at": cmd.times, "repeat": cmd.repeat}
         elif cmd.at is not None:
             args["at"] = cmd.at.isoformat()
         out.calls = [_call("set_reminder", **args)]
@@ -148,6 +150,8 @@ async def plan(app: SentientApp, text: str, *, now: datetime | None = None) -> Q
         alarm: dict[str, Any] = {"label": cmd.label}
         if cmd.seconds is not None:
             alarm["in_minutes"] = cmd.seconds / 60
+        elif cmd.repeat:
+            alarm |= {"at": cmd.times, "repeat": cmd.repeat}
         elif cmd.at is not None:
             alarm["at"] = cmd.at.isoformat()
         out.calls = [_call("set_alarm", **alarm)]

@@ -70,7 +70,7 @@ def _script_summary(script: Any) -> dict | None:
 async def create_task_from_prompt(ctx: ToolContext, prompt: str, is_swarm: bool = False) -> dict:
     """Hand work to the background task system. Use it for work that should happen later or
     repeatedly (a specific future time, recurring like "every weekday at 9am", or triggered by new
-    emails or calendar events) and for long multi-step work that should run in the background.
+    emails or calendar events; only a plain reminder or alarm that repeats is set_reminder or set_alarm) and for long multi-step work that should run in the background.
     Set is_swarm=true to process a list of many items in parallel. Do NOT use it for things you can
     do right now in this conversation. `prompt` is a complete natural-language description of the
     work including any schedule; the task is planned and then waits for the user's approval."""

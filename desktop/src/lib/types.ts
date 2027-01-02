@@ -3604,6 +3604,17 @@ export interface Reminder {
   stopped_at?: ISODate | null
   /** An alarm made by a snooze: the id of the alarm that was ringing (#390). */
   snoozed_from?: string | null
+  /** How a reminder or an alarm repeats (#706); null for one that goes off once. */
+  repeat?: ReminderRepeat | null
+}
+
+/** The user's own clock times; `days` for a week, `day` for a month or a year, `month` (1 to 12) for a year. */
+export interface ReminderRepeat {
+  every: 'day' | 'week' | 'month' | 'year'
+  times: string[]
+  days?: string[]
+  day?: number
+  month?: number
 }
 
 export interface SnoozedAlarm {

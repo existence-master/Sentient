@@ -1,4 +1,4 @@
-"""REST routes for timers and one-off reminders (owner: reminders, #150). Contract: docs/API.md section 23."""
+"""REST routes for timers and reminders (owner: reminders, #150). Contract: docs/API.md section 23."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from sentient.gateway.deps import AUTH, get_core
+from sentient.reminders.repeat import RepeatError, read
 from sentient.reminders.service import STATUSES, ReminderError
+from sentient.tasks.schedule import get_tz, user_timezone_name
 
 router = APIRouter(prefix="/api/reminders", tags=["reminders"], dependencies=AUTH)
 
@@ -20,6 +22,7 @@ class AddBody(BaseModel):
     at: str | None = None
     message: str = ""
     label: str = ""
+    repeat: str = ""  # "daily", "weekdays", "monday, thursday", "monthly" ...; `at` is then HH:MM or a date and time
 
 
 @router.get("")
@@ -34,7 +37,13 @@ async def list_reminders(request: Request, status: str = "scheduled", limit: int
 async def add_reminder(request: Request, body: AddBody):
     core = get_core(request)
     duration = None
-    if body.minutes is not None and body.minutes > 0:
+    again = None
+    if body.repeat.strip():
+        try:
+            again, when = read(body.repeat, body.at or "", datetime.now(get_tz(user_timezone_name(core.config.assistant.timezone))))
+        except RepeatError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    elif body.minutes is not None and body.minutes > 0:
         duration = body.minutes * 60
         when = datetime.now(UTC) + timedelta(seconds=duration)
     elif body.at:
@@ -45,7 +54,7 @@ async def add_reminder(request: Request, body: AddBody):
     else:
         raise HTTPException(400, "Give minutes or at.")
     try:
-        return await core.reminders.add(body.kind, when, message=body.message, label=body.label, duration_s=duration,
+        return await core.reminders.add(body.kind, when, message=body.message, label=body.label, duration_s=duration, repeat=again,
                                         channel="desktop", language=core.config.assistant.language, source="api")
     except ReminderError as exc:
         raise HTTPException(400, str(exc)) from exc
