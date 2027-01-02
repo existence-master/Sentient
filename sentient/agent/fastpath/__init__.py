@@ -1,6 +1,6 @@
 """Quick commands (#150, #359): timers, reminders, alarms, "what's next on my calendar" and, with Home Assistant
 connected, lights (#175), done at once without the model. Also the user's own lists (#690): "add eggs to my shopping
-list", "what's on my packing list".
+list", "what's on my packing list", and this computer (#699): "pause the music", "volume to 30", "open Spotify".
 
 ``Agent.run_turn`` asks ``plan`` first. When a message is *only* a plain timer or reminder command ("set a timer for
 10 minutes", "remind me at 6 pm to call Ravi", "cancel the pasta timer", "what timers do I have"), the plan holds the
@@ -86,7 +86,7 @@ class QuickPlan:
         return self.reply(outcomes) if self.reply is not None else self.said
 
 
-def _call(name: str, **arguments: Any) -> ToolCall:
+def _call(name: str, /, **arguments: Any) -> ToolCall:
     return ToolCall(id=f"quick_{new_id()[:12]}", name=name, arguments=arguments)
 
 
@@ -126,6 +126,8 @@ async def plan(app: SentientApp, text: str, *, now: datetime | None = None) -> Q
     out = QuickPlan(cmd, pack, local)
     if cmd.action == "calendar_next":
         return await _calendar_plan(app, out)
+    if cmd.action in {"media", "volume", "mute", "open_app", "lock"}:
+        return await _computer_plan(app, out)
     if cmd.action.startswith("list_"):
         return await _list_plan(app, out)
     if reminders is None:
@@ -215,6 +217,31 @@ async def _home(app: SentientApp, cmd: Command, pack: Language, now: datetime) -
         call = _call(f"home_assistant_turn_{'on' if cmd.power == 'on' else 'off'}", entity_id=ids)
     out = QuickPlan(cmd, pack, now, calls=[call], asked=True)
     out.reply = lambda results: pack.home_done(cmd, len(found))
+    return out
+
+
+async def _computer_plan(app: SentientApp, out: QuickPlan) -> QuickPlan | None:
+    """Music, volume, apps and the lock screen of the computer Sentient runs on (#699). None where it can't, and when an
+    app's name doesn't mean exactly one app that is installed: "open the report" is for the model."""
+    cmd, pack = out.command, out.language
+    computer = getattr(app, "computer", None)
+    if computer is None or computer.system is None:
+        return None
+    if cmd.action == "media":
+        call = _call("media_control", action=cmd.power)
+    elif cmd.action == "volume":
+        call = _call("computer_volume", level=cmd.level) if cmd.level is not None else _call("computer_volume", change=cmd.change)
+    elif cmd.action == "mute":
+        call = _call("computer_volume", mute=cmd.power == "off")
+    elif cmd.action == "lock":
+        call = _call("lock_computer")
+    else:
+        found = await computer.find(cmd.which, look_again=True)
+        if len(found) != 1:
+            return None
+        call = _call("open_app", name=found[0]["name"])
+    out.calls, out.asked = [call], True
+    out.reply = lambda results: pack.computer_done(cmd, results[0][0])
     return out
 
 

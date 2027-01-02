@@ -23,19 +23,22 @@ LIGHT, SWITCH = "light", "switch"
 class Command:
     action: str                 # "timer" | "reminder" | "alarm" | "cancel" | "list" | "home" | "calendar_next" |
                                 # "alarm_stop" | "alarm_snooze" (only while an alarm rings, #390) |
-                                # "list_add" | "list_read" | "list_take" | "list_got" | "list_names" (#690)
+                                # "list_add" | "list_read" | "list_take" | "list_got" | "list_names" (#690) |
+                                # "media" | "volume" | "mute" | "open_app" | "lock" (this computer, #699)
     seconds: float | None = None  # a timer's length, a reminder or alarm "in 20 minutes", or a snooze's length
     at: datetime | None = None  # a reminder or alarm at a clock time (aware, in the user's timezone)
     message: str = ""           # what to remind about ("call Ravi")
     connector: str = ""         # how the message was asked for: "to", "about", "that" or "" (none)
     label: str = ""             # a timer's or an alarm's name ("pasta", "gym")
     target: str = ANY           # cancel / list: TIMER, REMINDER or ANY
-    which: str = ""             # cancel, alarm_stop, alarm_snooze: words naming which one ("pasta", "10 minute",
+    which: str = ""             # open_app: the app's name; cancel, alarm_stop, alarm_snooze: words naming which one ("pasta", "10 minute",
                                 # "stretch", "gym"); home: the device
                                 # as the user named it ("living room lights", "bedroom lamp")
     all: bool = False           # cancel: every one of them; home: "all the lights"
-    power: str = ""             # home: "on" or "off"
-    level: int | None = None    # home: a light's brightness, 1 to 100 percent ("dim the lamp to 30%")
+    power: str = ""             # home: "on" or "off"; mute: "off" when the sound goes off, "on" when it comes back;
+                                # media: "pause", "play", "next" or "previous"
+    level: int | None = None    # home: a light's brightness, 1 to 100 percent ("dim the lamp to 30%"); volume: 0 to 100
+    change: int = 0             # volume: 10 louder, -10 quieter
     device: str = ""            # home: LIGHT, SWITCH or "" when no kind was named ("turn off the coffee maker")
     plural: bool = False        # home: several were asked for ("lights")
     list_name: str = ""         # list_*: which list ("shopping"), "" for "my list"
@@ -89,6 +92,10 @@ class Language(Protocol):
     def unconfirmed(self, detail: str) -> str:
         """What to say when the call said it worked but reading it back shows it didn't (#386): ``detail`` is
         "Hallway light still reports off"."""
+        ...
+
+    def computer_done(self, command: Command, result: dict) -> str:
+        """What to say after a "media", "volume", "mute", "open_app" or "lock" command, from its tool's result (#699)."""
         ...
 
     def list_is_common(self, name: str) -> bool:

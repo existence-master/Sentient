@@ -4459,6 +4459,7 @@ language under `sentient/agent/fastpath/`, tried for `assistant.language` and th
 | cancel | "cancel the timer", "stop the pasta timer", "cancel the 10 minute timer", "cancel my reminder to stretch", "cancel all timers", "turn off the gym alarm" | two or more match and "all" was not said; nothing matches the words given; a plural without "all" |
 | home (#175) | "turn off the living room lights", "turn on the bedroom lamp", "living room lights off", "turn the lights in the kitchen off", "switch off all the lights", "dim the living room lights to 30%", "turn on the coffee maker" | Home Assistant not connected or not reachable; the words name no room or device exactly (one light named that, the lights of the room named that, or the lights whose names hold every word); "the bedroom light" when the bedroom has two; "the lights" without a room or "all"; a device left out by the entity picker; locks, alarms, doors, garage doors and gates, and switches that sound like one (never quick); a question ("is the porch light on") |
 | lists (#690) | "add eggs, milk and bread to my shopping list", "take milk off the shopping list", "I got the eggs", "what's on my packing list", "clear my shopping list", "what lists do I have" | a list with a name of your own that isn't there yet ("the guest list" may be in another app); "it", "the ingredients", "everything"; a day or time ("call Ravi tomorrow"); "a and b" for a list of your own naming (one thing or two?); "I got the eggs" when eggs are on no list, or on two; a list with something on it from outside content, so the model reads it with its marks |
+| this computer (#699, section 28) | "pause the music", "next song", "turn the volume down a bit", "volume to 30", "mute the computer", "open Spotify", "lock my computer" | what to play ("play some jazz"); a bare "stop", "pause" or "mute"; a time; an app that isn't installed or a name that fits two; a system where Sentient can't do it yet |
 | alarm (#359) | "wake me at 7", "wake me up at 6:30 am", "set an alarm for 6:30", "set an alarm for 6:30 tomorrow", "set a 6:30 alarm", "set an alarm for 7 called gym", "wake me up in 20 minutes" | a repeating wish, a day name, "today" at a time that has passed, "tomorrow morning" |
 | stop or snooze a ringing alarm (#390) | only while a Sentient alarm rings: "stop", "stop the alarm", "turn it off", "turn off the gym alarm", "I'm up" (`stop_alarm`, "Alarm stopped."); "snooze", "snooze for 5 minutes", "snooze 10", "5 more minutes" (`snooze_alarm`, "Snoozed until 7:39 AM.") | nothing ringing ("stop the alarm" may mean a house alarm, #175: the usual commands and then the model have it); the words name another alarm ("stop the pasta alarm"); a snooze that is unclear ("snooze for a bit") or over 3 hours |
 | calendar (#359) | "what's next on my calendar", "what's my next meeting", "when is my next meeting", "what do I have next" | no calendar connected; anything more ("... and email it to Ravi"), another day ("what's on my calendar tomorrow"), a bare "what's next" |
@@ -4730,3 +4731,30 @@ A list that isn't there is `{error}` with the names of the lists there are. Plai
   ListDetail, deleted: [id]}`; `POST /api/lists/{id}/items/restore` `{ids}` → ListDetail brings them back;
   409 when that is more than a list holds.
 - 404 when the list or the item is gone. Event `lists.updated` (section 1).
+
+## 28. This computer (owner: computer, #699)
+
+Music, volume, apps and the lock screen of the computer the engine runs on. `ComputerService.system` is the one for this
+system (`sentient/computer/windows.py`); it is None where there is none yet (macOS, Linux), and then no tools are
+registered. Nothing leaves the computer, and there is no REST route.
+
+### Tools (plugin `computer`, "This computer")
+- `media_control(action)` (`pause`, `play`, `next`, `previous`; risk `write`, `internal`) → `{status, action}`,
+  `{status: "nothing_to_do", detail}` when it is already so, `{status: "partial", action, detail}` when only some of the
+  players did it, or `{error}` when no player is open. It reaches every player
+  that tells Windows what it plays. `pause` pauses all that play; the others act on one: the one that plays, else the one
+  Windows puts first. It never returns a title.
+- `media_now_playing()` (risk `read`; a result with a title is marked as outside content, as a web page sets its own) → `{status, playing: [{title,
+  artist}], paused: [{title, artist}]}`.
+- `computer_volume(level?, change = 0, mute?)` (risk `write`, `internal`) → `{status, volume, muted}`. Choosing a volume
+  above 0 or making it louder turns the sound back on, as the volume keys do.
+- `open_app(name)` (risk `write`, asks in mode "ask") → `{status, opened}`; `{error, apps}` with up to 8 names when more
+  than one fits. Only apps in the Start menu, never an uninstaller, always without a file or an argument. The app is
+  started by Explorer, so it gets none of the engine's environment.
+- `lock_computer()` (risk `write`, asks in mode "ask") → `{status}`.
+
+`internal` here means no question: what it does is heard at once and undone with a word. Work nobody asked for (ADR 0017)
+can't use any of them but `media_now_playing`.
+
+Plain requests are quick commands (section 23): the user's words are the yes, as for lights. "Open X" is one only when X
+means exactly one installed app; anything else is for the model.
