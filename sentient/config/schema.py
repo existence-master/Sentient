@@ -1195,7 +1195,7 @@ class NodesConfig(BaseModel):
 
 # ----------------------------------------------------------------------------- channels (owner: channels agent)
 class ChannelAppConfig(BaseModel):
-    """Settings for one messaging app (Telegram, Discord, WhatsApp)."""
+    """Settings for one messaging app (Telegram, Discord, WhatsApp, SMS)."""
 
     enabled: bool = Field(True, description="Allow this messaging app to be connected and used.")
     deliver_default: bool = Field(
@@ -1226,6 +1226,10 @@ class ChannelsConfig(BaseModel):
     whatsapp: ChannelAppConfig = Field(
         default_factory=lambda: ChannelAppConfig(edit_interval_s=2.0),
         description="WhatsApp, linked to your own account (your 'Message yourself' chat).",
+    )
+    sms: ChannelAppConfig = Field(
+        default_factory=lambda: ChannelAppConfig(stream_edits=False, show_tool_activity=False),
+        description="SMS, through your own Twilio number. Replies always arrive whole.",
     )
     pairing_code_minutes: int = Field(
         10, ge=1, le=60, description="How long a pairing code stays valid after it is shown."

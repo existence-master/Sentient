@@ -1,4 +1,4 @@
-import { IconApi, IconDeviceMobile, IconEyeglass2, IconMicrophone, IconMessageCircle, type Icon } from '@tabler/icons-react'
+import { IconApi, IconDeviceMobile, IconEyeglass2, IconMicrophone, IconMessage2, IconMessageCircle, type Icon } from '@tabler/icons-react'
 import { siDiscord, siTelegram, siWhatsapp, type SimpleIcon } from 'simple-icons'
 import { Tooltip } from '@/components/ui'
 import { cn } from '@/lib/utils'
@@ -16,6 +16,7 @@ export const CHANNEL_INFO: Record<string, ChannelInfo> = {
   telegram: { label: 'Telegram', from: 'From Telegram', mark: { kind: 'si', icon: siTelegram } },
   discord: { label: 'Discord', from: 'From Discord', mark: { kind: 'si', icon: siDiscord } },
   whatsapp: { label: 'WhatsApp', from: 'From WhatsApp', mark: { kind: 'si', icon: siWhatsapp } },
+  sms: { label: 'SMS', from: 'From a text message', mark: { kind: 'tabler', icon: IconMessage2 } },
   voice: { label: 'Voice', from: 'A voice conversation', mark: { kind: 'tabler', icon: IconMicrophone } },
   glasses: { label: 'Glasses', from: 'From your glasses', mark: { kind: 'tabler', icon: IconEyeglass2 } },
   phone: { label: 'Phone', from: 'From your phone', mark: { kind: 'tabler', icon: IconDeviceMobile } },

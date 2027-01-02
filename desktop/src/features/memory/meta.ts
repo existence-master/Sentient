@@ -64,7 +64,7 @@ export interface SourceMeta {
   description: string
 }
 
-const CHANNEL_NAMES: Record<string, string> = { telegram: 'Telegram', discord: 'Discord', whatsapp: 'WhatsApp' }
+const CHANNEL_NAMES: Record<string, string> = { telegram: 'Telegram', discord: 'Discord', whatsapp: 'WhatsApp', sms: 'SMS' }
 const APP_NAMES: Record<string, string> = { gmail: 'Gmail', email_imap: 'Email', home_assistant: 'Home Assistant', gcalendar: 'Google Calendar' }
 
 function appName(id: string): string {

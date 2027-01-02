@@ -45,7 +45,7 @@ log = logging.getLogger(__name__)
 # What the window filters by. Order is the order of the filter chips.
 KINDS = ("chat", "tasks", "reminders", "briefs", "monitors", "approvals", "channels", "notifications", "memory", "skills",
          "backups", "cost")
-CHANNELS = ("telegram", "discord", "whatsapp")
+CHANNELS = ("telegram", "discord", "whatsapp", "sms")
 MAX_LIMIT = 200
 MAX_BATCHES = 8              # a Python-filtered source reads at most this many batches per page
 UPCOMING_DAYS = 7

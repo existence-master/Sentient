@@ -183,6 +183,14 @@ _MESSAGING_GUIDANCE = (
 CHANNEL_GUIDANCE["telegram"] = _MESSAGING_GUIDANCE.format(app="Telegram")
 CHANNEL_GUIDANCE["discord"] = _MESSAGING_GUIDANCE.format(app="Discord")
 CHANNEL_GUIDANCE["whatsapp"] = _MESSAGING_GUIDANCE.format(app="WhatsApp")
+CHANNEL_GUIDANCE["sms"] = (
+    "## You are texting with the user by SMS\n"
+    "- Every text costs the user money: answer in one or two short sentences, under 300 characters, unless they ask "
+    "for more.\n"
+    "- Plain text only: no markdown, tables, code blocks or emoji. Links are fine.\n"
+    "- Images and files can't be sent here. Say what you made and that it's in the Sentient app.\n"
+    "- A text can't approve anything. When something needs the user's OK, they give it in the Sentient app.\n"
+)
 
 
 def notes_block(notes: list[dict]) -> str:

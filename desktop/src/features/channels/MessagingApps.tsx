@@ -35,10 +35,11 @@ const STATUS: Record<Channel['status'], { label: string; tone: Tone }> = {
 const BLURB: Record<string, string> = {
   telegram: 'Chat with Sentient from Telegram on any phone, get task results and approve actions with a tap.',
   discord: 'Talk to Sentient from a Discord server or direct messages, and get updates there.',
-  whatsapp: 'Talk to Sentient in your own WhatsApp "Message yourself" chat, with voice notes and updates.'
+  whatsapp: 'Talk to Sentient in your own WhatsApp "Message yourself" chat, with voice notes and updates.',
+  sms: 'Text Sentient from any phone, even without internet on it, through your own Twilio number. Twilio charges for every text.'
 }
 
-/** "Messaging apps" tab: Telegram and Discord bots, and WhatsApp linked to your own account (§14). */
+/** "Messaging apps" tab: Telegram and Discord bots, WhatsApp linked to your own account, and SMS through Twilio (§14). */
 export function MessagingApps() {
   const { data, isLoading, error } = useChannels()
   const [connect, setConnect] = useState<Channel | null>(null)
@@ -70,7 +71,7 @@ export function MessagingApps() {
   return (
     <>
       <p className="mb-4 max-w-2xl text-sm text-fg-muted">
-        Connect an app, then pair your chat. Only your paired chats can talk to Sentient. Anyone else gets a polite no, and on WhatsApp your other chats are simply left alone.
+        Connect an app, then pair your chat. Only your paired chats can talk to Sentient. Anyone else gets a polite no. On WhatsApp your other chats are left alone, and texts from other phones aren't answered.
       </p>
       <div className="grid items-start gap-4 xl:grid-cols-2">
         {channels.map((c) => (
@@ -110,7 +111,8 @@ function ChannelCard({ channel, onConnect, onPair }: { channel: Channel; onConne
   const status = STATUS[channel.status] ?? STATUS.disconnected
   const connected = channel.status === 'connected'
   const whatsapp = channel.id === 'whatsapp'
-  const account = whatsapp ? `Linked to ${channel.account_label}` : `Your bot: ${channel.account_label}`
+  const sms = channel.id === 'sms'
+  const account = whatsapp ? `Linked to ${channel.account_label}` : sms ? `Your number: ${channel.account_label}` : `Your bot: ${channel.account_label}`
 
   return (
     <motion.div layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="rounded-2xl border border-border bg-surface">
@@ -184,10 +186,10 @@ function ChannelCard({ channel, onConnect, onPair }: { channel: Channel; onConne
           forget.forget
             ? whatsapp
               ? 'Sentient is removed from Linked devices on your phone and stops answering. To use WhatsApp again, scan a new code.'
-              : 'Sentient stops answering messages there. Your paired chats stay paired if you reconnect the same bot.'
+              : `Sentient stops answering messages there. Your paired chats stay paired if you reconnect the same ${sms ? 'number' : 'bot'}.`
             : whatsapp
               ? 'Sentient is removed from Linked devices on your phone and stops answering. Your chats and their history stay here. To use WhatsApp again, scan a new code.'
-              : 'Sentient stops answering messages there. Your paired chats and their history stay, and come back if you reconnect the same bot.'
+              : `Sentient stops answering messages there. Your paired chats and their history stay, and come back if you reconnect the same ${sms ? 'number' : 'bot'}.`
         }
         confirmLabel={forget.forget ? 'Disconnect and forget' : 'Disconnect'}
         onConfirm={async () => {
@@ -334,15 +336,15 @@ function ConnectChannelDialog({ channel, onClose, onConnected }: { channel: Chan
           <div className="rounded-xl border border-border bg-surface p-4">
             <InstructionsGuide markdown={channel.setup.instructions_md} />
           </div>
-          {fields.map((f) => (
+          {fields.map((f, i) => (
             <Field key={f.key} label={f.label} description={f.help ?? 'Kept safely in your computer’s keychain. It never leaves this computer except to talk to the bot service.'}>
               <Input
-                autoFocus
+                autoFocus={i === 0}
                 type={f.secret && !reveal ? 'password' : 'text'}
                 value={values[f.key] ?? ''}
                 onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
                 onKeyDown={(e) => e.key === 'Enter' && submit()}
-                placeholder={f.key === 'bot_token' ? '123456789:AA...' : undefined}
+                placeholder={f.placeholder ?? (f.key === 'bot_token' ? '123456789:AA...' : undefined)}
                 invalid={!!error}
                 className="font-mono"
                 rightSlot={
@@ -392,11 +394,12 @@ function PairChatDialog({ channel, onClose }: { channel: Channel | null; onClose
   const remaining = pairing ? Math.max(0, new Date(pairing.expires_at).getTime() - now) : 0
   const expired = !!pairing && remaining <= 0
   const whatsapp = channel?.id === 'whatsapp'
-  const bot = live?.account_label ?? (whatsapp ? 'your number' : 'your bot')
+  const sms = channel?.id === 'sms'
+  const bot = live?.account_label ?? (whatsapp || sms ? 'your number' : 'your bot')
   const command = pairing ? `/pair ${pairing.code}` : ''
 
   return (
-    <Dialog open={!!channel} onOpenChange={(o) => !o && onClose()} size="md" title={channel ? `Pair a ${channel.display_name} chat` : 'Pair a chat'}>
+    <Dialog open={!!channel} onOpenChange={(o) => !o && onClose()} size="md" title={channel ? `Pair ${sms ? 'an' : 'a'} ${channel.display_name} chat` : 'Pair a chat'}>
       {channel &&
         (newest ? (
           <div className="flex flex-col items-center gap-3 py-8 text-center">
@@ -412,7 +415,7 @@ function PairChatDialog({ channel, onClose }: { channel: Channel | null; onClose
         ) : (
           <div className="space-y-4 pb-2">
             <p className="text-sm text-fg-muted">
-              {whatsapp ? 'From the other WhatsApp account, open the chat with ' : `Open ${channel.display_name}, find `}
+              {whatsapp ? 'From the other WhatsApp account, open the chat with ' : sms ? 'From your own phone, start a text to ' : `Open ${channel.display_name}, find `}
               <span className="font-medium text-fg">{bot}</span> and send this message:
             </p>
             <div className="flex flex-col items-center gap-2 rounded-xl border border-border bg-sunken/60 px-4 py-5">

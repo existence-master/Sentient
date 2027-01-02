@@ -225,6 +225,10 @@ class ChannelStore:
         )
         return code, expires
 
+    async def code_waiting(self, channel: str) -> bool:
+        """Whether someone could pair right now (or a moment ago: a code that just ran out still counts)."""
+        return await self.store.fetchone("SELECT 1 FROM channel_pairing_codes WHERE channel = ?", (channel,)) is not None
+
     async def redeem_code(self, channel: str, code: str, max_attempts: int) -> str:
         row = await self.store.fetchone("SELECT * FROM channel_pairing_codes WHERE channel = ?", (channel,))
         if row is None:

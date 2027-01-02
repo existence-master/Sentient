@@ -9,7 +9,7 @@ import type { useTaskOps } from '../useTaskOps'
 
 type Ops = ReturnType<typeof useTaskOps>
 
-const NAMES: Record<string, string> = { telegram: 'Telegram', discord: 'Discord', whatsapp: 'WhatsApp' }
+const NAMES: Record<string, string> = { telegram: 'Telegram', discord: 'Discord', whatsapp: 'WhatsApp', sms: 'SMS' }
 const SELF = 'self'
 const MAX_CHATS = 10 // the engine's limit (tasks/delivery.py)
 

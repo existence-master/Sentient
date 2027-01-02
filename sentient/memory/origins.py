@@ -21,7 +21,7 @@ from collections.abc import Callable
 from typing import Any
 
 CONVERSATION = "conversation"
-CHANNELS = frozenset({"telegram", "discord", "whatsapp"})
+CHANNELS = frozenset({"telegram", "discord", "whatsapp", "sms"})
 KINDS = ("app", "channel", "device", "folder")
 # answer sources that are not an app you connect (Sentient's own web tools, files and notes)
 NOT_APPS = frozenset({"web", "browser", "internet_search", "folders", "files", "memory"})

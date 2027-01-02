@@ -120,7 +120,7 @@ def personal_summary_sql(config: Any) -> tuple[str, list[str]]:
     read a work or project chat's summary. A chat that still exists counts with its scope now (:func:`of_session`,
     messaging-app fallback included); for one that was deleted, the scope it had when the summary was written
     (``summaries.scope``) counts."""
-    apps = [(app, scope) for app in ("telegram", "discord", "whatsapp") if (scope := channel_scope(config, app))]
+    apps = [(app, scope) for app in ("telegram", "discord", "whatsapp", "sms") if (scope := channel_scope(config, app))]
     case = "CASE s.channel " + " ".join("WHEN ? THEN ?" for _ in apps) + " ELSE 'personal' END" if apps else "'personal'"
     params = [x for pair in apps for x in pair]
     sql = (
@@ -174,7 +174,7 @@ async def list_scopes(app: Any) -> list[dict]:
     ):
         with contextlib.suppress(Exception):  # an older database without the column
             names += [n for r in await store.fetchall(sql) if (n := normalize(r["s"]))]
-    for app_name in ("telegram", "discord", "whatsapp"):
+    for app_name in ("telegram", "discord", "whatsapp", "sms"):
         if scope := channel_scope(app.config, app_name):
             names.append(scope)
     projects = sorted({n for n in names if n not in BUILT_IN}, key=str.lower)

@@ -19,6 +19,7 @@ const SOURCE_LABEL: Record<string, string> = {
   telegram: 'from Telegram',
   discord: 'from Discord',
   whatsapp: 'from WhatsApp',
+  sms: 'from a text message',
   device: 'from a paired device'
 }
 
