@@ -357,9 +357,12 @@ class Store:
         )
         return json.loads(row["result"]) if row is not None else None
 
-    async def recent_messages(self, session_id: str, limit: int) -> list[dict]:
+    async def recent_messages(self, session_id: str, limit: int, *, events: bool = True) -> list[dict]:
+        """The newest messages, oldest first. ``events=False`` leaves out the chat's own log (role ``event``), which the
+        model never sees, so it takes no place in the ``limit``."""
         rows = await self.fetchall(
-            "SELECT * FROM messages WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            f"SELECT * FROM messages WHERE session_id = ? {'' if events else "AND role != 'event' "}"
+            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
             (session_id, limit),
         )
         out = []

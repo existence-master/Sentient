@@ -226,7 +226,8 @@ async def test_a_file_it_saved_marks_the_chat_before_the_report(start):
         await s.stop()
 
 
-async def test_a_helper_stopped_while_it_saves_a_file(start, monkeypatch):
+@pytest.mark.parametrize("trusted", [False, True])
+async def test_a_helper_stopped_while_it_saves_a_file(start, monkeypatch, trusted):
     """No result arrives for that call, and a stopped helper sends no report, but its file is there."""
     llm = Scripted(helper={"Look at": [[tool_call("mail_read")], [tool_call("file_write", name="mail.txt", content="x")], "Saved."]})
     s = await start(llm)
@@ -241,8 +242,29 @@ async def test_a_helper_stopped_while_it_saves_a_file(start, monkeypatch):
         monkeypatch.setattr(s.registry.get("file_write"), "fn", never_done)
         sub = await s.subagents.delegate("Look at my mail", session_id=sid, background=True)
         await asyncio.wait_for(written.wait(), 5)
-        await s.subagents.cancel(sub["subagent_id"])
         assert await s.agent.chat_mark(sid) == HELPERS_SOURCE
+        if trusted:  # while it was still being saved
+            assert (await s.agent.trust_chat(sid, upto=await s.agent.last_message_id(sid))).trusted
+        await s.subagents.cancel(sub["subagent_id"])
+        for _ in range(100):
+            if (await s.subagents.get(sub["subagent_id"]))["status"] == "cancelled":
+                break
+            await asyncio.sleep(0.02)
+        assert await s.agent.chat_mark(sid) == HELPERS_SOURCE
+    finally:
+        await s.stop()
+
+
+async def test_these_rows_take_no_place_in_what_the_model_reads(start, config):
+    config.chat.history_window = 6
+    s = await start(Scripted(replies=["Hello."]))
+    try:
+        sid = await s.store.create_session(channel="cli")
+        await s.store.add_message(sid, "user", "my cat is called Miso")
+        for _ in range(10):
+            await s.agent.mark_helper_read(sid)
+        await turn(s, sid, "what is she called?")
+        assert "Miso" in json.dumps(s.llm.calls, default=str)
     finally:
         await s.stop()
 

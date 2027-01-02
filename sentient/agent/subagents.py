@@ -121,6 +121,7 @@ class _Job:
     tool_calls: int = 0
     files: list[str] = field(default_factory=list)
     files_marked: int = 0  # so many of them have marked the chat (#666)
+    may_be_saving: bool = False  # a call that isn't a look-up has started and not finished
     messages: list[dict] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)
 
@@ -614,6 +615,7 @@ class SubagentManager(Service):
             # the chat can read its files before its report arrives (#666), also one whose helper is stopped while saving
             tool = self.app.registry.get(calling) if calling else None
             writes = bool(calling) and (tool is None or tool.risk > Risk.read)
+            job.may_be_saving = writes or (job.may_be_saving and bool(job.open_calls))
             if (writes or len(job.files) > job.files_marked) and await self._nobody_waits(job):
                 await self.app.agent.mark_helper_read(job.session_id)
                 job.files_marked = len(job.files)
@@ -852,6 +854,9 @@ class SubagentManager(Service):
         if result.hit_step_limit and summary.startswith("I reached the step limit"):
             summary = ""
         events, files = job.events, sorted(set(job.files))
+        if job.may_be_saving and job.session_id and await self._nobody_waits(job):
+            # stopped in the middle of a call: its file may be there, and the chat may have been trusted since it began
+            await self.app.agent.mark_helper_read(job.session_id)
         if status == "completed":
             events.append({"timestamp": now_iso(), "message": {"type": "final_answer", "content": summary}})
         elif status == "error":

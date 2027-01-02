@@ -2435,7 +2435,7 @@ class Agent:
             if offers is not None and not from_app and (ids := await offers.find(user_text)):
                 offer = await offers.fresh(ids, session_id) if channel == "desktop" else []
                 system += "\n\n" + connect_offer.prompt_note(offers.names(offer or ids), card=bool(offer))
-            history = await self.store.recent_messages(session_id, self.config.chat.history_window)
+            history = await self.store.recent_messages(session_id, self.config.chat.history_window, events=False)
             waiting = await self._waiting_turns(session_id, session, history)
             convo = self.mark_outside_messages(history_to_openai([*waiting, *history], api_turn=bool(api_source)))
             result.browser_click_history.extend(browser_click_history(history))
@@ -2760,7 +2760,7 @@ class Agent:
         session = await self.store.get_session(session_id)
         if session is None:
             return None
-        rows = await self.store.recent_messages(session_id, self.config.chat.history_window)
+        rows = await self.store.recent_messages(session_id, self.config.chat.history_window, events=False)
         history = self.mark_outside_messages(history_to_openai(rows))
 
         # Keep recent context useful on small models. Quote tool results as text so no tool definitions are needed.

@@ -106,7 +106,7 @@ async def _own_words(ctx: ToolContext) -> str | None:
         return None
     if getattr(ctx, "channel", "") == "mcp":
         return None  # in an MCP app's chat the stored user messages are the app's words, not the user's (#443)
-    rows = await ctx.store.recent_messages(ctx.session_id, OWN_WORDS_ROWS)
+    rows = await ctx.store.recent_messages(ctx.session_id, OWN_WORDS_ROWS, events=False)
     words: list[str] = []
     for row in reversed(rows):
         if row.get("role") == "assistant" and not row.get("tool_calls"):
