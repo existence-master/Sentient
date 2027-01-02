@@ -322,20 +322,22 @@ async def create_session(
 @router.get("/api/sessions/search", dependencies=_auth)
 async def search_sessions(request: Request, q: str, limit: int = 30):
     s = get_core(request)
-    safe = " ".join(f'"{w}"' for w in re.findall(r"\w+", q))
-    if not safe:
+    # FTS5 splits on underscores too. Quote each word literally, then apply * to each prefix.
+    terms = [f'"{word}"*' for word in re.findall(r"[^\W_]+", q)]
+    if not terms:
         return []
-    rows = await s.store.search_messages(safe, limit=limit)
+    rows = await s.store.search_messages(" ".join(terms), limit=limit, chat_only=True)
+    if not rows and len(terms) > 1:
+        rows = await s.store.search_messages(" OR ".join(terms), limit=limit, chat_only=True)
     return [
         {
             "session_id": r["session_id"],
             "message_id": r["id"],
             "role": r["role"],
-            "snippet": (r["content"] or "")[:240],
+            "snippet": r["snippet"],
             "created_at": r["created_at"],
         }
         for r in rows
-        if r["role"] in {"user", "assistant"}
     ]
 
 

@@ -54,6 +54,15 @@ ONE_OF_ITS_COPIES = (
 )
 
 
+def _chat_snippet(excerpt: str) -> str:
+    # FTS5 counts tokens. Keep the first match in the command palette's 90-character preview.
+    match = excerpt.find("\x01")
+    text = excerpt.replace("\x01", "")
+    if len(text) > 90 and match > 40:
+        text = "..." + text[match - 40:]
+    return text[:240]
+
+
 def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -383,16 +392,29 @@ class Store:
         row = await self.fetchone("SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,))
         return int(row["n"]) if row else 0
 
-    async def search_messages(self, query: str, limit: int = 10) -> list[dict]:
+    async def search_messages(self, query: str, limit: int = 10, *, chat_only: bool = False) -> list[dict]:
         """Keyword search over past chats. Incognito chats (#154) and a chat's ``event`` rows are never found."""
+        # The desktop needs visible turns before LIMIT and a short excerpt. The history tool reads full rows.
+        columns = "m.*"
+        roles = "m.role != 'event'"
+        if chat_only:
+            columns = (
+                "m.id, m.session_id, m.role, m.created_at,"
+                " snippet(messages_fts, 0, char(1), '', '...', 10) AS snippet"
+            )
+            roles = "m.role IN ('user', 'assistant')"
         rows = await self.fetchall(
-            "SELECT m.* FROM messages_fts f JOIN messages m ON m.rowid = f.rowid"
-            f" WHERE messages_fts MATCH ? AND m.role != 'event' AND {NOT_SET_ASIDE.format(col='m.session_id')}"
+            f"SELECT {columns} FROM messages_fts f JOIN messages m ON m.rowid = f.rowid"
+            f" WHERE messages_fts MATCH ? AND {roles} AND {NOT_SET_ASIDE.format(col='m.session_id')}"
             f" AND {ONE_OF_ITS_COPIES}"
             " ORDER BY rank LIMIT ?",
             (query, limit),
         )
-        return [dict(r) for r in rows]
+        hits = [dict(r) for r in rows]
+        if chat_only:
+            for hit in hits:
+                hit["snippet"] = _chat_snippet(hit["snippet"])
+        return hits
 
     # ------------------------------------------------------------------ notifications
     async def add_notification(self, kind: str, body: str, title: str | None = None, payload: dict | None = None) -> str:

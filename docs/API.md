@@ -437,7 +437,9 @@ accept or loosen a rule.
   `app` is the plugin id and `tool` the tool that found it; `snippet` is up to 280 characters of what the model read.
   Errors and declined calls never count; memories stay in `memory_sources`. Recorded deterministically from tool
   results (never asked of the model), first mention wins, at most 12. A reply that used none has `[]`.
-- `GET /api/sessions/search?q=` → `[{session_id, message_id, role, snippet, created_at}]` (never incognito chats)
+- `GET /api/sessions/search?q=` → `[{session_id, message_id, role, snippet, created_at}]` (never incognito chats).
+  Searches user and assistant messages by word prefix. If no message matches every prefix, returns matches for
+  any prefix, best match first. The plain text snippet shows the matching passage (up to 240 characters).
 - `POST /api/sessions/{id}/side-question` `{text}` → `{answer}` (#189). The desktop uses this for `/btw <question>`.
   One tool-free model call reads a snapshot of the chat's recent stored messages and its existing summary. It uses
   the chat's own model if set, otherwise the primary role. The window shows the answer in a temporary panel. The
