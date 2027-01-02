@@ -1044,13 +1044,13 @@ class VoiceSession:
                 "session_id": self.session_id,
             }
         )
+        self._current = self._next_request()  # what was said during the goodbye must not start a turn after ending
+        self._judging = None
         if self.mode == "wake":
             if self.vad is not None:
                 self.vad.reset()
             if self.wake is not None:
                 self.wake.reset()
-            self._current = self._next_request()  # what was said during the goodbye must not start a turn in standby
-            self._judging = None
             await self.set_state("standby")
             return
         await self.service.close_session(self, cancel_turn=False)

@@ -442,18 +442,21 @@ def test_end_phrase_wake_mode_clears_pending_judgement_before_standby(voice_clie
         orig_set_state = session.set_state
 
         async def spy_set_state(state: str):
-            if state == "standby":
+            if state == "speaking":
+                pending_req = session._next_request()
+                seen_at_standby["pending_req"] = pending_req
+                session._judging = _Judging(None, pending_req, b"\x00\x00", 0.0, False)  # type: ignore[arg-type]
+            elif state == "standby":
                 seen_at_standby["current"] = session._current
                 seen_at_standby["judging"] = session._judging
             return await orig_set_state(state)
 
         session.set_state = spy_set_state
-        before = session._current
-        session._judging = _Judging(None, before + 1, b"\x00\x00", 0.0, False)  # type: ignore[arg-type]
 
         ws.send_json({"type": "text", "text": "Goodbye."})
         collect_until(ws, lambda m: m["type"] == "state" and m["state"] == "standby")
 
-    assert seen_at_standby["current"] > before  # type: ignore[operator]
+    assert "pending_req" in seen_at_standby
+    assert seen_at_standby["current"] > seen_at_standby["pending_req"]  # type: ignore[operator]
     assert seen_at_standby["judging"] is None
 
