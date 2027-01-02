@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-CHANNELS = ("telegram", "discord", "whatsapp")
+CHANNELS = ("telegram", "discord", "whatsapp", "sms")
 WHATSAPP_SELF = "self"
 MAX_CHATS = 10
 

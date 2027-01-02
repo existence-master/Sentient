@@ -110,6 +110,14 @@ const WHATSAPP_SETUP = `Sentient joins your WhatsApp as a linked device. You tal
 
 **Good to know:** this is an unofficial way in, so WhatsApp could limit an account that uses it.`
 
+const SMS_SETUP = `**What you need:** a paid Twilio account and a Twilio number that can send and receive texts. Twilio charges for every text.
+
+1. On the home page of the Twilio Console, copy your **Account SID** and **Auth Token**.
+2. Paste them below with your Twilio number and click **Connect**.
+3. Click **Pair a chat** and text the code from your own phone.
+
+**Approving things:** the sender of a text can be faked, so you approve things in the app, never by text.`
+
 export const previewChannels = (): Channel[] => [
   {
     id: 'telegram',
@@ -138,6 +146,22 @@ export const previewChannels = (): Channel[] => [
     qr: null,
     paired: [],
     setup: { fields: [], instructions_md: WHATSAPP_SETUP }
+  },
+  {
+    id: 'sms',
+    display_name: 'SMS',
+    status: 'disconnected',
+    account_label: null,
+    error: null,
+    paired: [],
+    setup: {
+      fields: [
+        { key: 'account_sid', label: 'Account SID', secret: false, required: true, placeholder: 'AC...' },
+        { key: 'auth_token', label: 'Auth Token', secret: true, required: true },
+        { key: 'phone_number', label: 'Twilio phone number', secret: false, required: true, placeholder: '+15550100123' }
+      ],
+      instructions_md: SMS_SETUP
+    }
   }
 ]
 

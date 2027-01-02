@@ -36,6 +36,7 @@ from sentient.agent.subagents import INTERRUPTED_EVENT
 from sentient.channels.base import Button, Channel, ChannelError
 from sentient.channels.discord import DiscordChannel
 from sentient.channels.formatting import summary_text
+from sentient.channels.sms import SmsChannel
 from sentient.channels.store import ChannelStore
 from sentient.channels.telegram import TelegramChannel
 from sentient.channels.whatsapp import WhatsAppChannel
@@ -136,6 +137,7 @@ class ChannelService(Service):
         self.store = ChannelStore(app.store)
         self.channels: dict[str, Channel] = {
             "telegram": TelegramChannel(self), "discord": DiscordChannel(self), "whatsapp": WhatsAppChannel(self),
+            "sms": SmsChannel(self),
         }
         # notification id -> [(channel, chat_id, message_id)] for messages with action buttons
         self._delivered: dict[str, list[tuple[str, str, str]]] = {}

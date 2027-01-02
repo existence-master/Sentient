@@ -255,7 +255,7 @@ An answer can be wider than one call. `decision` values (`sentient.agent.grants`
   is), but never an undecided rule proposal, a `never` rule, a Read only connection, the unprompted-work limit or the
   outside-content check, which all come first. Grants are checked in code; no model sees or changes them.
 - `GET /api/approvals/grants` → `{grants: [{id, tool, label, app, scope: "task"|"timed", task_id, task_name, risk, via,
-  created_at, expires_at}]}` newest first, expired ones dropped. `via`: `desktop`, `telegram`, `discord` or `whatsapp`.
+  created_at, expires_at}]}` newest first, expired ones dropped. `via`: `desktop`, `telegram`, `discord` or `whatsapp` (never `sms`: a text approves nothing).
 - `DELETE /api/approvals/grants/{id}` → `{ok: true}` (404 unknown). Both publish `approval_grants.updated`.
 - Stored in the `approval_grants` table. Settings > Approvals lists them under "Allowed for now" with **Revoke**.
 
@@ -984,7 +984,7 @@ Routes:
                     "progress_updates": [{"worker_id": "agent-1|aggregator", "timestamp": "...", "status": "processing|completed|error|aggregating", "message": "..."}],
                     "aggregated_results": []} | null,
   "enabled": true, "keep_running": false, "model": null, "browser_profile": "x-posting|null", "memory_scope": "personal",
-  "deliver_to": "default" | "desktop" | [{"channel": "telegram|discord|whatsapp", "chat_id": "..."}],
+  "deliver_to": "default" | "desktop" | [{"channel": "telegram|discord|whatsapp|sms", "chat_id": "..."}],
   "notepad": "...|null",
   "setup": Setup | null,
   "original_context": {"source": "manual_creation|chat|proactive|trigger|email", "...": "..."},
@@ -2237,7 +2237,7 @@ every model refuses says so the same way: "Memories not saved from your chats", 
   delete for `source`, before the user disconnects it. Nothing changes. 400 for a source that can't be disconnected.
 
 **Sources and forgetting (#153).** A fact's `source` is where it was learned first: `conversation` (a chat in the
-window), `channel:<telegram|discord|whatsapp>` (a chat in a messaging app), `device:<node id>` (a voice chat from a
+window), `channel:<telegram|discord|whatsapp|sms>` (a chat in a messaging app), `device:<node id>` (a voice chat from a
 paired device; `sessions.node_id`), `app:<plugin id>` (an app or MCP server, `app:mcp_<name>`), `folder:<folder id>`,
 `file:<name>`, `manual`, `onboarding`, `import:<app>` and so on. Every other place the same fact is learned again (a
 duplicate skipped, an update, a merge, an approval of the same words) is linked in `fact_sources`. A fact learned in a
@@ -3407,7 +3407,7 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
 
 ## 14. Messaging channels (owner: channels)
 
-- **Channel** `{id: "telegram"|"discord"|"whatsapp", display_name, status: "disconnected"|"connecting"|"linking"|"connected"|"error", account_label, error, qr, paired: [PairedChat], setup: {fields, instructions_md}}`
+- **Channel** `{id: "telegram"|"discord"|"whatsapp"|"sms", display_name, status: "disconnected"|"connecting"|"linking"|"connected"|"error", account_label, error, qr, paired: [PairedChat], setup: {fields, instructions_md}}`
   - `setup.fields`: `[{key: "bot_token", label, secret: true, required: true, help, placeholder}]`; `instructions_md` is a
     step-by-step guide for non-technical people (@BotFather for Telegram, the Developer Portal for Discord).
   - `account_label`: `@botname` (Telegram), the bot's username (Discord) or the linked phone number `+<digits>`
@@ -3420,7 +3420,7 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   id of the person who paired a group, ADR 0029; `label` of a group is its title, Telegram, or `#<channel id>`, Discord).
 - `channels.<id>.memory_scope` (default `personal`, #155): the memories that app's chats use and save to, unless a chat
   has its own (section 7, "Memory scopes").
-- `GET /api/channels` → `[Channel]` (always all three ids).
+- `GET /api/channels` → `[Channel]` (always all four ids).
 - `POST /api/channels/{id}/connect` `{fields: {bot_token}}` → `Channel`. The token is checked with the service (Telegram
   `getMe`, Discord `GET /users/@me`), stored in the OS keychain as `channel_<id>_token` (never in config, the database or
   logs) and polling starts. 400 invalid token or channel turned off in Settings; 404 unknown channel; 500 keychain unavailable.
@@ -3587,6 +3587,22 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
     (a deleted message would leave "This message was deleted"). Voice replies are OGG/Opus voice notes when PyAV is
     present, otherwise the audio is sent as a file. Commands and everything else are as above; `/stopall` has source
     `whatsapp`.
+- **SMS** (#107): the user's own Twilio number, over Twilio's REST API. No webhook and no public URL.
+  - `POST /api/channels/sms/connect` `{fields: {account_sid, auth_token, phone_number}}` → `Channel`, `account_label` is
+    the number. 400 when Twilio refuses the keys, the number isn't in that account or it has no SMS. The three are kept
+    in the keychain as one JSON text, `channel_sms_twilio`. `SENTIENT_TWILIO_API` points at a test double.
+  - Every 5 s the engine asks for texts received since yesterday (the newest 100). The ones already read are kept as the
+    channel's `cursor`. Texts from before the number was first connected are never answered; ones that came while
+    Sentient was off or disconnected are, if they are at most about a day old. Failures wait 5 s doubling to 60 s.
+  - Texts from phones that aren't paired get no answer, not even a refusal, since each costs money. Only `/pair <code>` does.
+  - **A text never approves anything**, because its sender can be faked. Approval requests, plans, suggestions and rule
+    proposals arrive without options and say to answer in the app. Every SMS chat is marked as having read outside
+    content ("text messages", section 10) before each reply, so sending asks again whatever "Always allow" or a rule says,
+    and `/trust` doesn't clear it. There is no undo window.
+  - The next text after a task's question answers it: a number picks an option, anything else is the answer. `/model`
+    lists setups by number (`/model 2`).
+  - Replies are plain text, at most 1600 characters each, sent whole. Attachments are not read. `STOP` and the other
+    words that make Twilio block a number are not answered.
 - Domain events `channel.updated` → `Channel` (connect, disconnect, status changes, pairing, deliver changes);
   `channel.message` `{channel, chat_id, session_id, direction: "in"|"out", text}`: `in` is the user's text (the transcript
   for voice notes); `out` is the final reply text, or a delivered notification with `session_id: null`.

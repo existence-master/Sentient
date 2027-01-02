@@ -139,7 +139,7 @@ async def test_deliver_to_is_checked_and_kept(tg):
     assert saved["deliver_to"] == [{"channel": "whatsapp", "chat_id": "self"}]
     assert (await tg.app.tasks.update(task_id, {"deliver_to": []}))["deliver_to"] == "desktop"
     assert (await tg.app.tasks.update(task_id, {"deliver_to": "default"}))["deliver_to"] == "default"
-    for bad in ("everywhere", [{"channel": "sms", "chat_id": "1"}], [{"channel": "telegram"}], {"channel": "telegram"}):
+    for bad in ("everywhere", [{"channel": "fax", "chat_id": "1"}], [{"channel": "telegram"}], {"channel": "telegram"}):
         with pytest.raises(ValueError):
             await tg.app.tasks.update(task_id, {"deliver_to": bad})
     await tg.app.tasks.update(task_id, {"deliver_to": "desktop"})

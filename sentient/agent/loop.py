@@ -2869,6 +2869,10 @@ class Agent:
         message arrives, also while it waits for a reply to end. Returns the chat's mark."""
         return await self._mark_chat(session_id, group_source(sender))
 
+    async def mark_text_chat(self, session_id: str) -> str:
+        """Mark an SMS chat (#107): a sender's number can be faked, so its texts count as outside content."""
+        return await self._mark_chat(session_id, "text messages")
+
     async def _mark_chat(self, session_id: str, source: str) -> str:
         """Persist incoming outside content before it can start work, preserving an existing source."""
         async with self._mark_locks.setdefault(session_id, asyncio.Lock()):

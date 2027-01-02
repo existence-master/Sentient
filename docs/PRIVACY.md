@@ -29,6 +29,7 @@ service name `sentient`.
 | **Show Sentient a task** | While you show it, Sentient notes what you click, type and choose in that window, and nothing outside it. Passwords, card numbers, codes and everything in a sign-in form are never noted. The steps stay in memory until you press Done; then they are saved in the skill's folder on this computer, with what you typed as examples. The model that names the skill sees the names of the buttons and fields, not what you typed. |
 | Let Sentient **attach to a browser you started** | Sentient connects to that browser's DevTools port, only on this computer (`127.0.0.1` or `localhost`; other addresses are refused). It works in a tab of its own, but can see the titles and addresses of your open tabs. While the port is open, any program on your computer can control that browser, so start it that way only when you need it and with a separate profile. Disconnecting never closes your browser. |
 | Pair **Telegram or Discord** | Messages in paired chats pass through Telegram's or Discord's servers. |
+| Connect **SMS** | Texts to and from your Twilio number pass through Twilio and the phone networks, which can read them: SMS is not encrypted. Twilio keeps a copy in your Twilio account. Your Auth Token is kept in your system keychain. |
 | Link **WhatsApp** | Sentient becomes a linked device on your account, like WhatsApp Web. Messages in your "Message yourself" chat (and any chat you pair) pass through WhatsApp's servers, end-to-end encrypted as usual. The link's keys are kept in `~/.sentient/whatsapp`; Disconnect removes them and unlinks Sentient. This is not an official WhatsApp product, so WhatsApp could limit an account that uses it. |
 | Pair a **phone or glasses** | Traffic stays on your home network, encrypted. This is off until you turn it on. |
 | Create a **webhook** | Whoever has its secret link can start the tasks you attached to it. |
@@ -95,5 +96,7 @@ service name `sentient`.
   in Settings (Integrations, "Hide one-time codes in email").
 - Only chats you paired with a code can talk to Sentient on Telegram or Discord. On WhatsApp only your own
   "Message yourself" chat (and chats you pair with a code) can; Sentient never reads or answers your other chats.
+- By SMS only phones you paired with a code get an answer. The sender of a text can be faked, so a text never counts
+  as your OK: you approve things in the app, and "Always allow" doesn't cover sending something a text asked for.
 
 Found a problem? Please report it privately: see [SECURITY.md](../SECURITY.md).

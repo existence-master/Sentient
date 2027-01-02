@@ -1651,7 +1651,7 @@ export interface DeviceInvokeResult {
 }
 
 // ============================================================================ §14 Messaging channels
-export type ChannelId = 'telegram' | 'discord' | 'whatsapp'
+export type ChannelId = 'telegram' | 'discord' | 'whatsapp' | 'sms'
 /** `linking`: WhatsApp is waiting for its QR code (`qr`) to be scanned. */
 export type ChannelStatus = 'disconnected' | 'connecting' | 'linking' | 'connected' | 'error'
 
@@ -2016,7 +2016,7 @@ export interface IntervalSchedule {
 
 /** A paired chat a task sends to. `{channel: 'whatsapp', chat_id: 'self'}` is WhatsApp's "Message yourself" chat. */
 export interface DeliveryChat {
-  channel: 'telegram' | 'discord' | 'whatsapp' | string
+  channel: 'telegram' | 'discord' | 'whatsapp' | 'sms' | string
   chat_id: string
 }
 /** `default`: paired chats with delivery on; `desktop`: the app only; a list: only those chats. */
@@ -2060,6 +2060,7 @@ export interface IntegrationSetupField {
   secret: boolean
   required: boolean
   help?: string
+  placeholder?: string
 }
 
 export interface Integration {

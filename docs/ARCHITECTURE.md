@@ -70,8 +70,8 @@ Outside the window, three optional doors lead to the same engine:
   first, then a per-device token. It serves only `/ws/node`, `/ws/voice` for device tokens, the web device
   app at `/node/`, device uploads and `POST /hooks/{id}`. The main `/api` never reaches the network.
   mDNS announces `_sentient._tcp.local.` so glasses can find the computer.
-- **Messaging channels**: outbound long polling (Telegram) or gateway connections (Discord) from the engine,
-  so nothing listens for them; only paired chats are answered.
+- **Messaging channels**: outbound polling (Telegram, SMS through Twilio) or gateway connections (Discord) from the
+  engine, so nothing listens for them; only paired chats are answered.
 - **Webhooks**: `POST /hooks/{id}` with a per-hook secret on loopback (and the LAN listener when on).
 
 The engine is a separate process so heavy work (models, speech, long tasks)
@@ -106,7 +106,7 @@ never shown to the user.
 | `sentient/terminal` | `terminal_run`: approved commands on the host in allowed folders, built-in blocklist, secrets kept out, off by default (ADR 0019) | new (Hermes local terminal) |
 | `sentient/browser` | Playwright on the installed Edge/Chrome, snapshot refs, risk heuristics, headed sign-in, live frames | new (OpenClaw, Hermes) |
 | `sentient/nodes` | device pairing, invoke/result protocol, LAN TLS listener, mDNS, device tools, web device app, reference node | new (OpenClaw nodes) |
-| `sentient/channels` | Telegram and Discord bots with pairing codes, streaming replies, approvals as buttons, delivery | new (OpenClaw, Hermes gateway) |
+| `sentient/channels` | Telegram and Discord bots, and SMS through Twilio, with pairing codes, streaming replies, approvals as buttons (never by SMS), delivery | new (OpenClaw, Hermes gateway) |
 | `sentient/memory/usermodel.py`, `dreaming.py` | dialectic user model (insights, evidence, questions) and nightly consolidation | new (Honcho-style, OpenClaw dreaming) |
 
 Ownership and the renderer contract are in `CLAUDE.md` and `docs/API.md`.

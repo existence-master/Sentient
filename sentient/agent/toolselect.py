@@ -124,7 +124,7 @@ TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
     "web_fetch": (
         "url", "http", "https", "www", "link", "web page", "webpage", "article", "blog post", "this page",
     ),
-    "channel_": ("telegram", "discord", "whatsapp", "message me", "text me"),
+    "channel_": ("telegram", "discord", "whatsapp", "sms", "message me", "text me"),
     "folder_": (
         "note", "notes", "my notes", "obsidian", "vault", "journal", "diary", "wrote down", "written down", "jotted",
         "documents", "my docs", "my files", "my folder", "meeting notes", "according to my",

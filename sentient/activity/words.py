@@ -12,7 +12,7 @@ from sentient.tasks.schedule import DAY_NAMES, WINDOWS, interval_minutes, normal
 
 # Apps that are not tool plugins: messaging channels and trigger sources.
 APP_LABELS = {
-    "telegram": "Telegram", "discord": "Discord", "whatsapp": "WhatsApp", "gmail": "Gmail",
+    "telegram": "Telegram", "discord": "Discord", "whatsapp": "WhatsApp", "sms": "SMS", "gmail": "Gmail",
     "gcalendar": "Google Calendar", "email_imap": "Email", "webhook": "Webhook", "slack": "Slack",
     "github": "GitHub", "notion": "Notion", "trello": "Trello", "web": "Web", "voice": "Voice",
 }
