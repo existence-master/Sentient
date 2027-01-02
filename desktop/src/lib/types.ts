@@ -3071,6 +3071,8 @@ export type VoiceServerMessage =
   /** A spoken translation (#187) began or ended; `languages` are two codes such as "es", the user's own first. */
   | { type: 'translating'; on: boolean; languages: string[]; session_id?: string }
   | { type: 'translation'; id: number; from: string; to: string; text: string; translation: string; note?: string; ms?: number; session_id?: string }
+  /** The conversation ended on its own (e.g. "that's all", "goodbye"); in `wake` mode the session returns to standby. */
+  | { type: 'ended'; reason: 'end_phrase'; phrase: string; mode: 'conversation' | 'wake'; session_id?: string }
   /** `code: "mic_stopped"`: the microphone was turned off from the indicator (#170); the socket closes next. */
   | { type: 'error'; message: string; recoverable?: boolean; session_id?: string; code?: string }
   | ApprovalAckEvent

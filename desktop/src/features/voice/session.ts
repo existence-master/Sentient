@@ -148,6 +148,10 @@ class VoiceController {
     }
     this.stopping = false
     this.headers = []
+    window.clearInterval(this.levelTimer)
+    this.levelTimer = undefined
+    this.player.onIdle = undefined
+    this.player.stop()
     this.player.ensure()
     this.set({
       phase: 'connecting',
@@ -223,6 +227,10 @@ class VoiceController {
       useVoiceStore.setState({ ...initial })
       return
     }
+    if (this.s.phase === 'ended') {
+      this.teardown()
+      return
+    }
     this.stop()
   }
 
@@ -231,11 +239,38 @@ class VoiceController {
     useVoiceStore.setState({ ...initial, mode: this.s.mode })
   }
 
+  private finishEnded(): void {
+    this.stopping = true
+    window.clearInterval(this.ping)
+    this.ping = undefined
+    this.mic?.stop()
+    this.mic = null
+    this.headers = []
+    levels.mic = 0
+    this.loudMs = 0
+    const stopLevels = () => {
+      this.player.onIdle = undefined
+      window.clearInterval(this.levelTimer)
+      this.levelTimer = undefined
+      levels.out = 0
+    }
+    if (this.player.busy) {
+      this.player.onIdle = stopLevels
+    } else {
+      stopLevels()
+    }
+    const ws = this.ws
+    this.ws = null
+    if (ws && ws.readyState === WebSocket.OPEN) ws.close()
+    this.set({ phase: this.s.sessionId ? 'ended' : 'setup', state: 'idle', talking: false, followUpUntil: null })
+  }
+
   private teardown(): void {
     window.clearInterval(this.ping)
     window.clearInterval(this.levelTimer)
     this.ping = undefined
     this.levelTimer = undefined
+    this.player.onIdle = undefined
     this.mic?.stop()
     this.mic = null
     this.player.stop()
@@ -412,7 +447,9 @@ class VoiceController {
       case 'audio':
         this.headers.push(msg)
         // the wake chime (`earcon: true`) is played but is not part of the reply
-        if (!loose.earcon) this.addSpoken(msg.text)
+        if (!loose.earcon) {
+          this.addSpoken(msg.text)
+        }
         break
       case 'audio_end':
         if (msg.interrupted) {
@@ -432,6 +469,13 @@ class VoiceController {
       case 'audio_stop':
         this.player.stop()
         this.patchLastAssistant({ interrupted: true })
+        break
+      case 'ended':
+        if (msg.mode === 'wake') {
+          this.set({ followUpUntil: null })
+        } else {
+          this.finishEnded()
+        }
         break
       case 'done':
         this.patchLastAssistant((t) => ({

@@ -11,6 +11,7 @@ export class SentencePlayer {
   private scratch: Float32Array<ArrayBuffer> = new Float32Array(512)
   private pending = new Map<number, AudioBuffer>()
   private sources = new Set<AudioBufferSourceNode>()
+  private decoding = 0
   private next = 0
   private playhead = 0
   private generation = 0
@@ -44,22 +45,37 @@ export class SentencePlayer {
     return this.sources.size > 0
   }
 
+  /** True while audio is playing, queued to play, or still being decoded. */
+  get busy(): boolean {
+    return this.sources.size > 0 || this.pending.size > 0 || this.decoding > 0
+  }
+
   async enqueue(index: number, wav: ArrayBuffer): Promise<void> {
     const ctx = this.ensure()
     if (index === 0) this.resetTurn()
     const gen = this.generation
+    this.decoding++
     let buffer: AudioBuffer
     try {
       buffer = await ctx.decodeAudioData(wav.slice(0))
     } catch (err) {
       console.warn('[voice] could not decode sentence', index, err)
-      if (gen === this.generation && index === this.next) {
-        this.next++
-        this.pump()
+      if (gen === this.generation) {
+        this.decoding = Math.max(0, this.decoding - 1)
+        if (index === this.next) {
+          this.next++
+          this.pump()
+        }
+        if (!this.busy) this.onIdle?.()
       }
       return
     }
-    if (gen !== this.generation || index < this.next) return
+    if (gen !== this.generation) return
+    this.decoding = Math.max(0, this.decoding - 1)
+    if (index < this.next) {
+      if (!this.busy) this.onIdle?.()
+      return
+    }
     this.pending.set(index, buffer)
     this.pump()
   }
@@ -79,7 +95,7 @@ export class SentencePlayer {
       this.sources.add(src)
       src.onended = () => {
         this.sources.delete(src)
-        if (!this.sources.size && !this.pending.size) this.onIdle?.()
+        if (!this.busy) this.onIdle?.()
       }
       this.next++
     }
@@ -98,6 +114,7 @@ export class SentencePlayer {
 
   private silence(): void {
     this.generation++
+    this.decoding = 0
     for (const s of this.sources) {
       s.onended = null
       try {
