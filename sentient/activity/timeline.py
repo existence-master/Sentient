@@ -1380,7 +1380,8 @@ class Timeline:
             also = frozenset({r["channel"]}) if r["channel"] in CHANNELS else frozenset()
             out.append(Item(id=f"reminder:{r['id']}", kind="reminders", at=iso(at), title=title,
                             why=self._reminder_where(r), status="scheduled", ref=self._reminder_ref(r), upcoming=True,
-                            undo={"action": "cancel", "label": "Cancel"}, _apps=also))
+                            undo={"action": "cancel", "label": "Turn off" if r.get("repeat") else "Cancel"}, _apps=also,
+                            detail=f"Repeats {words.repeats(r['repeat'])}" if r.get("repeat") else None))
         return out
 
     async def _grants_ending(self, now: datetime, until: datetime) -> list[Item]:

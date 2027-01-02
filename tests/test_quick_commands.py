@@ -95,7 +95,7 @@ TO_THE_MODEL = [
     "remind me at 6 to call Ravi",                   # 6 AM or 6 PM?
     "remind me at 6:30 to call Ravi",
     "remind me at 9 am today to call Ravi",          # already passed today
-    "remind me every day at 6 pm to stretch",        # repeating: a task
+    "remind me every two hours to stretch",          # a rhythm only a task has (#706)
     "remind me each Monday to water the plants",
     "remind me on Friday to call Ravi",              # a day name
     "remind me to call Ravi on Friday at 6 pm",      # a day in the text may be when to remind (#688)

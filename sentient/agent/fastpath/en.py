@@ -6,7 +6,8 @@ The grammar is deliberately narrow. A message must be *only* the command (with "
 like around it); anything else, or anything that could mean two things, is left to the model:
 
 - a clock time without AM or PM ("at 6") is ambiguous, unless it is written as 24-hour time ("18:00", "06:30");
-- a repeating wish ("every day", "each Monday") is a task, not a one-off reminder;
+- a repeating wish is read only when it is plain ("every day at 8 am", "on weekdays at 9 am", #706); "every two hours",
+  "every other day" or "until Friday" is not;
 - a day or time left over in what to remind about ("call Ravi on Wednesday" at 6 PM) may be when to remind, and "that
   day" or "about that" points at the chat, which only the model knows;
 - "today at 9 AM" when 9 AM has passed, a day name, "tonight" without a time, "in a bit" all go to the model.
@@ -17,6 +18,7 @@ An alarm is the exception to the AM/PM rule, as on a phone: "set an alarm for 6:
 
 from __future__ import annotations
 
+import calendar
 import re
 from collections.abc import Sequence
 from datetime import datetime, time, timedelta
@@ -47,7 +49,7 @@ _PHRASES = [  # spoken lengths that are not "<number> <unit>"
     (r"\b(?:a |one )?half (?:an |a )?hour\b", "30 minutes"),
     (r"\b(?:a )?quarter (?:of an |an )?hour\b", "15 minutes"),
 ]
-# a repeating wish is a task (create_task_from_prompt), never a one-off reminder
+# a repeating wish is never a one-off reminder: _repeating reads the plain ones, the model the rest
 _REPEATING = re.compile(
     r"\b(?:every|each|daily|weekly|monthly|yearly|hourly|weekdays?|weekends?|always|repeat(?:ing|edly)?)\b", re.I
 )
@@ -85,6 +87,7 @@ _LEFT_OVER_WHEN = re.compile(
     rf"|\b\d{{1,2}}(?:st|nd|rd|th)\b|\b\d{{1,4}}[/-]\d{{1,2}}\b|\b{_MONTH}\s+\d|\b\d{{1,2}}\s+(?:of\s+)?{_MONTH}\b"
     r"|\bthen$", re.I,
 )
+_EACH_DAY = re.compile(r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)days\b", re.I)  # "on Mondays"
 _POINTS_BACK = re.compile(r"^(?:\w+\s+){0,2}(?:it|that|this|them|those|these)$", re.I)
 
 _VERB = r"(?:set|start|create|make|put\s+on|run|add|begin|give\s+me)"
@@ -352,6 +355,105 @@ def parse_alarm_time(text: str, now: datetime, *, wake: bool = False) -> tuple[d
     return future[0], None
 
 
+_DAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+_AND = r"(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s+)"  # commas are gone by now: "monday wednesday and friday"
+_DAY_LIST = rf"{_DAY}s?(?:{_AND}(?:every\s+|on\s+)?{_DAY}s?)*"
+_NTH_DAY = r"(?:the\s+)?(?P<nth>\d{1,2})(?:st|nd|rd|th)"
+_RHYTHMS = [  # how often, said before or after the time
+    (re.compile(r"(?:(?:every|each)\s+(?:single\s+)?day|everyday|daily)"), "daily"),
+    (re.compile(r"(?:(?:every|each|on)\s+)?(?:weekdays?|working\s+days?|work\s?days?)"), "weekdays"),
+    (re.compile(r"(?:(?:every|each|on|at)\s+)?weekends?"), "weekends"),
+    (re.compile(r"(?:every|each)\s+(?P<part>morning|afternoon|evening|night)"), "daily"),
+    (re.compile(rf"(?:(?:every|each)\s+(?P<days>{_DAY_LIST})|(?:on\s+)?(?P<plural>{_DAY}s(?:{_AND}{_DAY}s)*))"),
+     "days"),
+    (re.compile(rf"(?:on\s+)?{_NTH_DAY}\s+(?:of\s+)?(?:every|each)\s+month|(?:every\s+month|monthly)\s+on\s+"
+                r"(?:the\s+)?(?P<nth2>\d{1,2})(?:st|nd|rd|th)"), "monthly"),
+    (re.compile(rf"(?:every\s+year|yearly)\s+on\s+(?P<date>.+)|(?:every\s+|on\s+)(?P<date2>.+?)\s+(?:every|each)\s+year"
+                rf"|every\s+(?P<date3>(?:\d.*{_MONTH}|{_MONTH}.*\d.*))"), "yearly"),
+]
+_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+_IN_PART = {"morning": (4, 12, "am"), "afternoon": (12, 18, "pm"), "evening": (16, 24, "pm"), "night": (18, 24, "pm")}
+
+
+def _month_day(text: str) -> tuple[int, int] | None:
+    """(month, day) of "14 march", "the 14th of march", "march 14th"."""
+    s = text.strip()
+    m = re.fullmatch(rf"(?:the\s+)?(?P<d>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m>{_MONTH})", s) or \
+        re.fullmatch(rf"(?P<m>{_MONTH})\s+(?:the\s+)?(?P<d>\d{{1,2}})(?:st|nd|rd|th)?", s)
+    if m is None:
+        return None
+    month, day = _MONTHS.index(m["m"][:3]) + 1, int(m["d"])
+    return (month, day) if 1 <= day <= calendar.monthrange(2028, month)[1] else None  # 2028 has a 29 February
+
+
+def _times_of_day(text: str, part: str, morning: bool) -> list[str] | None:
+    """["08:00", "20:00"] of "8 am and 8 pm". ``part``: "every night" says which half of the day. ``morning``: an
+    alarm's 7 without AM or PM is 7 AM. None when one of them is not clear."""
+    out = []
+    for piece in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+|(?<=[ap]m)\s+(?=\d)", text):
+        piece = re.sub(r"^at\s+", "", piece.strip())
+        clock = _clock(piece)
+        if clock is None and part:
+            clock = _clock(f"{piece} {_IN_PART[part][2]}")
+        if clock is None and morning:
+            clock = _clock(f"{piece} am")
+            clock = clock if clock is not None and 4 <= clock[0] < 12 else None
+        if clock is None or (part and not _IN_PART[part][0] <= clock[0] < _IN_PART[part][1]):
+            return None
+        out.append(f"{clock[0]:02d}:{clock[1]:02d}")
+    return out if len(set(out)) == len(out) <= 6 else None
+
+
+def parse_repeat(text: str, now: datetime, *, alarm: bool = False) -> tuple[str, str] | None:
+    """``(repeat, at)`` in the words of ``set_reminder`` (#706) for "every day at 8 am and 8 pm", "at 9 am on weekdays",
+    "on the 1st of every month at noon". None when it is not exactly that: no time, or one that is not clear."""
+    s = " ".join((text or "").lower().replace("a.m.", "am").replace("p.m.", "pm").split())
+    s = re.sub(r"^for\s+", "", s)
+    halves = [(s[: m.start()], s[m.end():]) for m in re.finditer(r"\s+(?:at\s+)?", s)]
+    for left, right in halves:
+        for rhythm, at in ((left, right), (right, left)):
+            found = _rhythm(rhythm.strip(" ,"), re.sub(r"^at\s+", "", at.strip(" ,")), now, alarm)
+            if found is not None:
+                return found
+    return None
+
+
+def _rhythm(rhythm: str, at: str, now: datetime, alarm: bool) -> tuple[str, str] | None:
+    for pattern, repeat in _RHYTHMS:
+        m = pattern.fullmatch(rhythm)
+        if m is None:
+            continue
+        named = m.groupdict()
+        times = _times_of_day(at, named.get("part") or "", alarm)
+        if times is None:
+            continue
+        if repeat == "days":
+            listed = re.findall(_DAY, named["days"] or named["plural"])
+            return ",".join(dict.fromkeys(listed)), ",".join(times)
+        if repeat == "monthly":
+            day, month = int(named["nth"] or named["nth2"]), None
+            if not 1 <= day <= 31:
+                return None
+        elif repeat == "yearly":
+            date = _month_day(named["date"] or named["date2"] or named["date3"])
+            if date is None:
+                continue
+            month, day = date
+        else:
+            return repeat, ",".join(times)
+        first = _first_date(now, day, month)
+        return repeat, ",".join([f"{first:%Y-%m-%d} {times[0]}", *times[1:]])
+    return None
+
+
+def _first_date(now: datetime, day: int, month: int | None) -> datetime:
+    """The next date with this day (today counts): a month that has a 31st for the 31st, a leap year for 29 February."""
+    at = now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    while at.day != day or (month and at.month != month):
+        at += timedelta(days=1)
+    return at
+
+
 def _clean_message(text: str) -> str:
     return " ".join((text or "").split()).strip(" .!?;:")
 
@@ -404,8 +506,10 @@ def _reminder(s: str, now: datetime) -> Command | None:
     if m is None:
         return None
     rest = (m["rest"] or "").strip()
-    if not rest or _REPEATING.search(rest):
+    if not rest:
         return None
+    if _REPEATING.search(rest) or _EACH_DAY.search(rest):
+        return _repeating(rest, now)
     # "remind me in 20 minutes [to stretch]"
     if re.match(rf"^{_WHEN_WORD}\b", rest, re.I):
         whole = parse_when(rest, now)
@@ -431,6 +535,31 @@ def _reminder(s: str, now: datetime) -> Command | None:
             message = body[: split.start()]
             return None if _says_when(connector, message) else _reminder_command(when, message, connector)
     return None
+
+
+def _repeating(rest: str, now: datetime) -> Command | None:
+    """ "every day at 8 am to take my pills", "to take my pills every day at 8 am" (#706)."""
+    whole = parse_repeat(rest, now)
+    found = [(whole, "", "")] if whole else []
+    for link in _LINK.finditer(rest) if not found else ():
+        when = parse_repeat(rest[: link.start()], now)
+        if when is not None:
+            found.append((when, link.group(1).lower(), rest[link.end():]))
+            break
+    m = re.match(r"^(to|that|about)\s+(.+)$", rest, re.I)
+    for split in re.finditer(r"\s+", m.group(2)) if m and not found else ():
+        when = parse_repeat(m.group(2)[split.end():], now)
+        if when is not None:
+            found.append((when, m.group(1).lower(), m.group(2)[: split.start()]))
+            break
+    if not found:
+        return None
+    (repeat, times), connector, message = found[0]
+    message = _clean_message(message)
+    if (connector and not message) or _POINTS_BACK.match(message) or _REPEATING.search(message) \
+            or _says_when(connector, message):
+        return None
+    return Command("reminder", repeat=repeat, times=times, message=message, connector=connector if message else "")
 
 
 def _says_when(connector: str, message: str) -> bool:
@@ -467,11 +596,14 @@ def _alarm(s: str, now: datetime) -> Command | None:
             if m is None:
                 return None
             rest, label = m["when"], _label(m["label"] or "")
-    if not rest.strip() or _REPEATING.search(rest):
+    if not rest.strip():
         return None
     named = _ALARM_LABEL.search(rest)
-    if named:
+    if named and not _REPEATING.search(named["label"]):
         label, rest = _label(named["label"]) or label, rest[: named.start()]
+    if _REPEATING.search(rest) or _EACH_DAY.search(rest):
+        again = parse_repeat(rest, now, alarm=True)
+        return Command("alarm", repeat=again[0], times=again[1], label=label) if again else None
     when = parse_alarm_time(rest, now, wake=bool(wake))
     if when is None:
         return None
@@ -821,7 +953,7 @@ def matches_duration(words: str, seconds: float) -> bool:
     return found is not None and abs(found - seconds) < 1
 
 
-def _clock_text(at: datetime) -> str:
+def _clock_text(at: datetime | time) -> str:
     return f"{at.hour % 12 or 12}:{at.minute:02d} {'AM' if at.hour < 12 else 'PM'}"
 
 
@@ -862,12 +994,34 @@ def timer_set(seconds: float, label: str) -> str:
     return f"Timer set for {duration(seconds)}."
 
 
+def repeat_text(repeat: dict) -> str:
+    """ "every day at 8:00 AM and 8:00 PM", "every weekday at 7:00 AM", "on the 1st of every month at 9:00 AM"."""
+    days = [str(d) for d in repeat.get("days") or []]
+    day = int(repeat.get("day") or 1)
+    if repeat.get("every") == "week":
+        often = {("Monday", "Tuesday", "Wednesday", "Thursday", "Friday"): "every weekday",
+                 ("Saturday", "Sunday"): "every Saturday and Sunday"}.get(tuple(days)) or f"every {_and(days)}"
+    elif repeat.get("every") == "month":
+        nth = "th" if 10 < day < 20 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+        often = f"on the {day}{nth} of every month"
+    elif repeat.get("every") == "year":
+        often = f"every year on {day} {calendar.month_name[int(repeat.get('month') or 1)]}"
+    else:
+        often = "every day"
+    times = [_clock_text(time.fromisoformat(t)) for t in repeat.get("times") or []]
+    return f"{often} at {_and(times)}" if times else often
+
+
+def _when_text(reminder: dict, now: datetime) -> str:
+    return repeat_text(reminder["repeat"]) if reminder.get("repeat") else _day_text(_local(reminder, now), now)
+
+
 def reminder_set(reminder: dict, now: datetime) -> str:
     what = _what(reminder)
     if reminder.get("duration_s"):
         when = f"in {duration(float(reminder['duration_s']))}"
     else:
-        when = _day_text(_local(reminder, now), now)
+        when = _when_text(reminder, now)
     return f"OK, I'll remind you {what + ' ' if what else ''}{when}."
 
 
@@ -941,11 +1095,11 @@ def listing(reminders: list[dict], now: datetime) -> str:
                          f"{' left' if left >= 1 else ''}")
         said.append(f"You have {len(timers)} timer{'s' if len(timers) > 1 else ''}: " + _join(items) + ".")
     if alarms:
-        items = [(f"{r['label']}, " if r.get("label") else "") + _alarm_day(_local(r, now), now) for r in alarms[:5]]
+        items = [(f"{r['label']}, " if r.get("label") else "") + (repeat_text(r["repeat"]) if r.get("repeat") else _alarm_day(_local(r, now), now)) for r in alarms[:5]]
         head = "You have" if not said else "And"
         said.append(f"{head} {len(alarms)} alarm{'s' if len(alarms) > 1 else ''}: " + _join(items) + ".")
     if others:
-        items = [f"{_what(r) or 'a reminder'} {_day_text(_local(r, now), now)}".strip() for r in others[:5]]
+        items = [f"{_what(r) or 'a reminder'} {_when_text(r, now)}".strip() for r in others[:5]]
         head = "You have" if not said else "And"
         said.append(f"{head} {len(others)} reminder{'s' if len(others) > 1 else ''}: " + _join(items) + ".")
     return " ".join(said)
@@ -980,6 +1134,8 @@ def _alarm_day(at: datetime, now: datetime) -> str:
 def alarm_set(reminder: dict, now: datetime) -> str:
     label = str(reminder.get("label") or "")
     head = f"{label[:1].upper() + label[1:]} alarm" if label else "Alarm"
+    if reminder.get("repeat"):
+        return f"{head} set for {repeat_text(reminder['repeat'])}."
     at = _local(reminder, now)
     if reminder.get("duration_s"):
         return f"{head} set for {duration(float(reminder['duration_s']))} from now, at {_clock_text(at)}."

@@ -27,6 +27,8 @@ class Command:
                                 # "media" | "volume" | "mute" | "open_app" | "lock" (this computer, #699)
     seconds: float | None = None  # a timer's length, a reminder or alarm "in 20 minutes", or a snooze's length
     at: datetime | None = None  # a reminder or alarm at a clock time (aware, in the user's timezone)
+    repeat: str = ""            # a reminder or alarm that repeats (#706), in set_reminder's words: "daily", "monday,thursday"
+    times: str = ""             # and its `at`: "08:00,20:00", or "2027-02-01 09:00" for a month or a year
     message: str = ""           # what to remind about ("call Ravi")
     connector: str = ""         # how the message was asked for: "to", "about", "that" or "" (none)
     label: str = ""             # a timer's or an alarm's name ("pasta", "gym")
@@ -75,6 +77,10 @@ class Language(Protocol):
     def reminder_set(self, reminder: dict, now: datetime) -> str: ...
 
     def alarm_set(self, reminder: dict, now: datetime) -> str: ...
+
+    def repeat_text(self, repeat: dict) -> str:
+        """How it repeats (``reminders/repeat.py``): "every day at 8:00 AM and 8:00 PM"."""
+        ...
 
     def calendar_next(self, events: list[dict], now: datetime, days: int) -> str:
         """What's next on the calendar, from ``gcal_list_events`` events (soonest first, ``now`` aware, in the user's

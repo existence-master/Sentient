@@ -1,4 +1,4 @@
-"""Timers, one-off reminders and alarms (#150, #359): kept in SQLite, fired on time as notifications.
+"""Timers, reminders and alarms (#150, #359): kept in SQLite, fired on time as notifications.
 
 A timer or reminder is set by a quick command (``sentient.agent.fastpath``, no model), by the model through the
 ``reminders`` tools, or over REST. One clock task sleeps until the next one is due (at most ``MAX_SLEEP_S``, so a
@@ -12,6 +12,10 @@ An alarm counts as ringing for ``RING_S`` after it goes off (as long as the wind
 snoozed (#390): from the banner, over REST, or by saying "stop" or "snooze" (a quick command). A snooze stops it and
 sets a new alarm with the same name, ``snoozed_from`` the one that rang.
 
+A reminder or an alarm can repeat (#706, ``repeat.py``). Each time it goes off is a row of its own: firing one first
+saves the next (with an id made from this one, so doing it twice changes nothing) and then marks this one fired.
+Cancelling the one that is waiting ends it.
+
 Firing never asks the model, and it is not paused by Stop everything: a timer the user set still rings.
 """
 
@@ -19,10 +23,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sentient.reminders.repeat import latest_until
 from sentient.services import Service
 from sentient.store.db import new_id, now_iso
 
@@ -34,6 +41,7 @@ MAX_SLEEP_S = 30.0
 LATE_AFTER_S = 90.0      # fired this much after it was due: the notification says when it was due
 MAX_TIMER_S = 24 * 3600
 MAX_AHEAD = timedelta(days=366)
+MAX_AHEAD_REPEATING = timedelta(days=4 * 366)  # every 29 February
 KEEP_DAYS = 30           # fired and cancelled ones are forgotten after this long
 LIST_LIMIT = 100
 RETRY_S = 10.0          # a notification that could not be made is tried again after this long
@@ -45,6 +53,19 @@ class ReminderError(ValueError):
     """A timer or reminder that can't be set, in a plain sentence."""
 
 
+def _repeat(value: Any) -> dict | None:
+    try:
+        found = json.loads(value) if value else None
+    except (TypeError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def _next_id(reminder_id: str) -> str:
+    """The id of the time after this one, always the same: saving it twice makes one row."""
+    return uuid.uuid5(uuid.NAMESPACE_OID, f"{reminder_id}:next").hex
+
+
 def _row(r: Any) -> dict:
     return {
         "id": r["id"], "kind": r["kind"], "message": r["message"], "connector": r["connector"], "label": r["label"],
@@ -52,6 +73,7 @@ def _row(r: Any) -> dict:
         "channel": r["channel"], "language": r["language"], "source": r["source"], "created_at": r["created_at"],
         "fired_at": r["fired_at"], "cancelled_at": r["cancelled_at"], "notification_id": r["notification_id"],
         "stopped_at": r["stopped_at"], "snoozed_from": r["snoozed_from"],
+        "repeat": _repeat(r["repeat"]), "outside": r["outside"] or "",
     }
 
 
@@ -107,6 +129,7 @@ class ReminderService(Service):
         self, kind: str, fire_at: datetime, *, message: str = "", connector: str = "", label: str = "",
         duration_s: float | None = None, session_id: str | None = None, channel: str | None = None,
         language: str = "en", source: str = "chat", snoozed_from: str | None = None,
+        repeat: dict | None = None, outside: str = "",
     ) -> dict:
         if kind not in KINDS:
             raise ReminderError("A reminder is a timer, a reminder or an alarm.")
@@ -117,7 +140,9 @@ class ReminderService(Service):
             raise ReminderError("A timer can run from 1 second to 24 hours.")
         if fire_at < now - timedelta(seconds=5):
             raise ReminderError("That time has already passed.")
-        if fire_at > now + MAX_AHEAD:
+        if repeat and kind == "timer":
+            raise ReminderError("A timer runs once. A reminder or an alarm can repeat.")
+        if fire_at > now + (MAX_AHEAD if not repeat else MAX_AHEAD_REPEATING):
             raise ReminderError("Reminders can be set up to a year ahead.")
         connector = connector if connector in {"to", "about", "that"} else ""
         item = {
@@ -126,13 +151,14 @@ class ReminderService(Service):
             "fire_at": fire_at.astimezone(UTC).isoformat(), "status": "scheduled", "session_id": session_id,
             "channel": channel, "language": language or "en", "source": source, "created_at": now_iso(),
             "fired_at": None, "cancelled_at": None, "notification_id": None, "stopped_at": None,
-            "snoozed_from": snoozed_from,
+            "snoozed_from": snoozed_from, "repeat": repeat or None, "outside": outside,
         }
         await self.app.store.execute(
             "INSERT INTO reminders(id, kind, message, connector, label, duration_s, fire_at, status, session_id, channel,"
-            " language, source, created_at, snoozed_from) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " language, source, created_at, snoozed_from, repeat, outside) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (item["id"], kind, item["message"], connector, item["label"], duration_s, item["fire_at"], "scheduled",
-             session_id, channel, item["language"], source, item["created_at"], snoozed_from),
+             session_id, channel, item["language"], source, item["created_at"], snoozed_from,
+             json.dumps(repeat) if repeat else None, outside),
         )
         log.info("%s %s set for %s (%s, from %s)", kind, item["id"][:8], item["fire_at"], source, channel or "?")
         self._changed(item)
@@ -207,7 +233,7 @@ class ReminderService(Service):
                 new = await self.add(
                     "alarm", now + timedelta(seconds=seconds), label=item["label"], duration_s=seconds,
                     session_id=item["session_id"], channel=item["channel"], language=item["language"], source=source,
-                    snoozed_from=item["id"],
+                    snoozed_from=item["id"], outside=item["outside"],
                 )
             except Exception:  # no new alarm: it keeps ringing rather than being silently lost
                 await self.app.store.execute("UPDATE reminders SET stopped_at = NULL WHERE id = ?", (item["id"],))
@@ -274,16 +300,39 @@ class ReminderService(Service):
                     failed += 1
         return fired, failed
 
-    async def _fire(self, item: dict, due: datetime, now: datetime) -> bool:
+    async def _save_next(self, item: dict, fire_at: datetime) -> str | None:
+        """The row for the next time a repeating one goes off. None when it is there already, or when this one was
+        cancelled a moment ago."""
+        nxt = _next_id(item["id"])
         cur = await self.app.store.execute(
-            "UPDATE reminders SET status = 'fired', fired_at = ? WHERE id = ? AND status = 'scheduled'",
-            (now.isoformat(), item["id"]),
+            "INSERT OR IGNORE INTO reminders(id, kind, message, connector, label, duration_s, fire_at, status, session_id,"
+            " channel, language, source, created_at, repeat, outside) SELECT ?, kind, message, connector, label, NULL, ?,"
+            " 'scheduled', session_id, channel, language, source, created_at, repeat, outside FROM reminders"
+            " WHERE id = ? AND status = 'scheduled'",
+            (nxt, fire_at.isoformat(), item["id"]),
         )
-        if not cur.rowcount:
-            return False  # cancelled a moment ago
+        return nxt if cur.rowcount else None
+
+    async def _fire(self, item: dict, due: datetime, now: datetime) -> bool:
         from sentient.agent import fastpath
         from sentient.tasks.schedule import get_tz, user_timezone_name
 
+        saved = None
+        if item.get("repeat"):
+            # off for a week: one reminder, for the last time it was due
+            due, following = latest_until(item["repeat"], due, now,
+                                          get_tz(user_timezone_name(self.app.config.assistant.timezone)))
+            item = {**item, "fire_at": due.isoformat()}
+            if following is not None:
+                saved = await self._save_next(item, following)
+        cur = await self.app.store.execute(
+            "UPDATE reminders SET status = 'fired', fired_at = ?, fire_at = ? WHERE id = ? AND status = 'scheduled'",
+            (now.isoformat(), item["fire_at"], item["id"]),
+        )
+        if not cur.rowcount:  # cancelled a moment ago
+            if saved:
+                await self.app.store.execute("DELETE FROM reminders WHERE id = ?", (saved,))
+            return False
         pack = fastpath.language(item.get("language"))
         late = (now - due).total_seconds() > LATE_AFTER_S
         tz = get_tz(user_timezone_name(self.app.config.assistant.timezone))
@@ -317,6 +366,9 @@ class ReminderService(Service):
         log.info("%s %s fired%s", item["kind"], item["id"][:8], " late" if late else "")
         self.app.bus.publish("reminder.updated", {**item, "status": "fired", "fired_at": now.isoformat(),
                                                   "notification_id": note.get("id")})
+        nxt = await self.get(saved) if saved else None
+        if nxt is not None and nxt["status"] == "scheduled":
+            self.app.bus.publish("reminder.updated", nxt)
         return True
 
     async def _forget_old(self) -> None:

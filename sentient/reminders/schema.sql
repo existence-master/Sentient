@@ -1,4 +1,4 @@
--- Timers and one-off reminders (owner: reminders, #150). Idempotent; applied by Store.open().
+-- Timers, reminders and alarms (owner: reminders, #150). Idempotent; applied by Store.open().
 
 CREATE TABLE IF NOT EXISTS reminders (
     id            TEXT PRIMARY KEY,
@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS reminders (
     cancelled_at  TEXT,
     notification_id TEXT,
     stopped_at    TEXT,                               -- an alarm: when it was stopped or snoozed while ringing (#390)
-    snoozed_from  TEXT                                -- an alarm set by a snooze: the id of the alarm that was ringing
+    snoozed_from  TEXT,                               -- an alarm set by a snooze: the id of the alarm that was ringing
+    repeat        TEXT,                               -- how it repeats, as JSON (reminders/repeat.py), else NULL (#706)
+    outside       TEXT NOT NULL DEFAULT ''            -- where outside content came from when the model wrote it ("Gmail"), else ''
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_status ON reminders(status, fire_at);

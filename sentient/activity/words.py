@@ -141,5 +141,10 @@ def reminder_name(reminder: dict) -> str:
     return english.name(reminder)
 
 
+def repeats(repeat: dict) -> str:
+    """ "every day at 8:00 AM" (#706)."""
+    return english.repeat_text(repeat)
+
+
 def money(usd: float) -> str:
     return f"${usd:,.2f}" if usd >= 0.01 else "less than $0.01"

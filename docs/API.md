@@ -4264,7 +4264,7 @@ here calls a model or changes anything.
  "ref": {"type": "chat|task|memory|dream|skill|about|backups|usage|approvals|notification", "id": "...",
          "run_id": "...", "message_id": "...", "notification_id": "...", "review": true},
  "upcoming": false,
- "undo": {"action": "restore|cancel", "label": "Restore|Cancel"} | null}
+ "undo": {"action": "restore|cancel", "label": "Restore|Cancel|Turn off"} | null}
 ```
 `undo` (#142) is set on a chat call that moved something to the trash when its app can bring it back, and on files
 code changed while Sentient kept copies (`snap:<id>` items, below); the window shows a **Restore** button (**Undo**
@@ -4454,13 +4454,13 @@ language under `sentient/agent/fastpath/`, tried for `assistant.language` and th
 | Command | Examples | Goes to the model instead |
 |---|---|---|
 | timer | "set a timer for 10 minutes", "start a 10 minute timer", "set a pasta timer for 8 minutes", "timer for 90 seconds", "set a timer for half an hour" | no length ("set a timer"), over 24 hours, anything more in the message |
-| reminder | "remind me at 6 pm to call Ravi", "remind me to call Ravi at 6 pm", "remind me in 20 minutes", "remind me tomorrow at 9 am to pay rent", "remind me tonight at 8 to call mom", "remind me at 18:00 to leave" | a clock time without AM or PM ("at 6"), a repeating wish ("every day"), a day name, "today" at a time that has passed, a time missing ("tonight") |
+| reminder | "remind me at 6 pm to call Ravi", "remind me to call Ravi at 6 pm", "remind me in 20 minutes", "remind me tomorrow at 9 am to pay rent", "remind me tonight at 8 to call mom", "remind me at 18:00 to leave"; repeating (#706): "remind me every day at 8 am and 8 pm to take my pills", "... every weekday at 9 am", "... on Tuesdays at 7 pm", "... on the 1st of every month at 9 am", "... every year on 14 March at 9 am", "... every night at 10" | a clock time without AM or PM ("at 6"), another rhythm ("every two hours", "every other day", "until Friday"), a day name that doesn't repeat, "today" at a time that has passed, a time missing ("tonight") |
 | list | "what timers do I have", "how much time is left", "what are my reminders" | |
 | cancel | "cancel the timer", "stop the pasta timer", "cancel the 10 minute timer", "cancel my reminder to stretch", "cancel all timers", "turn off the gym alarm" | two or more match and "all" was not said; nothing matches the words given; a plural without "all" |
 | home (#175) | "turn off the living room lights", "turn on the bedroom lamp", "living room lights off", "turn the lights in the kitchen off", "switch off all the lights", "dim the living room lights to 30%", "turn on the coffee maker" | Home Assistant not connected or not reachable; the words name no room or device exactly (one light named that, the lights of the room named that, or the lights whose names hold every word); "the bedroom light" when the bedroom has two; "the lights" without a room or "all"; a device left out by the entity picker; locks, alarms, doors, garage doors and gates, and switches that sound like one (never quick); a question ("is the porch light on") |
 | lists (#690) | "add eggs, milk and bread to my shopping list", "take milk off the shopping list", "I got the eggs", "what's on my packing list", "clear my shopping list", "what lists do I have" | a list with a name of your own that isn't there yet ("the guest list" may be in another app); "it", "the ingredients", "everything"; a day or time ("call Ravi tomorrow"); "a and b" for a list of your own naming (one thing or two?); "I got the eggs" when eggs are on no list, or on two; a list with something on it from outside content, so the model reads it with its marks |
 | this computer (#699, section 28) | "pause the music", "next song", "turn the volume down a bit", "volume to 30", "mute the computer", "open Spotify", "lock my computer" | what to play ("play some jazz"); a bare "stop", "pause" or "mute"; a time; an app that isn't installed or a name that fits two; a system where Sentient can't do it yet |
-| alarm (#359) | "wake me at 7", "wake me up at 6:30 am", "set an alarm for 6:30", "set an alarm for 6:30 tomorrow", "set a 6:30 alarm", "set an alarm for 7 called gym", "wake me up in 20 minutes" | a repeating wish, a day name, "today" at a time that has passed, "tomorrow morning" |
+| alarm (#359) | "wake me at 7", "wake me up at 6:30 am", "set an alarm for 6:30", "set an alarm for 6:30 tomorrow", "set a 6:30 alarm", "set an alarm for 7 called gym", "wake me up in 20 minutes", "wake me at 7 every weekday" | another rhythm, a day name that doesn't repeat, "today" at a time that has passed, "tomorrow morning" |
 | stop or snooze a ringing alarm (#390) | only while a Sentient alarm rings: "stop", "stop the alarm", "turn it off", "turn off the gym alarm", "I'm up" (`stop_alarm`, "Alarm stopped."); "snooze", "snooze for 5 minutes", "snooze 10", "5 more minutes" (`snooze_alarm`, "Snoozed until 7:39 AM.") | nothing ringing ("stop the alarm" may mean a house alarm, #175: the usual commands and then the model have it); the words name another alarm ("stop the pasta alarm"); a snooze that is unclear ("snooze for a bit") or over 3 hours |
 | calendar (#359) | "what's next on my calendar", "what's my next meeting", "when is my next meeting", "what do I have next" | no calendar connected; anything more ("... and email it to Ravi"), another day ("what's on my calendar tomorrow"), a bare "what's next" |
 
@@ -4489,11 +4489,20 @@ off with `chat.quick_commands`.
 **Timers, reminders and alarms** (`sentient/reminders/`, table `reminders`). **Reminder**
 `{id, kind: "timer"|"reminder"|"alarm", message, connector: ""|"to"|"about"|"that", label, duration_s, fire_at, status:
 "scheduled"|"fired"|"cancelled", session_id, channel, language, source: "quick"|"chat"|"api", created_at, fired_at,
-cancelled_at, notification_id, stopped_at, snoozed_from}`. `fire_at` is UTC; a clock time is read in the user's timezone
+cancelled_at, notification_id, stopped_at, snoozed_from, repeat, outside}`. `fire_at` is UTC; a clock time is read in the user's timezone
 (`assistant.timezone`). `duration_s` is a timer's length or a reminder's "in 20 minutes". `session_id` is the chat it
 was set in (null in an incognito chat). A timer runs 1 second to 24 hours; a reminder or alarm can be up to a year
 ahead. An alarm has no `message`; its `label` names it ("gym"). `stopped_at` is when a ringing alarm was stopped or
 snoozed; `snoozed_from` is set on an alarm made by a snooze, to the id of the alarm that was ringing (#390).
+
+**Repeating (#706, `sentient/reminders/repeat.py`).** `repeat` is null, or `{every: "day"|"week"|"month"|"year", times:
+["08:00", "20:00"], days?: ["Monday"], day?: 1, month?: 3}`: `days` for a week, `day` for a month or a year, `month` for
+a year, at most 6 times a day. The times are the user's own clock times, so 8 AM stays 8 AM when the clocks change; a
+month without that day has it on its last one. Each time it goes off is a Reminder of its own: firing one first saves
+the next (`scheduled`, a new `id`, the same words) and then marks this one `fired`, so a crash or a failed notification
+can't end it. `reminder.updated` is sent for both. After days switched off it goes off once, for the last time it was
+due. Cancelling the one that is waiting ends it. Snoozing a repeating alarm makes a single alarm (`repeat` null) and
+leaves the next one alone. A timer can't repeat.
 
 **A ringing alarm (#390).** An alarm counts as ringing for 3 minutes after it goes off (as long as the window's chime
 plays), until it is stopped or snoozed: from the banner's **Stop** or **Snooze**, over REST, or by saying "stop" or
@@ -4517,13 +4526,23 @@ ones are forgotten after 30 days.
 
 ### Tools (plugin `reminders`, "Timers & reminders", all `internal`)
 - `set_timer(minutes = 0, seconds = 0, hours = 0, label = "")` (risk `write`) → `{status, reminder}`.
-- `set_reminder(message = "", at = "", in_minutes = 0, connector = "to")` (risk `write`) → `{status, reminder}`.
-  `at` is a local "YYYY-MM-DD HH:MM" (or ISO with an offset). Repeating reminders are tasks
-  (`create_task_from_prompt`).
-- `set_alarm(at = "", in_minutes = 0, label = "")` (risk `write`, #359) → `{status, reminder}`. `at` as for
+- `set_reminder(message = "", at = "", in_minutes = 0, connector = "to", repeat = "", replaces = "")` (risk `write`) → `{status, reminder}`.
+  `at` is a local "YYYY-MM-DD HH:MM" (or ISO with an offset). `repeat` (#706): "daily",
+  "weekdays", "weekends", named days ("monday, thursday"), "weekly", "monthly" or "yearly"; `at` is then the times of
+  the day ("08:00, 20:00"), with a date only for the day to start from; the last three need the first date. The result's `reminder.repeats` says
+  it in words, and `reminder.next_time` when it goes off next ("Monday 4 January, 06:15"). Other rhythms, and work to do at that time, are tasks (`create_task_from_prompt`). `replaces` is for moving
+  one: the old reminder's words or id; it is cancelled and named in `replaced: [{id, message, when}]`, unless the words
+  fit reminders about different things. Without it, other waiting reminders that say the same are named in `still_on`
+  with a `note`. When the user's own words ask to move or change one and the model forgot the old one, it is replaced
+  too, if those words, the new reminder and the old one are about the same single thing. A repeating one is never
+  replaced by a single one: the call changes nothing and asks for the repeat (or `repeat: "once"`, which leaves the
+  repeating one on).
+- `set_alarm(at = "", in_minutes = 0, label = "", repeat = "")` (risk `write`, #359) → `{status, reminder}`. `at` and `repeat` as for
   `set_reminder`.
 - `list_reminders(kind = "any")` (risk `read`; `kind` "timer", "reminder", "alarm" or "any") → `{status, reminders}`,
-  soonest first.
+  soonest first. Your own reminders are not outside content: only a result with one the model wrote in a chat that had
+  read outside content (`outside` names where from, like "Gmail", else `""`) marks the chat (ADR 0018). The same goes
+  for the tools below.
 - `cancel_reminder(reminder_id)` (risk `write`) → `{status, reminder}`.
 - `stop_alarm()` (risk `write`, #390) → `{status, stopped: [Reminder]}`: stops every ringing alarm. `{error: "No Sentient
   alarm is ringing right now."}` when none is (the model may then think of a house alarm, #175).
@@ -4535,7 +4554,8 @@ Each `reminder` in a result also has `fire_at_local` and `seconds_left`.
 ### REST
 - `GET /api/reminders?status=scheduled|fired|cancelled|all&limit=100` → `{reminders: [Reminder]}`; scheduled soonest
   first, others newest first.
-- `POST /api/reminders` `{kind: "timer"|"reminder"|"alarm", minutes?, at?, message?, label?}` → Reminder (`source: "api"`).
+- `POST /api/reminders` `{kind: "timer"|"reminder"|"alarm", minutes?, at?, message?, label?, repeat?}` → Reminder (`source: "api"`).
+  `repeat` and `at` as for `set_reminder` (#706).
   400 with a plain `detail` when it can't be set.
 - `POST /api/reminders/{id}/cancel` → Reminder. 404 when unknown, 409 when it already went off or was cancelled.
 - `POST /api/reminders/{id}/stop` → Reminder (#390): stop that ringing alarm. 404 when unknown, 409 when it isn't
