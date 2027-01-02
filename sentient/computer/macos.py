@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from sentient.computer.service import App, ComputerError, MediaAction, Player
+from sentient.computer.service import App, ComputerError, MediaAction, PartlyDone, Player
 
 TIMEOUT_S = 30  # macOS may be asking the user for permission meanwhile
 NO_PLAYER = "On a Mac I can only control Music and Spotify, and neither is open."
@@ -105,7 +105,8 @@ def _media(action: str, last: str) -> dict[str, Any]:
     except ValueError as exc:
         raise ComputerError("macOS didn't allow that.") from exc
     if out["denied"]:
-        raise ComputerError((f"{out['last']} is paused. " if out["done"] else "") + NOT_ALLOWED.format(app=out["denied"]))
+        why = NOT_ALLOWED.format(app=out["denied"])
+        raise PartlyDone(f"{out['last']} is paused. {why}") if out["done"] else ComputerError(why)
     return out
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sentient.computer.service import ComputerError, MediaAction
+from sentient.computer.service import ComputerError, MediaAction, PartlyDone
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from sentient.tools.rules import OUTSIDE_KEY
 
@@ -30,6 +30,8 @@ async def media_control(ctx: ToolContext, action: MediaAction) -> dict:
         if done:
             return {"status": "success", "action": action}
         players = await _service(ctx).players()
+    except PartlyDone as exc:
+        return {"status": "partial", "action": action, "detail": str(exc)}
     except ComputerError as exc:
         return {"error": str(exc)}
     if not players:

@@ -31,6 +31,10 @@ class ComputerError(Exception):
     """Something the computer could not do, in words for the user."""
 
 
+class PartlyDone(ComputerError):
+    """Only some of it was done. The words say what, and why not the rest."""
+
+
 class Player(TypedDict):
     playing: bool
     title: str

@@ -13,7 +13,7 @@ from sentient.agent import fastpath
 from sentient.agent.fastpath import en
 from sentient.app import SentientApp
 from sentient.computer import ComputerError
-from sentient.computer.service import find_apps
+from sentient.computer.service import PartlyDone, find_apps
 from sentient.tools.base import Risk
 from sentient.tools.rules import unprompted_allows
 from tests.conftest import FakeProvider, tool_call
@@ -141,6 +141,14 @@ async def test_a_player_that_does_not_listen_is_said(s, pc):
     assert await say(s, "pause the music") == "Paused 1 of 3 players. The others didn't stop."
     pc.playing, pc.stubborn = [True], 1
     assert await say(s, "pause the music") == "I couldn't do that: The player didn't do that."
+
+
+async def test_a_player_the_system_keeps_from_us_is_said(s, pc, monkeypatch):
+    def media(action):
+        raise PartlyDone("Music is paused. macOS doesn't let Sentient control Spotify.")
+
+    monkeypatch.setattr(pc, "media", media)
+    assert await say(s, "pause the music") == "Music is paused. macOS doesn't let Sentient control Spotify."
 
 
 async def test_an_app_installed_a_moment_ago_needs_no_model(s, pc):
@@ -371,8 +379,9 @@ def test_macos_script_picks_the_right_player(monkeypatch, states, action, expect
         return system.players() if action == "players" else system.media(action)
 
     if isinstance(expected, str):
-        with pytest.raises(ComputerError, match="^" + expected):
+        with pytest.raises(ComputerError, match="^" + expected) as said:
             ask()
+        assert isinstance(said.value, PartlyDone) == ("is paused" in expected)
     else:
         assert (ask(), system._last) == expected
 
