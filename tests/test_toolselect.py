@@ -91,11 +91,14 @@ async def test_a_question_always_comes_with_web_search():
     pick = ToolSelector(o).select
     assert "web_search" not in await pick("Is Python 3.15 out?", model="ollama_chat/qwen3:8b")  # search is turned off
     o.registry.register(plugin("internet_search", "search the internet", "web_search"))
-    for asks in ("Is Python 3.15 out?", "hey sentient, who runs Starbucks", "¿Quién ganó el Mundial?"):
+    for asks in ("Is Python 3.15 out?", "hey sentient, who runs Starbucks", "¿Quién ganó el Mundial?", "Please, who won Wimbledon",
+                 "Tell me who won Wimbledon", "can you find out when the Louvre opens", "why is the rupee falling",
+                 "will it be a leap year", "I wonder how old the pope is", "look up the CEO of Starbucks"):
         assert "web_search" in await pick(asks, model="ollama_chat/qwen3:8b")
     weather = await pick("will it rain tomorrow? check the weather forecast", model="ollama_chat/qwen3:8b")
     assert {"web_search", "weather_current", "weather_forecast"} <= set(weather) and len(weather) <= 8
-    for tells in ("hello there, how are you", "thanks, that is all", "whoever it is, tell them I am out"):
+    for tells in ("hello there, how are you", "thanks, that is all", "whoever it is, tell them I am out",
+                  "can you turn off the lights", "tell me a joke", "please start the washing", "check in for my flight"):
         assert "web_search" not in await pick(tells, model="ollama_chat/qwen3:8b")
 
 

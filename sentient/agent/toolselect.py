@@ -64,7 +64,9 @@ _STOP = {
 # Other ways to say "email" (#623). They count as that word, not as a trigger: a boost would push out another app the
 # same message names ("never delete my emails and never use Slack").
 _ASKS = re.compile(
-    r"\?|^\W*(?:(?:hey|hi|ok|okay|so|and|sentient)\W+)*(?:who|whose|what|when|where|which|how|is|are|was|were|does|do|did|has|have)\b",
+    r"\?|^\W*(?:(?:hey|hi|ok|okay|so|and|sentient|please|just|(?:can|could|would|will)\s+you|do\s+you\s+know|any\s+idea|tell\s+me|"
+    r"let\s+me\s+know|find\s+out|check|i\s+wonder|i(?:\s+want|'d\s+like)\s+to\s+know)\W+)*"
+    r"(?:who|whom|whose|what|when|where|which|why|how|is|are|was|were|does|do|did|has|have|look\s+up|(?:can|will|should)\s+(?!you\b))\b",
     re.IGNORECASE,
 )
 _MAIL = re.compile(r"\b(?:e-?mailed|e-mails?|mailed|inbox|unread|attach(?:ed|ments?)|sent (?:me|us|over))\b")
