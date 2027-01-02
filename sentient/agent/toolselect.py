@@ -59,16 +59,19 @@ _STOP = {
 }
 
 
+# A question, also typed without "?" or an apostrophe ("whats the price of gold"). A request that only starts like one is
+# not ("can you do me a favor", "have the report sent", "when you get a minute"): search would take another tool's place.
+_ASKS = re.compile(
+    r"\?|^\W*(?:(?:hey|hi|hello|ok|okay|so|and|sentient|please|just|(?:can|could|would|will)\s+you|do\s+you\s+know|any\s+idea|"
+    r"tell\s+me|let\s+me\s+know|find\s+out|check|i\s+wonder|i(?:\s+want|'d\s+like)\s+to\s+know)\W+)*"
+    r"(?:(?:who|what|where|how)s?|whens|whom|whose|when(?!\s+(?:i|we|you)\b)|which|why|is|are|was|were|does|did|has|look\s+up|"
+    r"(?:do|have)\s+(?:i|we|they|you|people|any|most|all)|(?:can|will|should)\s+(?!you\b|do\b))\b",
+    re.IGNORECASE,
+)
 # Trigger phrases for capabilities small embedding models match poorly. Keys are tool-name prefixes, so
 # the boost applies to whichever plugin registers those tools.
 # Other ways to say "email" (#623). They count as that word, not as a trigger: a boost would push out another app the
 # same message names ("never delete my emails and never use Slack").
-_ASKS = re.compile(
-    r"\?|^\W*(?:(?:hey|hi|ok|okay|so|and|sentient|please|just|(?:can|could|would|will)\s+you|do\s+you\s+know|any\s+idea|tell\s+me|"
-    r"let\s+me\s+know|find\s+out|check|i\s+wonder|i(?:\s+want|'d\s+like)\s+to\s+know)\W+)*"
-    r"(?:who|whom|whose|what|when|where|which|why|how|is|are|was|were|does|do|did|has|have|look\s+up|(?:can|will|should)\s+(?!you\b))\b",
-    re.IGNORECASE,
-)
 _MAIL = re.compile(r"\b(?:e-?mailed|e-mails?|mailed|inbox|unread|attach(?:ed|ments?)|sent (?:me|us|over))\b")
 TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
     "browser_": (
