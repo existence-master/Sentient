@@ -101,13 +101,9 @@ def _run(args: list[str], script: str = "") -> subprocess.CompletedProcess[str]:
 def _media(action: str, last: str) -> dict[str, Any]:
     done = _run(["/usr/bin/osascript", "-l", "JavaScript", "-", action, last], _MEDIA)
     try:
-        out = json.loads(done.stdout)
+        return json.loads(done.stdout)
     except ValueError as exc:
         raise ComputerError("macOS didn't allow that.") from exc
-    if out["denied"]:
-        why = NOT_ALLOWED.format(app=out["denied"])
-        raise PartlyDone(f"{out['last']} is paused. {why}") if out["done"] else ComputerError(why)
-    return out
 
 
 def _folders() -> list[Path]:
@@ -121,6 +117,9 @@ class MacOS:
     def _ask(self, action: str) -> dict[str, Any]:
         out = _media(action, self._last)
         self._last = out["last"]
+        if out["denied"]:
+            why = NOT_ALLOWED.format(app=out["denied"])
+            raise PartlyDone(f"{out['last']} is paused. {why}") if out["done"] else ComputerError(why)
         return out
 
     def players(self) -> list[Player]:

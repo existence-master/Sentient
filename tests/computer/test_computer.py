@@ -387,6 +387,21 @@ def test_macos_script_picks_the_right_player(monkeypatch, states, action, expect
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+def test_macos_play_continues_what_a_partly_done_pause_stopped(monkeypatch):
+    from sentient.computer import macos
+
+    script = macos._MEDIA.replace("Application(id)", "StandIn(id)")
+    assert "Application(" not in script
+    system = macos.MacOS()
+    monkeypatch.setattr(macos, "_MEDIA", STAND_IN_PLAYERS % json.dumps({"Spotify": "denied", "Music": "playing"}) + script)
+    with pytest.raises(PartlyDone):
+        system.media("pause")
+    # the user allows Spotify, as the answer said
+    monkeypatch.setattr(macos, "_MEDIA", STAND_IN_PLAYERS % json.dumps({"Spotify": "paused", "Music": "paused"}) + script)
+    assert (system.media("play"), system._last) == ((1, 0), "Music")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
 def test_macos_finds_its_own_apps():
     """Reads only: nothing is paused, opened or changed."""
     from sentient.computer import macos
