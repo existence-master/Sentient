@@ -22,7 +22,14 @@ from typing import Any
 import httpx
 
 from sentient.agent import preview as previews
-from sentient.channels.base import Button, Channel, ChannelError, Incoming, humanize_tool
+from sentient.channels.base import (
+    Button,
+    Channel,
+    ChannelError,
+    Incoming,
+    humanize_tool,
+    parse_command,
+)
 from sentient.channels.formatting import html_to_plain, markdown_to_telegram_html, split_markdown
 from sentient.llm.events import ApprovalRequest
 
@@ -34,6 +41,7 @@ API_ENV = "SENTIENT_TWILIO_API"
 SMS_LIMIT = 1600  # the longest text Twilio accepts
 POLL_SECONDS = 5.0
 PAGE_SIZE = 100  # newest first, so new texts are on the first page
+KEEP_SEEN = 500  # ids of texts already read: more than one page, as a text Twilio's list leaves out once comes back
 
 SID_RE = re.compile(r"^AC[0-9a-f]{32}$", re.I)
 AUTH_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$", re.I)
@@ -231,7 +239,7 @@ class SmsChannel(Channel):
                 for message in reversed(new):  # oldest first
                     self.dispatch(message)
                 if new or not cursor:
-                    seen = [m["sid"] for m in inbox]
+                    seen = [*seen, *(m["sid"] for m in reversed(new))][-KEEP_SEEN:]
                     cursor = json.dumps(seen)
                     await self.service.store.set_state(self.id, cursor=cursor)
                 await self.sleep(POLL_SECONDS)
@@ -264,8 +272,13 @@ class SmsChannel(Channel):
         number, text = str(message.get("from") or ""), str(message.get("body") or "").strip()
         if not number or text.upper() in OPT_OUT:
             return
-        if await self.service.store.chat(self.id, number) is None and not PAIR_RE.match(text):
+        if await self.service.store.chat(self.id, number) is None and not (
+            PAIR_RE.match(text) and await self.service.store.code_waiting(self.id)
+        ):
             return  # a stranger: an answer would cost the user money
+        if parse_command(text)[0] == "resume":  # lifting "Stop everything" is for the user, not for a faked text
+            await self.reply(number, "Texts can be faked, so please press Resume in the Sentient app.")
+            return
         if int(message.get("num_media") or 0):
             await self.reply(number, "I can only read text here, so I didn't open what you attached.")
             if not text:
@@ -293,7 +306,7 @@ class SmsChannel(Channel):
     def help_text(self, chat: dict | None) -> str:
         return (
             f"{self.app.config.assistant.name} on SMS. Text me and I'll reply here.\n"
-            "/new - start a fresh chat\n/stop - stop the reply\n/stopall - stop everything\n/resume - start again\n"
+            "/new - start a fresh chat\n/stop - stop the reply\n/stopall - stop everything\n"
             "/model - switch models\n/scope - which memories to use\n"
             "When I need your OK, answer in the Sentient app."
         )
@@ -310,6 +323,7 @@ class SmsChannel(Channel):
         """Options become a numbered list when a text may pick one, else a note to answer in the app."""
         md = md.replace("Tap an option, or reply to this message with your answer.", "Reply with a number or your own answer.")
         md = md.replace("Reply to this message with your answer.", "Reply with your answer.")
+        md = md.replace("Send /resume or press Resume in Sentient.", "Press Resume in the Sentient app to go on.")
         if buttons:
             options = [b for row in buttons for b in row]
             numbered = "\n".join(f"{i}. {b.label}" for i, b in enumerate(options, 1))

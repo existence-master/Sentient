@@ -3594,11 +3594,12 @@ A device ("node") is a phone, a pair of smart glasses, a watch, or the desktop a
   - Every 5 s the engine asks for texts received since yesterday (the newest 100). The ones already read are kept as the
     channel's `cursor`. Texts from before the number was first connected are never answered; ones that came while
     Sentient was off or disconnected are, if they are at most about a day old. Failures wait 5 s doubling to 60 s.
-  - Texts from phones that aren't paired get no answer, not even a refusal, since each costs money. Only `/pair <code>` does.
+  - Texts from phones that aren't paired get no answer, not even a refusal, since each costs money. Only `/pair <code>`
+    does, while a code is waiting.
   - **A text never approves anything**, because its sender can be faked. Approval requests, plans, suggestions and rule
     proposals arrive without options and say to answer in the app. Every SMS chat is marked as having read outside
     content ("text messages", section 10) before each reply, so sending asks again whatever "Always allow" or a rule says,
-    and `/trust` doesn't clear it. There is no undo window.
+    and `/trust` doesn't clear it. There is no undo window. `/stopall` works by text, `/resume` only in the app.
   - The next text after a task's question answers it: a number picks an option, anything else is the answer. `/model`
     lists setups by number (`/model 2`).
   - Replies are plain text, at most 1600 characters each, sent whole. Attachments are not read. `STOP` and the other

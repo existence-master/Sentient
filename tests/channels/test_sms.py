@@ -140,12 +140,46 @@ async def test_connect_checks_the_account_and_keeps_the_keys_in_the_keychain(app
 async def test_only_paired_phones_are_answered(phone, llm):
     await phone.say("hello", STRANGER)
     await phone.say("/help", STRANGER)
+    await phone.say("/pair 123456", STRANGER)  # no code is waiting, so nobody is guessing one
     assert phone.api.sent == [] and llm.calls == []
     await phone.pair()
     assert "Paired!" in phone.api.texts()[-1]
     llm.replies = ["It is noon."]
     await phone.say("what time is it")
     assert phone.api.sent[-1] == {"To": PHONE, "From": NUMBER, "Body": "It is noon.", "SmartEncoded": "true"}
+
+
+async def test_a_text_can_stop_everything_but_not_start_it_again(phone):
+    await phone.pair()
+    await phone.say("/stopall")
+    assert phone.app.stopped and "Press Resume in the Sentient app" in phone.api.texts()[-1]
+    await phone.say("/resume")
+    assert phone.app.stopped and "press Resume in the Sentient app" in phone.api.texts()[-1]
+    assert "/resume" not in "".join(phone.api.texts())
+
+
+async def test_a_text_the_list_leaves_out_once_isnt_read_twice(phone):
+    got: list[str] = []
+    phone.ch.dispatch = lambda m: got.append(m["body"])
+    rounds = 0
+
+    async def between(_seconds: float) -> None:
+        nonlocal rounds, left_out
+        rounds += 1
+        if rounds == 1:
+            left_out = phone.api.text("open the garage")
+        elif rounds == 2:
+            phone.api.inbox.remove(left_out)
+            phone.api.text("thanks")
+        elif rounds == 3:
+            phone.api.inbox.append(left_out)
+        elif rounds == 5:
+            phone.api.queue = [failed(401, 20003, "Authenticate")]
+
+    left_out: dict = {}
+    phone.ch.sleep = between
+    await asyncio.wait_for(phone.ch.run(), 30)
+    assert got == ["open the garage", "thanks"]
 
 
 async def test_replies_are_plain_text_in_pieces_twilio_accepts(phone, llm):
