@@ -114,6 +114,13 @@ CAPABILITY_RULES: tuple[tuple[str, str], ...] = (
         "tool many times (scripts can call your tools). Do not use it for something one tool call already does.",
     ),
     (
+        "web_search",
+        "- What you learned in training is old. When the answer may have changed since (who won or happened last, who holds "
+        "a post, the newest version, prices, opening hours), call web_search first, without asking. Answer at once "
+        "what never changes (a capital, who wrote a book, a sum). If the search finds nothing, answer from memory and say "
+        "that it may be out of date.",
+    ),
+    (
         "document_create",
         "- When the user asks for a document, spreadsheet, slides or a PDF, make the finished file with document_create "
         "(not code), then name the file in your reply. Don't repeat its content.",

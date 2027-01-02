@@ -85,6 +85,20 @@ async def test_small_talk_offers_only_core_tools():
     assert names == list(ALWAYS_TOOLS)
 
 
+async def test_a_question_always_comes_with_web_search():
+    """Whether an answer may be out of date is for the model to tell, so it needs the tool (#695)."""
+    o = owner(budget_local=8)
+    pick = ToolSelector(o).select
+    assert "web_search" not in await pick("Is Python 3.15 out?", model="ollama_chat/qwen3:8b")  # search is turned off
+    o.registry.register(plugin("internet_search", "search the internet", "web_search"))
+    for asks in ("Is Python 3.15 out?", "hey sentient, who runs Starbucks", "¿Quién ganó el Mundial?"):
+        assert "web_search" in await pick(asks, model="ollama_chat/qwen3:8b")
+    weather = await pick("will it rain tomorrow? check the weather forecast", model="ollama_chat/qwen3:8b")
+    assert {"web_search", "weather_current", "weather_forecast"} <= set(weather) and len(weather) <= 8
+    for tells in ("hello there, how are you", "thanks, that is all", "whoever it is, tell them I am out"):
+        assert "web_search" not in await pick(tells, model="ollama_chat/qwen3:8b")
+
+
 # ---------------------------------------------------------------------------- large MCP servers
 COMPOSIO = {
     "COMPOSIO_SEARCH_TOOLS": "Discover the right tools across 500+ apps for a use case before executing them.",

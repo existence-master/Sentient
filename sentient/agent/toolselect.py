@@ -6,7 +6,7 @@ solved this with an extra LLM call per turn (the "Stage 1" router). v3 does it
 without an LLM call:
 
 - a few core tools are always offered (clock, memory recall/remember, skills,
-  task delegation);
+  task delegation), and web search with every question;
 - every other visible plugin is scored against the user's message by embedding
   similarity to its description and selection hint, plus a keyword boost;
 - plugins used recently in the same conversation stay available;
@@ -45,6 +45,8 @@ ALWAYS_TOOLS = (
 # Offered on every turn too, but only while their app is visible: folder_search exists once the user added folders
 # (#176), and their notes may answer anything.
 ALWAYS_WHEN_AVAILABLE = ("folder_search",)
+# Offered with every question: its answer may have changed since the model was trained, and only the model can tell (#695).
+SEARCH_TOOL = "web_search"
 # Offered with any tool that reads outside content (email, the web, messages): the tool-less reader that returns only
 # the fields asked for (#144, ADR 0031).
 READER_TOOL = "read_with_reader"
@@ -61,6 +63,10 @@ _STOP = {
 # the boost applies to whichever plugin registers those tools.
 # Other ways to say "email" (#623). They count as that word, not as a trigger: a boost would push out another app the
 # same message names ("never delete my emails and never use Slack").
+_ASKS = re.compile(
+    r"\?|^\W*(?:(?:hey|hi|ok|okay|so|and|sentient)\W+)*(?:who|whose|what|when|where|which|how|is|are|was|were|does|do|did|has|have)\b",
+    re.IGNORECASE,
+)
 _MAIL = re.compile(r"\b(?:e-?mailed|e-mails?|mailed|inbox|unread|attach(?:ed|ments?)|sent (?:me|us|over))\b")
 TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
     "browser_": (
@@ -324,6 +330,8 @@ class ToolSelector:
         chosen += [n for n in last if n not in chosen][: room // 2 if named - going_on else room]
         # after the tools the user named, so those always fit first
         chosen += [n for n in ALWAYS_WHEN_AVAILABLE if n in visible_names and n not in chosen and len(chosen) < budget]
+        if SEARCH_TOOL in visible_names and SEARCH_TOOL not in chosen and len(chosen) < budget and _ASKS.search(text):
+            chosen.append(SEARCH_TOOL)
         scores: dict[str, float] = {}
         triggered: set[str] = set()
         for p in plugins:
