@@ -3606,6 +3606,8 @@ export interface Reminder {
   snoozed_from?: string | null
   /** How a reminder or an alarm repeats (#706); null for one that goes off once. */
   repeat?: ReminderRepeat | null
+  /** Where outside content came from when the model wrote it in a chat that had read some ("Gmail"), else ''. */
+  outside?: string
 }
 
 /** The user's own clock times; `days` for a week, `day` for a month or a year, `month` (1 to 12) for a year. */

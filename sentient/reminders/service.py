@@ -73,7 +73,7 @@ def _row(r: Any) -> dict:
         "channel": r["channel"], "language": r["language"], "source": r["source"], "created_at": r["created_at"],
         "fired_at": r["fired_at"], "cancelled_at": r["cancelled_at"], "notification_id": r["notification_id"],
         "stopped_at": r["stopped_at"], "snoozed_from": r["snoozed_from"],
-        "repeat": _repeat(r["repeat"]),
+        "repeat": _repeat(r["repeat"]), "outside": r["outside"] or "",
     }
 
 
@@ -129,7 +129,7 @@ class ReminderService(Service):
         self, kind: str, fire_at: datetime, *, message: str = "", connector: str = "", label: str = "",
         duration_s: float | None = None, session_id: str | None = None, channel: str | None = None,
         language: str = "en", source: str = "chat", snoozed_from: str | None = None,
-        repeat: dict | None = None,
+        repeat: dict | None = None, outside: str = "",
     ) -> dict:
         if kind not in KINDS:
             raise ReminderError("A reminder is a timer, a reminder or an alarm.")
@@ -151,14 +151,14 @@ class ReminderService(Service):
             "fire_at": fire_at.astimezone(UTC).isoformat(), "status": "scheduled", "session_id": session_id,
             "channel": channel, "language": language or "en", "source": source, "created_at": now_iso(),
             "fired_at": None, "cancelled_at": None, "notification_id": None, "stopped_at": None,
-            "snoozed_from": snoozed_from, "repeat": repeat or None,
+            "snoozed_from": snoozed_from, "repeat": repeat or None, "outside": outside,
         }
         await self.app.store.execute(
             "INSERT INTO reminders(id, kind, message, connector, label, duration_s, fire_at, status, session_id, channel,"
-            " language, source, created_at, snoozed_from, repeat) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " language, source, created_at, snoozed_from, repeat, outside) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (item["id"], kind, item["message"], connector, item["label"], duration_s, item["fire_at"], "scheduled",
              session_id, channel, item["language"], source, item["created_at"], snoozed_from,
-             json.dumps(repeat) if repeat else None),
+             json.dumps(repeat) if repeat else None, outside),
         )
         log.info("%s %s set for %s (%s, from %s)", kind, item["id"][:8], item["fire_at"], source, channel or "?")
         self._changed(item)
@@ -233,7 +233,7 @@ class ReminderService(Service):
                 new = await self.add(
                     "alarm", now + timedelta(seconds=seconds), label=item["label"], duration_s=seconds,
                     session_id=item["session_id"], channel=item["channel"], language=item["language"], source=source,
-                    snoozed_from=item["id"],
+                    snoozed_from=item["id"], outside=item["outside"],
                 )
             except Exception:  # no new alarm: it keeps ringing rather than being silently lost
                 await self.app.store.execute("UPDATE reminders SET stopped_at = NULL WHERE id = ?", (item["id"],))
@@ -306,8 +306,8 @@ class ReminderService(Service):
         nxt = _next_id(item["id"])
         cur = await self.app.store.execute(
             "INSERT OR IGNORE INTO reminders(id, kind, message, connector, label, duration_s, fire_at, status, session_id,"
-            " channel, language, source, created_at, repeat) SELECT ?, kind, message, connector, label, NULL, ?,"
-            " 'scheduled', session_id, channel, language, source, created_at, repeat FROM reminders"
+            " channel, language, source, created_at, repeat, outside) SELECT ?, kind, message, connector, label, NULL, ?,"
+            " 'scheduled', session_id, channel, language, source, created_at, repeat, outside FROM reminders"
             " WHERE id = ? AND status = 'scheduled'",
             (nxt, fire_at.isoformat(), item["id"]),
         )

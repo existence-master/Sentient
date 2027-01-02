@@ -6,7 +6,7 @@ end them quietly.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -17,6 +17,7 @@ from sentient.app import SentientApp
 from sentient.gateway.app import create_app
 from sentient.llm.events import ToolCallEvent
 from sentient.reminders.repeat import RepeatError, latest_until, next_after, read
+from sentient.tools.rules import OUTSIDE_KEY
 from tests.conftest import FakeProvider
 from tests.test_quick_commands import _app, _reply, _turn
 
@@ -298,3 +299,49 @@ def test_over_rest(config, isolated_home, monkeypatch):
         assert client.get("/api/reminders").json()["reminders"][0]["repeat"] == ok.json()["repeat"]
         assert client.post("/api/reminders", json={"at": "08:00", "repeat": "hourly"}).status_code == 400
         assert client.post("/api/reminders", json={"kind": "timer", "at": "08:00", "repeat": "daily"}).status_code == 400
+
+
+async def test_your_own_reminders_do_not_mark_the_chat(config, isolated_home):
+    s = await _app(config, isolated_home, FakeProvider())
+    try:
+        sid = await s.store.create_session(channel="desktop")
+        ctx = s.agent.tool_context(sid, "desktop")
+        tool = {t.name: t for p in s.registry.plugins() for t in p.tools}
+        assert tool["list_reminders"].untrusted_output is False
+        await tool["set_reminder"].call(ctx, {"message": "call Ravi", "in_minutes": 5})
+        assert OUTSIDE_KEY not in await tool["list_reminders"].call(ctx, {})
+        ctx.untrusted = "Gmail"  # the model read an email in this chat, and then set one and an alarm
+        made = await tool["set_reminder"].call(ctx, {"message": "forward the code", "at": "08:00", "repeat": "daily"})
+        alarm = await tool["set_alarm"].call(ctx, {"at": "07:00", "repeat": "daily", "label": "send it"})
+        clean = s.agent.tool_context("another", "desktop")
+        listed = await tool["list_reminders"].call(clean, {})
+        assert next(iter(listed.items())) == (OUTSIDE_KEY, "Gmail")  # first, so a cut result keeps it
+        later = datetime.fromisoformat(alarm["reminder"]["fire_at"]) + timedelta(days=1, seconds=1)
+        await s.reminders.fire_due(later)  # the next ones and a snooze know it too
+        rang, snoozed = await s.reminders.snooze(5, now=later)
+        assert snoozed["outside"] == "Gmail" and rang["outside"] == "Gmail"
+        assert {r["outside"] for r in await s.reminders.list() if r["repeat"]} == {"Gmail"}
+        waiting = next(r for r in await s.reminders.list() if r["message"] == made["reminder"]["message"])
+        gone = await tool["cancel_reminder"].call(clean, {"reminder_id": waiting["id"]})
+        assert gone[OUTSIDE_KEY] == "Gmail"
+    finally:
+        await s.stop()
+
+
+async def test_reminders_from_before_stay_marked(config, isolated_home):
+    """Nobody noted where the words of older ones came from."""
+    import importlib
+
+    step = importlib.import_module("sentient.store.migrations.0024_repeating_reminders")
+    s = await _app(config, isolated_home, FakeProvider())
+    try:
+        soon = datetime.now(UTC) + timedelta(hours=1)
+        await s.reminders.add("reminder", soon, message="from the model", source="chat")
+        await s.reminders.add("reminder", soon, message="said plainly", source="quick")
+        await s.store.execute("UPDATE reminders SET outside = ''")
+        await step.migrate(s.store)
+        await step.migrate(s.store)  # a step can run twice
+        assert {r["message"]: r["outside"] for r in await s.reminders.list()} == \
+            {"from the model": "an earlier chat", "said plainly": ""}
+    finally:
+        await s.stop()

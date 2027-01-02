@@ -4489,7 +4489,7 @@ off with `chat.quick_commands`.
 **Timers, reminders and alarms** (`sentient/reminders/`, table `reminders`). **Reminder**
 `{id, kind: "timer"|"reminder"|"alarm", message, connector: ""|"to"|"about"|"that", label, duration_s, fire_at, status:
 "scheduled"|"fired"|"cancelled", session_id, channel, language, source: "quick"|"chat"|"api", created_at, fired_at,
-cancelled_at, notification_id, stopped_at, snoozed_from, repeat}`. `fire_at` is UTC; a clock time is read in the user's timezone
+cancelled_at, notification_id, stopped_at, snoozed_from, repeat, outside}`. `fire_at` is UTC; a clock time is read in the user's timezone
 (`assistant.timezone`). `duration_s` is a timer's length or a reminder's "in 20 minutes". `session_id` is the chat it
 was set in (null in an incognito chat). A timer runs 1 second to 24 hours; a reminder or alarm can be up to a year
 ahead. An alarm has no `message`; its `label` names it ("gym"). `stopped_at` is when a ringing alarm was stopped or
@@ -4534,7 +4534,9 @@ ones are forgotten after 30 days.
 - `set_alarm(at = "", in_minutes = 0, label = "", repeat = "")` (risk `write`, #359) → `{status, reminder}`. `at` and `repeat` as for
   `set_reminder`.
 - `list_reminders(kind = "any")` (risk `read`; `kind` "timer", "reminder", "alarm" or "any") → `{status, reminders}`,
-  soonest first.
+  soonest first. Your own reminders are not outside content: only a result with one the model wrote in a chat that had
+  read outside content (`outside` names where from, like "Gmail", else `""`) marks the chat (ADR 0018). The same goes
+  for the tools below.
 - `cancel_reminder(reminder_id)` (risk `write`) → `{status, reminder}`.
 - `stop_alarm()` (risk `write`, #390) → `{status, stopped: [Reminder]}`: stops every ringing alarm. `{error: "No Sentient
   alarm is ringing right now."}` when none is (the model may then think of a house alarm, #175).

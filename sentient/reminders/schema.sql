@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS reminders (
     notification_id TEXT,
     stopped_at    TEXT,                               -- an alarm: when it was stopped or snoozed while ringing (#390)
     snoozed_from  TEXT,                               -- an alarm set by a snooze: the id of the alarm that was ringing
-    repeat        TEXT                                -- how it repeats, as JSON (reminders/repeat.py), else NULL (#706)
+    repeat        TEXT,                               -- how it repeats, as JSON (reminders/repeat.py), else NULL (#706)
+    outside       TEXT NOT NULL DEFAULT ''            -- where outside content came from when the model wrote it ("Gmail"), else ''
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_status ON reminders(status, fire_at);

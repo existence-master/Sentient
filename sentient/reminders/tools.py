@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
+from sentient.tools.rules import OUTSIDE_KEY
 
 
 def _service(ctx: ToolContext) -> Any:
@@ -25,7 +26,14 @@ def _where(ctx: ToolContext) -> dict:
         "channel": ctx.channel,
         "language": str(ctx.extra.get("quick_language") or getattr(ctx.config.assistant, "language", "en") or "en"),
         "source": "quick" if quick else "chat",
+        "outside": "" if quick else ctx.untrusted,  # the model may have taken the words from there (ADR 0018)
     }
+
+
+def _marked(out: dict, items: list[dict]) -> dict:
+    """``out``, marked as outside content when it repeats the words of a reminder that came from there (ADR 0018)."""
+    source = next((i["outside"] for i in items if i.get("outside")), "")
+    return {OUTSIDE_KEY: source, **out} if source else out
 
 
 def _local_tz(ctx: ToolContext):
@@ -135,7 +143,8 @@ async def set_alarm(ctx: ToolContext, at: str = "", in_minutes: float = 0, label
     return {"status": "success", "reminder": _shown(item, ctx)}
 
 
-@tool("list_reminders", risk=Risk.read)
+# the user's own reminders are not outside content; what a chat with outside content wrote into one is, per result
+@tool("list_reminders", risk=Risk.read, untrusted_output=False)
 async def list_reminders(ctx: ToolContext, kind: str = "any") -> dict:
     """The timers, reminders and alarms that have not gone off yet, soonest first, with the time left; `repeats` says how
     a repeating one repeats.
@@ -144,7 +153,7 @@ async def list_reminders(ctx: ToolContext, kind: str = "any") -> dict:
     if svc is None:
         return {"error": "Reminders are not available right now."}
     items = await svc.list("scheduled", kind=kind if kind in {"timer", "reminder", "alarm"} else None)
-    return {"status": "success", "reminders": [_shown(i, ctx) for i in items]}
+    return _marked({"status": "success", "reminders": [_shown(i, ctx) for i in items]}, items)
 
 
 @tool("cancel_reminder", risk=Risk.write, internal=True)
@@ -158,7 +167,7 @@ async def cancel_reminder(ctx: ToolContext, reminder_id: str) -> dict:
         return {"error": f"There is no timer, reminder or alarm with id {reminder_id}."}
     if not changed:
         return {"error": "It already went off." if item["status"] == "fired" else "It was already cancelled."}
-    return {"status": "success", "reminder": _shown(item, ctx)}
+    return _marked({"status": "success", "reminder": _shown(item, ctx)}, [item])
 
 
 @tool("stop_alarm", risk=Risk.write, internal=True)
@@ -174,7 +183,7 @@ async def stop_alarm(ctx: ToolContext, label: str = "") -> dict:
     stopped = [item for r in ringing for item in await svc.stop(r["id"])]
     if not stopped:
         return {"error": f"No Sentient alarm{f' called {label}' if wanted else ''} is ringing right now."}
-    return {"status": "success", "stopped": [_shown(i, ctx) for i in stopped]}
+    return _marked({"status": "success", "stopped": [_shown(i, ctx) for i in stopped]}, stopped)
 
 
 @tool("snooze_alarm", risk=Risk.write, internal=True)
@@ -194,7 +203,7 @@ async def snooze_alarm(ctx: ToolContext, minutes: float = 0) -> dict:
     if done is None:
         return {"error": "No Sentient alarm is ringing right now."}
     rang, new = done
-    return {"status": "success", "stopped": _shown(rang, ctx), "reminder": _shown(new, ctx)}
+    return _marked({"status": "success", "stopped": _shown(rang, ctx), "reminder": _shown(new, ctx)}, [rang])
 
 
 class RemindersPlugin(ToolPlugin):

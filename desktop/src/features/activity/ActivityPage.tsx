@@ -423,7 +423,7 @@ function CancelButton({ item, compact }: { item: TimelineItem; compact?: boolean
           setBusy(true)
           try {
             await api.timeline.cancel(item.id)
-            toast.success('Cancelled', { description: item.title })
+            toast.success(item.undo?.label === 'Turn off' ? 'Turned off' : 'Cancelled', { description: item.title })
             void qc.invalidateQueries({ queryKey: qk.timeline.all })
           } catch (err) {
             toast.error("Couldn't cancel it", { description: errorMessage(err) })
