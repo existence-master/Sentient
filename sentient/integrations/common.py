@@ -30,12 +30,16 @@ def load_secret_json(name: str) -> dict | None:
         return None
     try:
         data = json.loads(raw)
-        return data if isinstance(data, dict) else None
     except json.JSONDecodeError:
         return None
+    if not isinstance(data, dict):
+        return None
+    _secrets.remember_fields(data)
+    return data
 
 
 def store_secret_json(name: str, data: dict) -> bool:
+    _secrets.remember_fields(data)
     return _secrets.set_secret(name, json.dumps(data))
 
 
