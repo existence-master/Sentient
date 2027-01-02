@@ -37,7 +37,7 @@ VERIFY_TIMEOUT_S = 15.0
 MAX_DETAIL = 300
 
 # tools that hand work to a helper with tools of its own
-_HELPERS = frozenset({"delegate_task", "delegate_tasks"})
+_HELPERS = frozenset({"delegate_task", "delegate_tasks", "coordinate_goal"})
 OTHER = "other"  # the kind of a recorded call that may have done an action no tracked tool did
 
 # kind: (what it tries to do, what it says it did, short label once checked)
