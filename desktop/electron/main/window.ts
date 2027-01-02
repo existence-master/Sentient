@@ -1,6 +1,9 @@
 import { BrowserWindow, nativeTheme, screen, shell } from 'electron'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import windowIcon from '../../resources/icon.png?asset'
+import { canOpenExternalUrl } from './context-menu-logic'
+import { installContextMenu } from './contextMenu'
 import { resolvedTheme, shellState, THEME_BG, THEME_TITLEBAR } from './prefs'
 
 export const TITLEBAR_HEIGHT = 40
@@ -97,13 +100,13 @@ export function createMainWindow(opts: CreateWindowOptions): BrowserWindow {
 
   // Links open in the system browser; the app never navigates away from itself.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^(https?:|mailto:)/i.test(url)) void shell.openExternal(url)
+    if (canOpenExternalUrl(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   win.webContents.on('will-navigate', (event, url) => {
     if (isInternalUrl(url)) return
     event.preventDefault()
-    if (/^(https?:|mailto:)/i.test(url)) void shell.openExternal(url)
+    if (canOpenExternalUrl(url)) void shell.openExternal(url)
   })
   // A card (docs/API.md section 26) stays on its own page: an address it went to could carry what it knows.
   win.webContents.on('will-frame-navigate', (event) => {
@@ -112,6 +115,8 @@ export function createMainWindow(opts: CreateWindowOptions): BrowserWindow {
   win.webContents.on('will-attach-webview', (event) => event.preventDefault())
 
   const hash = opts.route.startsWith('/') ? opts.route : `/${opts.route}`
+  const appURL = process.env.ELECTRON_RENDERER_URL || pathToFileURL(join(__dirname, '../renderer/index.html')).href
+  installContextMenu(win, appURL)
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}#${hash}`)
   } else {
