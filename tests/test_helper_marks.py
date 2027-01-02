@@ -139,6 +139,19 @@ async def test_a_helper_that_read_nothing_from_others_leaves_the_chat_clean(star
         await s.stop()
 
 
+async def test_a_helper_that_only_saw_the_clock_takes_nothing_from_a_marked_chat(start):
+    llm = Scripted(helper={"time": [[tool_call("current_datetime")], "It is noon."]})
+    llm.gate.set()
+    s = await start(llm)
+    try:
+        sid = await s.store.create_session(channel="cli")
+        await s.agent.mark_helper_read(sid)
+        await s.subagents.delegate("Find the time", session_id=sid, background=True)
+        assert not (await report(s, sid)).get("name")
+    finally:
+        await s.stop()
+
+
 async def test_a_helper_that_waits_for_its_answer_marks_as_before(start):
     llm = Scripted(helper={"Look at": list(READS)},
                    replies=[[tool_call("delegate_task", goal="Look at my mail")], "Done."])
@@ -265,6 +278,11 @@ async def test_these_rows_take_no_place_in_what_the_model_reads(start, config):
             await s.agent.mark_helper_read(sid)
         await turn(s, sid, "what is she called?")
         assert "Miso" in json.dumps(s.llm.calls, default=str)
+        # nor do they make the record look cut short: a claim nothing backs is still corrected for sure
+        s.llm.replies = ["I added the event to your calendar."]
+        await turn(s, sid, "put lunch in my calendar")
+        said = (await s.store.recent_messages(sid, 1, events=False))[-1]["content"]
+        assert "Correction: I didn't" in said, said
     finally:
         await s.stop()
 

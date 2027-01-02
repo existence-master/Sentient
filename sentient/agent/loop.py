@@ -132,6 +132,7 @@ from sentient.tools.rules import (
     HELPERS_SOURCE,
     IF_ASKED,
     NEVER,
+    NEVER_READ_FILES,
     OPENS_HOME,
     OTHER_ROLE,
     PURCHASE_LABEL,
@@ -1047,11 +1048,11 @@ class Agent:
         turns that left the history window but are not in the summary yet (#576)."""
         kept, rest = chat_summary.split(session.get("context_summary"))
         window = self.config.chat.history_window
-        if session.get("id") and await self.store.count_messages(session["id"]) > window:
+        if session.get("id") and await self.store.count_messages(session["id"], events=False) > window:
             rows = await self._unfolded(session["id"], session.get("context_upto") or "")
             # the window counts tool messages too, so it can start later than the last ``window`` rows here
             recent = await self.store.fetchall(
-                "SELECT rowid FROM messages WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                "SELECT rowid FROM messages WHERE session_id = ? AND role != 'event' ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (session["id"], window),
             )
             shown = {r["rowid"] for r in recent}
@@ -2104,7 +2105,7 @@ class Agent:
                 ctx.untrusted = saved  # a saved result or a download read back counts like the tool that brought it (#336)
             elif clipped := result_outside_source(res):  # an error too: "no such list" names the lists there are (#690)
                 ctx.untrusted = clipped  # a web page clipped into the user's notes (ADR 0025)
-            elif ctx.session_id:  # a background helper saved a file since this turn began, and this may be it (#666)
+            elif ctx.session_id and p.tool.plugin not in NEVER_READ_FILES:  # a helper may have saved this file since (#666)
                 ctx.untrusted = await self.chat_mark(ctx.session_id)
         if p.tool is not None and rule_levels.is_handed_off(res):
             result.handed_off.append(res)  # handed to the user, at planning or right before it ran (#140)
@@ -2442,7 +2443,7 @@ class Agent:
             result.action_call_history.extend(action_call_history(history, self.registry))
             # the history window may not reach the session's first message: a missing record is then "unsure",
             # never proof the action never happened (#492 review)
-            result.action_history_complete = await self.store.count_messages(session_id) <= len(history)
+            result.action_history_complete = await self.store.count_messages(session_id, events=False) <= len(history)
 
             # Replace the just-stored user message with the rich version (attachments inlined).
             # Keep the stored user message unchanged. Add the current time to the
@@ -3264,7 +3265,7 @@ class Agent:
         still to come (#576): what was said, without tool calls and their results. Bounded, so a model that keeps
         failing can't fill a small context; what is left out is still stored and waits for the next summary."""
         # without the message this turn just stored: it can't have been summarised yet
-        if not self._summary_due(await self.store.count_messages(session_id) - 1):
+        if not self._summary_due(await self.store.count_messages(session_id, events=False) - 1):
             return []
         shown = {r["id"] for r in recent}
         rows = await self._unfolded(session_id, (session or {}).get("context_upto") or "")
@@ -3287,7 +3288,7 @@ class Agent:
             return
         self._compressing.add(session_id)
         try:
-            if not self._summary_due(await self.store.count_messages(session_id)):
+            if not self._summary_due(await self.store.count_messages(session_id, events=False)):
                 return
             session = await self.store.get_session(session_id)
             upto = (session or {}).get("context_upto") or ""

@@ -382,8 +382,10 @@ class Store:
         row = await self.fetchone("SELECT * FROM sessions WHERE id = ?", (session_id,))
         return dict(row) if row else None
 
-    async def count_messages(self, session_id: str) -> int:
-        row = await self.fetchone("SELECT COUNT(*) AS n FROM messages WHERE session_id = ?", (session_id,))
+    async def count_messages(self, session_id: str, *, events: bool = True) -> int:
+        """How many there are; ``events`` as in ``recent_messages``, so the two can be compared."""
+        row = await self.fetchone(
+            f"SELECT COUNT(*) AS n FROM messages WHERE session_id = ?{'' if events else " AND role != 'event'"}", (session_id,))
         return int(row["n"]) if row else 0
 
     async def search_messages(self, query: str, limit: int = 10) -> list[dict]:

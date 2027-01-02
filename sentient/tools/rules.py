@@ -213,6 +213,12 @@ TRUSTED_PLUGINS = frozenset({
 })
 
 
+# ... and of those, the apps whose results never hold a file's text, so never one a background helper saved (#666).
+NEVER_READ_FILES = frozenset({
+    "time", "weather", "currency", "charts", "reminders", "lists", "memory", "tasks", "task_questions", "task_notepad",
+})
+
+
 def brings_untrusted(tool: Tool) -> bool:
     """True when ``tool``'s result can carry content someone else wrote (an email, a web page, a message).
 
