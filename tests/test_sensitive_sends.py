@@ -73,6 +73,7 @@ async def start(config, isolated_home):
     config.chat.tool_selection = "all"  # the apps below are always offered, however many tools Sentient has
     config.tools.approvals.mode = "off"
     config.tools.approvals.undo_seconds = 0
+    config.chat.tool_selection = "all"  # offer the apps below however many tools are built in
     config.tools.approvals.rules = {"mail": "allow", "chatapp": "allow", "cal": "allow", "mcp_desk": "allow"}
     apps: list[SentientApp] = []
 

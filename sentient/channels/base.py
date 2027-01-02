@@ -60,6 +60,7 @@ ACTIVITY = {
     "maps": "Looking at the map",
     "news": "Checking the news",
     "charts": "Making a chart",
+    "currency": "Checking exchange rates",
     "files": "Working with files",
     "memory": "Checking my memory",
     "folders": "Looking in your notes",
