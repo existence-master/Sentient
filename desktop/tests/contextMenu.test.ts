@@ -117,6 +117,35 @@ test('only the exact application document is eligible, including hash routing', 
   }
 })
 
+test('packaged URLs compare the same decoded file path despite Electron loadFile encoding', () => {
+  for (const root of ['file:///Applications', 'file:///C:/Program%20Files']) {
+    for (const page of ['index.html', 'ask.html']) {
+      const expected = `${root}/Sentient%20%5Btest%5D%20%7C%20%7E/resources/app.asar/out/renderer/${page}`
+      const actual = `${root}/Sentient%20[test]%20|%20~/resources/app.asar/out/renderer/${page}`
+      assert.equal(isAppDocumentUrl(`${actual}#/chat`, expected), true)
+      assert.deepEqual(labels(input({ frameURL: actual, isEditable: true }), expected), editing)
+    }
+  }
+})
+
+test('file path comparison does not admit another document, query, host or malformed escape', () => {
+  const expected = 'file:///opt/Sentient%20%5Btest%5D/out/renderer/index.html'
+  const actual = 'file:///opt/Sentient%20[test]/out/renderer/index.html'
+  for (const url of [
+    actual + '?extra=true', actual + '?', actual + '.evil', actual.replace('index.html', 'ask.html'),
+    actual.replace('file:///', 'file://other-host/'), actual.replace('/out/', '%2Fout/'),
+    actual.replace('/out/', '%5Cout/'), actual.replace('[test]', '%255Btest%255D'),
+    actual.replace('[test]', '%ZZ'), actual.replace('[test]', '%00'),
+    actual.replace('file:///', 'https://example.test/')
+  ]) {
+    assert.equal(isAppDocumentUrl(url, expected), false, url)
+    assert.deepEqual(labels(input({ frameURL: url, isEditable: true }), expected), [], url)
+  }
+  for (const malformed of [actual + '?', actual.replace('[test]', '%ZZ'), actual.replace('/out/', '%5Cout/'), actual.replace('[test]', '%00')]) {
+    assert.equal(isAppDocumentUrl(malformed, malformed), false, malformed)
+  }
+})
+
 test('Ask has the same menu on its own exact document, not on a child or main-window URL', () => {
   assert.deepEqual(labels(input({ frameURL: ask, isEditable: true }), ask), editing)
   assert.deepEqual(labels(input({ frameURL: main, isEditable: true }), ask), [])

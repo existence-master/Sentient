@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url'
+
 /** The context menu's decisions are plain data, so they can be checked without Electron. */
 type EditCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'pasteAndMatchStyle' | 'selectAll'
 
@@ -40,6 +42,15 @@ export function isAppDocumentUrl(frameURL: string, appURL: string): boolean {
     const expected = new URL(appURL)
     frame.hash = ''
     expected.hash = ''
+    if (frame.protocol === 'file:' && expected.protocol === 'file:') {
+      // loadFile and pathToFileURL can spell the same packaged path differently (e.g. [ and %5B).
+      // Match the host exactly, reject queries/encoded path separators and compare decoded paths without resolving them.
+      if (frame.host !== expected.host || frame.href.includes('?') || expected.href.includes('?')) return false
+      if (/%(?:2f|5c|00)/i.test(frame.pathname) || /%(?:2f|5c|00)/i.test(expected.pathname)) return false
+      // Decode local URL paths consistently on every platform; nonempty hosts represent Windows UNC paths.
+      const options = { windows: expected.hostname !== '' }
+      return fileURLToPath(frame, options) === fileURLToPath(expected, options)
+    }
     return frame.href === expected.href
   } catch {
     return false

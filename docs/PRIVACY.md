@@ -4,16 +4,31 @@ Sentient is built so that your assistant's data stays yours. There is no Sentien
 
 ## What stays on your computer
 
-Everything Sentient keeps lives in `~/.sentient` on your own disk: chats, memories and what Sentient believes about
-you, tasks and their results, skills, files it creates, and settings. Keys and tokens are kept in your operating
-system's keychain, not in that folder. **Sentient itself sends no analytics or telemetry.**
+The engine keeps chats, memories and what Sentient believes about you, tasks and their results, skills, files it
+creates, and settings in `~/.sentient` on your own disk (or the folder set by `SENTIENT_HOME`). The desktop app
+also keeps its window state (`shell-state.json`), browser storage and spell-check data in its own user-data folder.
+For the installed app, this is normally `%APPDATA%/Sentient` on Windows, `~/Library/Application Support/Sentient`
+on macOS, and `~/.config/Sentient` on Linux (or under `$XDG_CONFIG_HOME` if set). Keys and tokens are kept in your
+operating system's keychain. **Sentient itself sends no analytics or telemetry.**
 
 On Windows and Linux, Electron may download spell-check dictionaries for your preferred languages from the
 Chromium dictionary service. Spell checking runs on your computer; choosing **Add to dictionary** saves the word
-in a local custom dictionary (on Windows and macOS also in the operating system’s dictionary).
+in the desktop app's custom dictionary and, on Windows and macOS, also in the operating system's dictionary.
 
-To erase everything, quit Sentient and delete `~/.sentient`. Remove saved keys from your system keychain under the
-service name `sentient`.
+To erase Sentient's local data, quit Sentient completely, delete its engine data folder and desktop user-data
+folder, and remove saved keys from your system keychain under the service name `sentient`. To clear only the
+app's learned spelling words instead, while the app is closed delete `Custom Dictionary.txt` and
+`Custom Dictionary.txt.backup` (if present) from its desktop user-data folder. This clears all of the app's learned
+words; it does not delete words learned by the operating system.
+
+To remove words from the operating system's dictionary as well:
+
+- **macOS:** in an app that uses the system spell checker (such as TextEdit), Control-click the word and choose
+  [Unlearn Spelling](https://support.apple.com/guide/mac-help/mchlp2299/mac).
+- **Windows:** in File Explorer, open `%APPDATA%/Microsoft/Spelling` and the folder for the language you used.
+  Remove the unwanted word's line from `default.dic`, preserving its UTF-16 LE encoding and byte-order mark
+  ([Windows spell-check dictionary format](https://learn.microsoft.com/en-us/windows/win32/intl/about-the-spell-checker-api#dictionary-files)).
+  These dictionaries are shared by other apps, so remove only the words you want to forget.
 
 ## What leaves your computer, and only when you set it up
 
