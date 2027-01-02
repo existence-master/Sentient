@@ -118,6 +118,7 @@ from sentient.tools.base import (
     describe_call,
     effective_risk,
     is_unprompted,
+    unknown_parameters,
     without_memory_tools,
 )
 from sentient.tools.builtin.time_tool import resolve_tz
@@ -1590,6 +1591,9 @@ class Agent:
         plan = _CallPlan(tc=tc, tool=tool, risk=tool.risk, level=rule)
         if "_raw" in tc.arguments and len(tc.arguments) == 1:
             plan.preset = self._raw_arguments_error(tool, tc)
+            return plan
+        if wrong := unknown_parameters(tool, tc.arguments):  # before anyone is asked to approve it (#711)
+            plan.preset = ({"error": wrong, "schema": tool.openai_schema()["function"]["parameters"]}, True, 0)
             return plan
         plan.risk = risk if risk is not None else await effective_risk(tool, tc.arguments, ctx)
         # "Only if I asked" (#140): Allow when the user's own words in this chat turn ask for this action, else Ask.

@@ -274,6 +274,23 @@ class Tool:
         return await self.fn(ctx, **kwargs)
 
 
+def unknown_parameters(tool: Tool, arguments: dict) -> str | None:
+    """What to tell a model that gave ``tool`` a parameter it doesn't have, else None (#711). Dropping it would run
+    another call than the one the model believes it made. A tool with a schema of its own (an MCP server's) checks its
+    arguments itself."""
+    if type(tool).openai_schema is not Tool.openai_schema:
+        return None
+    takes = list(tool.params_model.model_fields)
+    wrong = [k for k, v in (arguments or {}).items() if k not in takes and v not in (None, "", [], {})]
+    if not wrong:
+        return None
+    names = ", ".join(f"'{k[:40]}'" for k in wrong[:5])
+    return (
+        f"Invalid arguments for {tool.name}: it has no parameter {names}. Nothing was done. "
+        + (f"It takes: {', '.join(takes)}. Call it again with only these." if takes else "It takes no parameters.")
+    )
+
+
 async def effective_risk(tool: Tool, arguments: dict, ctx: ToolContext) -> Risk:
     """``tool.risk_fn(arguments, ctx)`` when the tool has one and it returns a risk, else ``tool.risk``.
     A risk function that raises is treated as ``exec``: it must never make a call look safer."""
