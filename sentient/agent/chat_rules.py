@@ -97,6 +97,14 @@ _HAND_OFF_LEVEL = re.compile(r"\b(just|only) (draft|prepare|write|fill|set)\b")
 # a limit on this request only ("don't cc her this time", "do not open it again in part A"): a one-off instruction for
 # the reply at hand, never a standing rule. Kept narrow: a missed standing rule costs more than a needless card
 _ONE_OFF = re.compile(r"\b(this time|just this once|for now|in (part|step) [a-z0-9]{1,3})\b")
+# a soft "don't ..." / "do not ..." right after a question is about this answer ("What went wrong? Don't make a new
+# card.") unless it names a lasting wish ("never", "always", "from now on", "without asking", "every time"...)
+_SOFT_DONT = re.compile(r"\b(don't|dont|do not)\b")
+_STANDING_MARK = re.compile(
+    r"\b(never|always|ever|again|anymore|any more|no more|from now on|from here on|going forward|"
+    r"(every|each) time|without (asking|checking|my )|must not|mustn't|should not|shouldn't|"
+    r"unless (i|you're|you are)|only (when|if)|ask me (first|before)|check with me)\b"
+)
 # how to answer from now on ("always reply in Hindi", "call me Mia"): never a tool rule, but the summary of a long chat
 # keeps it (#576), together with the words that take one back ("you can stop replying in Hindi")
 _START = r"(?:^\s*(?:[-*\u2022]\s*)?|[,;:]\s*|\b(?:please|you|u|must|should|(?<!used )to|and|but|so|then)\s+)"
@@ -199,7 +207,8 @@ def standing_instructions(text: str) -> list[str]:
 
 def _standing_sentences(text: str, hints: tuple[re.Pattern[str], ...]) -> list[str]:
     kept: list[str] = []
-    for sentence in _SENTENCE.split((text or "").strip()):
+    sentences = _SENTENCE.split((text or "").strip())
+    for i, sentence in enumerate(sentences):
         plain = _plain(sentence)
         if not plain.strip() or _LOOSEN.search(plain):
             continue
@@ -208,6 +217,14 @@ def _standing_sentences(text: str, hints: tuple[re.Pattern[str], ...]) -> list[s
             # time" keeps "never delete my emails, but"
             sentence = " ".join(c for c in _cut(sentence) if not _ONE_OFF.search(_plain(c)))
             plain = _plain(sentence)
+        if (
+            i > 0
+            and sentences[i - 1].rstrip().endswith("?")
+            and _SOFT_DONT.search(plain)
+            and not _STANDING_MARK.search(plain)
+            and not any(h.search(plain) for h in hints if h is not _NEGATION)
+        ):
+            continue
         plain = _BENIGN.sub(" ", plain)
         if any(h.search(plain) for h in hints):
             kept.append(sentence.strip())
@@ -325,7 +342,11 @@ def _tool_named(clause: str, tool: Tool) -> bool:
 
 
 def narrow_app_keys(
-    keys: list[str], said: str, tools: Iterable[Tool], app_names: dict[str, str] | None = None
+    keys: list[str],
+    said: str,
+    tools: Iterable[Tool],
+    app_names: dict[str, str] | None = None,
+    hidden: Iterable[str] = (),
 ) -> list[str]:
     """Keep an app key only when its own instruction names no specific action. Otherwise the app key becomes that
     app's tools whose names match the action (none match: dropped). The instruction for an app is the clause that
@@ -333,14 +354,23 @@ def narrow_app_keys(
 
     A tool key stays only when a clause names an action ("never write files"), the tool's app ("don't use my
     devices") or the tool itself ("never take photos"); "never say you don't know" names none of them, so a tool the
-    model matched on a loose word is dropped. Deterministic; runs after validation."""
+    model matched on a loose word is dropped. An app in ``hidden`` (not connected) is kept only when the words name
+    the app itself or one of its tools exactly. Deterministic; runs after validation."""
     by_name = {t.name: t for t in tools}
     clauses = _clauses(said) or [_plain(said)]
     names = app_names or {}
+    hidden_set = frozenset(hidden)
     out: list[str] = []
     for key in keys:
         tool = by_name.get(key)
         if tool is not None:
+            if tool.plugin in hidden_set:
+                named = any(
+                    _app_named(c, tool.plugin, names.get(tool.plugin, "")) or key in _exact_tools(c, (tool,))
+                    for c in clauses
+                )
+                if not named:
+                    continue
             if any(
                 action_terms(c) or _app_named(c, tool.plugin, names.get(tool.plugin, "")) or _tool_named(c, tool)
                 for c in clauses
@@ -352,6 +382,8 @@ def narrow_app_keys(
         if exact:  # the words name the app's tool itself: that tool, never the whole app
             out.extend(exact)
             continue
+        if key in hidden_set and not own:
+            continue
         actions = set().union(*(action_terms(c) for c in own)) if own else action_terms(said)
         if not actions:
             out.append(key)
@@ -362,20 +394,29 @@ def narrow_app_keys(
     return list(dict.fromkeys(out))[:MAX_KEYS]
 
 
-def candidate_tools(text: str, tools: Iterable[Tool], app_names: dict[str, str]) -> list[Tool]:
+def candidate_tools(
+    text: str, tools: Iterable[Tool], app_names: dict[str, str], hidden: Iterable[str] = ()
+) -> list[Tool]:
     """Tools sharing a word with ``text`` (names, app, description, a few synonyms), best first, at most
     ``MAX_CANDIDATES``. A word that names the tool's app counts twice, so an app the user names ("never use Slack")
-    keeps its place however many tools another app has. Actions rank above look-ups on a tie."""
+    keeps its place however many tools another app has. An app in ``hidden`` (not connected) is offered only when
+    ``text`` names the app itself. Actions rank above look-ups on a tie."""
     terms = _terms(text)
     if not terms:
         return []
+    exact = set(re.findall(r"[a-z0-9_]+", _plain(text)))
+    hidden_set = frozenset(hidden)
     scored: list[tuple[int, int, str, Tool]] = []
     named: set[str] = set()
     for t in tools:
         tokens = _tokens(t, app_names.get(t.plugin, ""))
         app = {_stem(w) for w in _WORD.findall(_plain(f"{t.plugin.replace('_', ' ')} {app_names.get(t.plugin, '')}"))}
+        by_app = sum(1 for term in terms if any(_match(term, tok) for tok in app))
+        by_tool = "_" in t.name and t.name in exact
+        if t.plugin in hidden_set and not by_app and not by_tool:
+            continue
         score = sum(1 for term in terms if any(_match(term, tok) for tok in tokens))
-        if by_app := sum(1 for term in terms if any(_match(term, tok) for tok in app)):
+        if by_app:
             score += by_app
             named.add(t.plugin)
         if score:
@@ -454,6 +495,9 @@ class ChatRules:
     # ------------------------------------------------------------------ lookups
     def _app_names(self) -> dict[str, str]:
         return {p.id: getattr(p, "display_name", "") or p.id for p in self.app.registry.plugins()}
+
+    def _hidden_apps(self) -> set[str]:
+        return {p.id for p in self.app.registry.plugins() if self.app.registry.is_hidden(p.id)}
 
     def _is_tool(self, key: str) -> bool:
         tool = self.app.registry.get(key)
@@ -564,7 +608,8 @@ class ChatRules:
         if not said:
             return None
         names = self._app_names()
-        candidates = candidate_tools(said, self.app.registry.tools(include_hidden=True), names)
+        hidden = self._hidden_apps()
+        candidates = candidate_tools(said, self.app.registry.tools(include_hidden=True), names, hidden)
         if not candidates:
             return None
         weighing = frozenset(t.name for t in candidates)
@@ -618,7 +663,7 @@ class ChatRules:
             log.info("rule check: the model gave no usable answer (%s)", exc)
             return None
         keys, level = parse_detection(data, candidates)
-        keys = narrow_app_keys(keys, said, self.app.registry.tools(include_hidden=True), names)
+        keys = narrow_app_keys(keys, said, self.app.registry.tools(include_hidden=True), names, self._hidden_apps())
         if not keys:
             return None
         level = level_for(said, level)

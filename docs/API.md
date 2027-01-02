@@ -285,7 +285,11 @@ accept or loosen a rule.
   emails. never use Slack" gives Gmail > Trash and all of Slack), and a word after "my" or a noun is an object, not an
   action ("my email messages" is not "message"). Words that name a tool exactly ("don't call browser_open") give that
   tool, never its whole app. A sentence limited to the request at hand ("this time", "just this once", "for now",
-  "in part A", "in step 2") is not a standing instruction and is skipped by the pre-filter. Nothing left, no proposal. A message that fails the pre-filter or has no matching tools
+  "in part A", "in step 2") is not a standing instruction and is skipped by the pre-filter, as is a plain "don't ..."
+  right after a question when it carries no lasting marker such as "never", "always" or "from now on" ("What went
+  wrong with the button? Don't make a new card."). An app that isn't connected is only offered when the message names
+  the app itself (or one of its tools by exact name), so "never use Trello" still works before you connect it while
+  "don't make a new card" does not match Trello. Nothing left, no proposal. A message that fails the pre-filter or has no matching tools
   never calls a model. The check runs before the reply's model call (it waits at most 20 s; a slower check finishes
   in the background, and until it does every tool it is weighing asks first in that chat).
 - **Until the user decides**, a pending proposal makes its chat ask before every matched tool (`approval_request`),
