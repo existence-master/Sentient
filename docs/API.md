@@ -4735,7 +4735,7 @@ A list that isn't there is `{error}` with the names of the lists there are. Plai
 ## 28. This computer (owner: computer, #699)
 
 Music, volume, apps and the lock screen of the computer the engine runs on. `ComputerService.system` is the one for this
-system (`sentient/computer/windows.py`); it is None where there is none yet (macOS, Linux), and then no tools are
+system (`sentient/computer/windows.py`, `macos.py`); it is None where there is none yet (Linux), and then no tools are
 registered. Nothing leaves the computer, and there is no REST route.
 
 ### Tools (plugin `computer`, "This computer")
@@ -4743,15 +4743,22 @@ registered. Nothing leaves the computer, and there is no REST route.
   `{status: "nothing_to_do", detail}` when it is already so, `{status: "partial", action, detail}` when only some of the
   players did it, or `{error}` when no player is open. It reaches every player
   that tells Windows what it plays. `pause` pauses all that play; the others act on one: the one that plays, else the one
-  Windows puts first. It never returns a title.
+  Windows puts first. It never returns a title. On macOS (#703) it reaches Music and Spotify only, as macOS has no open
+  way to control other players, and the error says so; with both open and paused, `play` continues the
+  one that was last seen playing, else Spotify.
 - `media_now_playing()` (risk `read`; a result with a title is marked as outside content, as a web page sets its own) → `{status, playing: [{title,
   artist}], paused: [{title, artist}]}`.
 - `computer_volume(level?, change = 0, mute?)` (risk `write`, `internal`) → `{status, volume, muted}`. Choosing a volume
   above 0 or making it louder turns the sound back on, as the volume keys do.
 - `open_app(name)` (risk `write`, asks in mode "ask") → `{status, opened}`; `{error, apps}` with up to 8 names when more
   than one fits. Only apps in the Start menu, never an uninstaller, always without a file or an argument. The app is
-  started by Explorer, so it gets none of the engine's environment.
+  started by Explorer, so it gets none of the engine's environment. On macOS: the apps in the Applications folders and
+  the Finder, started by `open` with a clean environment.
 - `lock_computer()` (risk `write`, asks in mode "ask") → `{status}`.
+
+On macOS the system asks the user once whether Sentient may control Music or Spotify. After a no, the tools answer with
+where to allow it (System Settings, Privacy & Security, Automation), unless the other player is the one that plays.
+`pause` always says it, as the player it can't reach may still be playing. Volume, apps and the lock screen need no permission.
 
 `internal` here means no question: what it does is heard at once and undone with a word. Work nobody asked for (ADR 0017)
 can't use any of them but `media_now_playing`.

@@ -1,7 +1,7 @@
 """What Sentient can do with the computer it runs on (#699): pause and skip what is playing, change the volume, open an
-app from the Start menu and lock the screen.
+app and lock the screen.
 
-Each system gets one file with a ``System`` (Windows: ``windows.py``). Where there is none yet, ``system`` is None and
+Each system gets one file with a ``System`` (``windows.py``, ``macos.py``). Where there is none yet, ``system`` is None and
 the tools are not registered, so the model never offers something that can't work. Nothing here asks for an account or
 a key, and nothing leaves the computer.
 """
@@ -29,6 +29,10 @@ APPS_RETRY_S = 20  # an app that isn't on a list older than this may have been i
 
 class ComputerError(Exception):
     """Something the computer could not do, in words for the user."""
+
+
+class PartlyDone(ComputerError):
+    """Only some of it was done. The words say what, and why not the rest."""
 
 
 class Player(TypedDict):
@@ -69,6 +73,10 @@ def this_system() -> System | None:
         from sentient.computer.windows import Windows
 
         return Windows()
+    if sys.platform == "darwin":
+        from sentient.computer.macos import MacOS
+
+        return MacOS()
     return None
 
 
@@ -124,7 +132,7 @@ class ComputerService(Service):
 
     def _system(self) -> System:
         if self.system is None:
-            raise ComputerError("Sentient can't control this computer yet: that only works on Windows for now.")
+            raise ComputerError("Sentient can't control this computer yet: that only works on Windows and macOS for now.")
         return self.system
 
     async def players(self) -> list[Player]:
@@ -149,7 +157,7 @@ class ComputerService(Service):
             return await asyncio.to_thread(system.volume, level, mute)
 
     async def apps(self, newer_than: float = APPS_KEPT_S) -> list[App]:
-        """The apps in the Start menu, without the ones that remove something."""
+        """The installed apps, without the ones that remove something."""
         if not self._apps or time.monotonic() - self._apps_at > newer_than:
             found = await asyncio.to_thread(self._system().apps)
             self._apps = [a for a in found if a["name"].strip() and not _REMOVES.search(f"{a['name']} {a['id']}")]

@@ -64,6 +64,7 @@ mac:
   extendInfo:
     NSMicrophoneUsageDescription: Sentient listens when you start voice mode or say the wake word.
     NSCameraUsageDescription: Sentient uses the camera only when you ask it to look at something.
+    NSAppleEventsUsageDescription: Sentient pauses, skips and names the song when you ask it to.
 dmg:
   artifactName: Sentient-${version}-${arch}.${ext}
 linux:

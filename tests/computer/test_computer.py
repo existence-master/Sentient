@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 from datetime import UTC, datetime
 
@@ -11,7 +13,7 @@ from sentient.agent import fastpath
 from sentient.agent.fastpath import en
 from sentient.app import SentientApp
 from sentient.computer import ComputerError
-from sentient.computer.service import find_apps
+from sentient.computer.service import PartlyDone, find_apps
 from sentient.tools.base import Risk
 from sentient.tools.rules import unprompted_allows
 from tests.conftest import FakeProvider, tool_call
@@ -141,6 +143,14 @@ async def test_a_player_that_does_not_listen_is_said(s, pc):
     assert await say(s, "pause the music") == "I couldn't do that: The player didn't do that."
 
 
+async def test_a_player_the_system_keeps_from_us_is_said(s, pc, monkeypatch):
+    def media(action):
+        raise PartlyDone("Music is paused. macOS doesn't let Sentient control Spotify.")
+
+    monkeypatch.setattr(pc, "media", media)
+    assert await say(s, "pause the music") == "Music is paused. macOS doesn't let Sentient control Spotify."
+
+
 async def test_an_app_installed_a_moment_ago_needs_no_model(s, pc):
     assert await fastpath.plan(s, "open word", now=NOW) is None
     APPS.append({"name": "Word", "id": "w"})
@@ -248,3 +258,154 @@ def test_windows_finds_its_own_apps():
     assert all(set(a) == {"name", "id"} for a in windows.Windows().apps())
     with pytest.raises(ComputerError, match="didn't allow"):
         windows._powershell("throw 'no'")
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    """The Mac's side with a stand-in for the programs it runs: what each call was, and what comes back."""
+    from sentient.computer import macos
+
+    calls: list = []
+    answers: list = []
+
+    def run(args, **kw):
+        calls.append((args, kw))
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return subprocess.CompletedProcess(args, 0 if answer is not None else 1, answer or "", "")
+
+    monkeypatch.setattr(macos.subprocess, "run", run)
+    return macos.MacOS(), calls, answers
+
+
+def _heard(**what) -> str:
+    return json.dumps({"players": [], "done": 0, "refused": 0, "denied": "", "last": ""} | what)
+
+
+def test_mac_players(mac):
+    system, calls, answers = mac
+    song = {"playing": True, "title": "Blue in Green", "artist": "Miles Davis"}
+    answers += [_heard(players=[song], last="Music"), _heard(done=1, last="Music"), _heard(done=1, refused=1)]
+    assert system.players() == [song]
+    assert system.media("next") == (1, 0)
+    assert system.media("pause") == (1, 1)
+    # "play" after "pause" goes on with the player that played last, not with any that is open
+    assert [args[-2:] for args, _ in calls] == [["players", ""], ["next", "Music"], ["pause", "Music"]]
+    assert len({kw["input"] for _, kw in calls}) == 1  # one fixed script, the action is an argument
+
+
+def test_mac_says_why_it_cannot_reach_a_player(mac):
+    system, _, answers = mac
+    answers += [_heard(), _heard(denied="Spotify"), None, subprocess.TimeoutExpired("osascript", 30)]
+    with pytest.raises(ComputerError, match="only control Music and Spotify, and neither is open"):
+        system.players()
+    with pytest.raises(ComputerError, match=r"doesn't let Sentient control Spotify.*Automation"):
+        system.media("pause")
+    with pytest.raises(ComputerError, match="didn't allow"):
+        system.media("pause")
+    with pytest.raises(ComputerError, match="allow it and try again"):
+        system.media("pause")
+
+
+def test_mac_volume(mac):
+    system, calls, answers = mac
+    answers += ["44 false\n", "30 false\n", "30 true\n", "missing value false\n"]
+    assert system.volume() == (44, False)
+    assert system.volume(30) == (30, False)
+    assert system.volume(mute=True) == (30, True)
+    assert [args[-2:] for args, _ in calls] == [["", ""], ["30", ""], ["", "true"]]
+    with pytest.raises(ComputerError, match="don't let macOS change their volume"):  # a screen with its own volume
+        system.volume(10)
+
+
+def test_mac_apps_start_without_the_engines_keys(mac, monkeypatch, tmp_path):
+    system, calls, answers = mac
+    from sentient.computer import macos
+
+    for app in ("Spotify.app/Contents/Helper.app", "Utilities/Terminal.app", "notes.txt"):
+        (tmp_path / app).mkdir(parents=True)
+    monkeypatch.setattr(macos, "_folders", lambda: [tmp_path, tmp_path / "missing"])
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setenv("SENTIENT_HOME", "/somewhere")
+    apps = system.apps()
+    assert [a["name"] for a in apps] == ["Finder", "Spotify", "Terminal"]
+    answers += ["", None]
+    system.open_app(apps[1])
+    args, kw = calls[0]
+    assert args == ["/usr/bin/open", "-a", str(tmp_path / "Spotify.app")]
+    assert not {"OPENAI_API_KEY", "SENTIENT_HOME"} & set(kw["env"])
+    with pytest.raises(ComputerError, match="couldn't open Spotify"):
+        system.open_app(apps[1])
+
+
+STAND_IN_PLAYERS = """
+const states = %s
+const StandIn = id => {
+  const name = id === 'com.apple.Music' ? 'Music' : 'Spotify'
+  return {
+    running: () => name in states,
+    playerState: () => { if (states[name] === 'denied') throw Object.assign(new Error(), {errorNumber: -1743}); return states[name] },
+    play: () => { states[name] = 'playing' }, pause: () => { states[name] = 'paused' }, nextTrack: () => { }, previousTrack: () => { },
+    currentTrack: {name: () => 'on ' + name, artist: () => ''},
+  }
+}
+"""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+@pytest.mark.parametrize("states, action, expected", [
+    ({"Spotify": "paused", "Music": "playing"}, "pause", ((1, 0), "Music")),
+    ({"Spotify": "paused", "Music": "paused"}, "play", ((1, 0), "Spotify")),
+    ({"Spotify": "playing", "Music": "playing"}, "pause", ((2, 0), "Music")),
+    ({"Spotify": "denied", "Music": "paused"}, "play", ((1, 0), "Music")),
+    ({"Spotify": "denied", "Music": "playing"}, "next", ((1, 0), "Music")),
+    ({"Spotify": "denied", "Music": "playing"}, "pause", "Music is paused. macOS doesn't let Sentient control Spotify"),
+    ({"Spotify": "denied", "Music": "paused"}, "pause", "macOS doesn't let Sentient control Spotify"),
+    ({"Spotify": "denied", "Music": "paused"}, "next", "macOS doesn't let Sentient control Spotify"),
+    ({"Spotify": "denied", "Music": "paused"}, "players", "macOS doesn't let Sentient control Spotify"),
+    ({"Spotify": "denied", "Music": "playing"}, "players", ([{"playing": True, "title": "on Music", "artist": ""}], "Music")),
+])
+def test_macos_script_picks_the_right_player(monkeypatch, states, action, expected):
+    """The real script with stand-ins for both players, so no music is touched."""
+    from sentient.computer import macos
+
+    script = macos._MEDIA.replace("Application(id)", "StandIn(id)")
+    assert "Application(" not in script
+    monkeypatch.setattr(macos, "_MEDIA", STAND_IN_PLAYERS % json.dumps(states) + script)
+    system = macos.MacOS()
+
+    def ask():
+        return system.players() if action == "players" else system.media(action)
+
+    if isinstance(expected, str):
+        with pytest.raises(ComputerError, match="^" + expected) as said:
+            ask()
+        assert isinstance(said.value, PartlyDone) == ("is paused" in expected)
+    else:
+        assert (ask(), system._last) == expected
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+def test_macos_play_continues_what_a_partly_done_pause_stopped(monkeypatch):
+    from sentient.computer import macos
+
+    script = macos._MEDIA.replace("Application(id)", "StandIn(id)")
+    assert "Application(" not in script
+    system = macos.MacOS()
+    monkeypatch.setattr(macos, "_MEDIA", STAND_IN_PLAYERS % json.dumps({"Spotify": "denied", "Music": "playing"}) + script)
+    with pytest.raises(PartlyDone):
+        system.media("pause")
+    # the user allows Spotify, as the answer said
+    monkeypatch.setattr(macos, "_MEDIA", STAND_IN_PLAYERS % json.dumps({"Spotify": "paused", "Music": "paused"}) + script)
+    assert (system.media("play"), system._last) == ((1, 0), "Music")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+def test_macos_finds_its_own_apps():
+    """Reads only: nothing is paused, opened or changed."""
+    from sentient.computer import macos
+
+    assert {"Finder", "Calculator", "Terminal"} <= {a["name"] for a in macos.MacOS().apps()}
+    with pytest.raises(ComputerError, match="couldn't open"):
+        macos.MacOS().open_app({"name": "Nothing", "id": "/Applications/No such app.app"})

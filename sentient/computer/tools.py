@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sentient.computer.service import ComputerError, MediaAction
+from sentient.computer.service import ComputerError, MediaAction, PartlyDone
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
 from sentient.tools.rules import OUTSIDE_KEY
 
@@ -20,7 +20,7 @@ def _service(ctx: ToolContext) -> Any:
 @tool(risk=Risk.write, internal=True)
 async def media_control(ctx: ToolContext, action: MediaAction) -> dict:
     """Pause, resume or skip the music or video playing on the user's computer, in whatever app or browser tab it
-    plays. It can't choose what to play."""
+    plays (on a Mac only in Music and Spotify). It can't choose what to play."""
     try:
         done, refused = await _service(ctx).media(action)
         if done and refused:  # only pausing reaches several
@@ -30,6 +30,8 @@ async def media_control(ctx: ToolContext, action: MediaAction) -> dict:
         if done:
             return {"status": "success", "action": action}
         players = await _service(ctx).players()
+    except PartlyDone as exc:
+        return {"status": "partial", "action": action, "detail": str(exc)}
     except ComputerError as exc:
         return {"error": str(exc)}
     if not players:
@@ -75,8 +77,8 @@ async def computer_volume(ctx: ToolContext, level: int | None = None, change: in
 
 @tool(risk=Risk.write, describe_fn=lambda a, ctx: {"risk_label": "Opens an app", "target": str((a or {}).get("name") or "")})
 async def open_app(ctx: ToolContext, name: str) -> dict:
-    """Open an app that is installed on the user's computer, by its name in the Start menu: "Spotify", "Word". It only
-    opens the app: it can't click or type in it. For a website use the browser tools."""
+    """Open an app that is installed on the user's computer, by its name in the Start menu or the Applications folder:
+    "Spotify", "Word". It only opens the app: it can't click or type in it. For a website use the browser tools."""
     try:
         opened, several = await _service(ctx).open_app(name)
     except ComputerError as exc:
