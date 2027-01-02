@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import logging
+import unicodedata
+from typing import Any
+
 from sentient.integrations.base import IntegrationError, IntegrationPlugin, itool, manager_from
 from sentient.integrations.common import http_client
+from sentient.integrations.plugins.maps import NOMINATIM
 from sentient.tools.base import ToolContext
 
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+# OpenStreetMap area kinds that have many weathers, not one
+REGIONS = frozenset({"country", "state", "region", "province", "state_district", "county", "archipelago", "continent"})
+_places: dict[str, dict] = {}  # places already looked up: OpenStreetMap asks for answers to be kept
 ACCU_BASE = "https://dataservice.accuweather.com"
+
+log = logging.getLogger(__name__)
 
 WMO = {
     0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast", 45: "Fog", 48: "Depositing rime fog",
@@ -28,13 +38,75 @@ def _location(ctx: ToolContext, location: str | None) -> str:
 
 
 async def geocode(location: str) -> dict:
-    parts = [p.strip() for p in location.split(",") if p.strip()]
-    name = parts[0] if parts else location
-    rest = [p.lower() for p in parts[1:]]
+    """Where ``location`` is: ``{name, latitude, longitude, region?}``. OpenStreetMap first, which knows states and regions
+    as well as towns; Open-Meteo's own search knows only towns (Goa is Genoa there, and Kerala a village in Finland), so
+    it is used when OpenStreetMap can't be reached or has no such place (#692)."""
+    key = " ".join(location.lower().split())
+    if key in _places:
+        return _places[key]
+    try:
+        place = await _openstreetmap(location)
+    except Exception as exc:  # down, slow or answering something else: the other search still works
+        log.info("OpenStreetMap could not look up a place for the weather: %s", type(exc).__name__)
+        place = None
+    if place is None:
+        return await _open_meteo_place(location)
+    if place["region"]:
+        try:
+            place = await _town_named(place["region"], place["country"]) or place
+        except Exception as exc:  # the region is still right, and not kept: next time the city may be found
+            log.info("Could not look for a city called %s: %s", place["region"], type(exc).__name__)
+            return place
+    if len(_places) >= 200:
+        _places.pop(next(iter(_places)))
+    _places[key] = place
+    return place
+
+
+async def _openstreetmap(location: str) -> dict | None:
+    async with http_client(timeout=8.0) as http:
+        r = await http.get(NOMINATIM, params={"q": location, "format": "jsonv2", "limit": 1, "addressdetails": 1,
+                                              "accept-language": "en"})
+    r.raise_for_status()
+    found = r.json()
+    if not found:
+        return None
+    x, where = found[0], found[0].get("address") or {}
+    name = x.get("name") or str(x.get("display_name") or location).split(",")[0]
+    label = dict.fromkeys(str(n) for n in (name, where.get("state"), where.get("country")) if n)
+    return {"name": ", ".join(label), "latitude": float(x["lat"]), "longitude": float(x["lon"]),
+            "region": name if x.get("addresstype") in REGIONS else "", "country": str(where.get("country_code") or "").lower()}
+
+
+async def _town_named(name: str, country: str) -> dict | None:
+    """The city a region shares its name with: Tokyo, Singapore, Luxembourg."""
+    def plain(text: Any) -> str:
+        return "".join(c for c in unicodedata.normalize("NFKD", str(text or "").lower()) if not unicodedata.combining(c))
+
+    for x in await _open_meteo_search(name):
+        big = x.get("feature_code") in {"PPLC", "PPLA"} or (
+            str(x.get("feature_code") or "").startswith("PPL") and (x.get("population") or 0) >= 500_000)
+        if big and plain(x.get("name")) == plain(name) and str(x.get("country_code") or "").lower() == country:
+            return {"name": _label(x), "latitude": x["latitude"], "longitude": x["longitude"], "region": ""}
+    return None
+
+
+async def _open_meteo_search(name: str) -> list[dict]:
     async with http_client() as http:
         r = await http.get(GEOCODE_URL, params={"name": name, "count": 10, "language": "en", "format": "json"})
     r.raise_for_status()
-    results = r.json().get("results") or []
+    return r.json().get("results") or []
+
+
+def _label(x: dict) -> str:
+    return ", ".join(dict.fromkeys(str(x[k]) for k in ("name", "admin1", "country") if x.get(k)))
+
+
+async def _open_meteo_place(location: str) -> dict:
+    parts = [p.strip() for p in location.split(",") if p.strip()]
+    name = parts[0] if parts else location
+    rest = [p.lower() for p in parts[1:]]
+    results = await _open_meteo_search(name)
     if not results:
         raise IntegrationError(f"Couldn't find a place called '{location}'.")
 
@@ -43,13 +115,17 @@ async def geocode(location: str) -> dict:
         return sum(1 for p in rest if p in fields)
 
     best = max(results, key=lambda x: (score(x), x.get("population") or 0)) if rest else results[0]
-    label = ", ".join(str(best[k]) for k in ("name", "admin1", "country") if best.get(k))
-    return {"name": label, "latitude": best["latitude"], "longitude": best["longitude"],
+    return {"name": _label(best), "latitude": best["latitude"], "longitude": best["longitude"],
             "timezone": best.get("timezone")}
 
 
-async def open_meteo(location: str, days: int) -> dict:
+async def open_meteo(location: str, days: int, *, home: bool = False) -> dict:
+    """``home``: the user's own location from Settings, which the model can't make more exact: then a region gives the
+    weather in its middle, with a note. A region asked for is refused: its middle may be a mountain top."""
     place = await geocode(location)
+    if place.get("region") and not home:
+        raise IntegrationError(f"{place['name']} is a whole region with different weather in each part. Call this again "
+                               "with a town in it: the one the user means, or else its largest city, and name that town.")
     params = {
         "latitude": place["latitude"], "longitude": place["longitude"], "timezone": "auto",
         "forecast_days": max(1, min(days, 16)),
@@ -86,7 +162,9 @@ async def open_meteo(location: str, days: int) -> dict:
             "rain_chance_percent": at("precipitation_probability_max"), "precipitation_mm": at("precipitation_sum"),
             "sunrise": at("sunrise"), "sunset": at("sunset"),
         })
-    return {"location": place["name"], "timezone": data.get("timezone"), "provider": "open-meteo",
+    note = {"note": f"This is the middle of {place['region']}. Put your town in Settings for the weather where you are."} \
+        if place.get("region") else {}
+    return {"location": place["name"], **note, "timezone": data.get("timezone"), "provider": "open-meteo",
             "current": current, "forecast": forecast}
 
 
@@ -129,7 +207,7 @@ async def _weather(ctx: ToolContext, location: str | None, days: int) -> dict:
         c = await mgr.get_credentials("accuweather") or {}
         if c.get("api_key"):
             return await accuweather(c["api_key"], loc, min(days, 5))
-    return await open_meteo(loc, days)
+    return await open_meteo(loc, days, home=not (location or "").strip())
 
 
 @itool("weather", "weather_current")
@@ -137,7 +215,8 @@ async def weather_current(ctx: ToolContext, location: str | None = None) -> dict
     """Get the weather right now (condition, temperature, feels-like, humidity, wind) plus today's forecast.
     `location` is a city like "Pune, India"; leave it empty for the user's home location."""
     data = await _weather(ctx, location, 1)
-    return {"location": data["location"], "provider": data["provider"], "current": data["current"],
+    return {"location": data["location"], **({"note": data["note"]} if data.get("note") else {}),
+            "provider": data["provider"], "current": data["current"],
             "today": (data.get("forecast") or [None])[0]}
 
 
