@@ -4,6 +4,7 @@ prompt caching, hooks, transcript repair, selection triggers and prompt guidance
 from __future__ import annotations
 
 import asyncio
+import json
 
 from sentient.agent.loop import LoopResult, history_to_openai
 from sentient.agent.prompt import build_system_prompt
@@ -631,6 +632,72 @@ async def test_a_skill_called_like_a_tool_is_explained(config, isolated_home):
         assert s.agent._unknown_tool("find-trains", {"browser_open"}) == "unknown tool find-trains"
     finally:
         await s.stop()
+
+
+async def test_a_made_up_parameter_is_told_back_not_dropped(config, isolated_home):
+    """qwen3:8b started a timer with set_reminder's ``in_minutes``: no timer, and "it's set" (#711)."""
+    llm = FakeProvider(replies=[[tool_call("set_timer", in_minutes=10, label="pasta")],
+                              [tool_call("set_timer", minutes=10, label="pasta", note="")], "Done."])
+    s = await start(config, isolated_home, llm, "made-up")
+    try:
+        sid = await s.store.create_session(channel="cli")
+        async for _ in s.agent.run_turn(sid, "ten minutes for the pasta", channel="cli"):
+            pass
+        first, second = [json.loads(m["content"]) for m in llm.calls[-1]["messages"] if m["role"] == "tool"]
+        assert "set_timer: it has no parameter 'in_minutes'. Nothing was done. It takes: minutes, seconds," in first["error"]
+        assert second["status"] == "success"  # an empty extra is no loss, so it doesn't stop the call
+    finally:
+        await s.stop()
+
+
+async def test_nobody_is_asked_to_approve_a_call_with_a_part_missing(config, isolated_home):
+    config.tools.approvals.rules = {"file_write": "ask"}  # with the right arguments this asks
+    args = {"name": "a.md", "content": "hi", "heading": "Boiler"}
+    s = await start(config, isolated_home, FakeProvider(replies=[[tool_call("file_write", **args)], "I see."]), "asked")
+    try:
+        sid = await s.store.create_session(channel="cli")
+        asked = []
+        async for ev in s.agent.run_turn(sid, "write it down", channel="cli"):
+            if isinstance(ev, ApprovalRequest):
+                asked.append(ev)
+                s.approvals.resolve(ev.approval_id, "deny")
+        assert asked == []
+        assert "no parameter 'heading'" in json.dumps(s.llm.calls[-1]["messages"])
+    finally:
+        await s.stop()
+
+
+async def test_the_call_inside_the_reader_is_checked_too(config, isolated_home):
+    (isolated_home / "files").mkdir(parents=True, exist_ok=True)
+    (isolated_home / "files" / "report.txt").write_text("Total: 5", encoding="utf-8")
+    args = {"tool": "file_read", "arguments": {"name": "report.txt", "start": 1000}, "fields": {"total": "number"}}
+    s = await start(config, isolated_home, FakeProvider(replies=[[tool_call("read_with_reader", **args)], "I see."]), "inside")
+    try:
+        sid = await s.store.create_session(channel="cli")
+        async for _ in s.agent.run_turn(sid, "what is the total", channel="cli"):
+            pass
+        said = next(m["content"] for m in s.llm.calls[-1]["messages"] if m["role"] == "tool")
+        assert "file_read: it has no parameter 'start'" in said
+    finally:
+        await s.stop()
+
+
+def test_a_server_checks_its_own_parameters():
+    """An MCP server's schema isn't ours to read: it may take more than it lists."""
+    from sentient.integrations.base import JsonSchemaTool
+    from sentient.tools.base import Risk, tool, unknown_parameters
+
+    async def fn(ctx, **kwargs): ...
+
+    raw = JsonSchemaTool(name="mcp_x_go", description="", fn=fn, input_schema={}, risk=Risk.read, plugin="mcp_x")
+    assert unknown_parameters(raw, {"anything": 1}) is None
+
+    @tool("bare", risk=Risk.read)
+    async def bare(ctx) -> dict:
+        """Nothing to say."""
+        return {}
+
+    assert unknown_parameters(bare, {"x": 1}).endswith("It takes no parameters.") and unknown_parameters(bare, {}) is None
 
 
 async def test_an_app_called_like_a_tool_is_explained(config, isolated_home):

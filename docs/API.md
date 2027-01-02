@@ -2792,6 +2792,8 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
   `tool_result` event still carries the full result.
 - Anthropic models (`anthropic/*`) get prompt caching (`cache_control`) on the system prompt and the tool list.
 - Tool arguments that fail validation return `{error: "Invalid arguments for <tool>: ...", schema}` so the model can retry.
+- A call with a parameter the tool doesn't have isn't run, and nobody is asked to approve it: the model gets `{error: "Invalid
+  arguments for <tool>: it has no parameter 'x'. Nothing was done. It takes: ...", schema}` (#711). Empty values are ignored. MCP servers check their own.
 
 ### Work nobody asked for (ADR 0017)
 - `ToolContext.origin`: `"user"` (default) for work someone asked for (chats, tasks the user created or approved,
