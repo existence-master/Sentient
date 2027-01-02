@@ -134,7 +134,8 @@ CAPABILITY_RULES: tuple[tuple[str, str], ...] = (
     (
         "delegate_task",
         "- For work with many steps or several independent parts (research across sources, comparing options), use "
-        "delegate_task or delegate_tasks and relay the summary. Put everything the subagent needs in goal and context: "
+        "delegate_task or delegate_tasks and relay the summary. For a big goal made of several parts (plan a trip, an "
+        "event or a move, compare options on many points) use coordinate_goal with the whole goal. Put everything the subagent needs in goal and context: "
         "it cannot see this chat. Use background=true for long work the user should not wait for. Do small things yourself.",
     ),
     (

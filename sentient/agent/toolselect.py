@@ -99,6 +99,10 @@ TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
         "in parallel", "parallel", "background", "delegate", "subagent", "subagents", "sub-agent", "research",
         "deep dive", "investigate", "compare", "each of", "meanwhile", "while i", "several",
     ),
+    "coordinate_": (
+        "trip", "itinerary", "plan my", "plan a", "plan our", "organise", "organize", "wedding", "party", "move house",
+        "moving to", "compare", "options", "research", "in parallel", "deep dive", "everything about", "helpers",
+    ),
     "web_fetch": (
         "url", "http", "https", "www", "link", "web page", "webpage", "article", "blog post", "this page",
     ),
