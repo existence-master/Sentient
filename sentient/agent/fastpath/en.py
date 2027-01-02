@@ -671,6 +671,68 @@ def _home(s: str) -> Command | None:
     return None
 
 
+# ---------------------------------------------------------------------------- this computer (#699)
+_MUSIC = r"(?:the\s+|this\s+|my\s+)?(?:music|song|track|video|playback|podcast|audio\s*book)"
+_SOUND = r"(?:the\s+|my\s+)?(?:(?:computer|laptop|pc|system)(?:'s)?\s+)?(?:volume|sound)"
+_BIT = r"(?:\s+a\s+(?:bit|little))?"
+_MEDIA = [
+    (re.compile(rf"^(?:pause|stop|turn\s+off)\s+(?:playing\s+)?{_MUSIC}$", re.I), "pause"),
+    (re.compile(rf"^(?:(?:resume|unpause|continue)\s+(?:playing\s+)?{_MUSIC}|(?:play|start)\s+(?:the|my)\s+music(?:\s+again)?)$", re.I),
+     "play"),
+    (re.compile(r"^(?:(?:(?:skip|play|go)\s+(?:to\s+)?)?(?:the\s+)?next\s+(?:song|track)|skip\s+(?:the|this)\s+(?:song|track))$", re.I), "next"),
+    (re.compile(r"^(?:(?:play|go(?:\s+back)?)\s+(?:to\s+)?)?(?:the\s+)?previous\s+(?:song|track)$", re.I), "previous"),
+]
+_VOLUME_MOVE = [
+    re.compile(rf"^(?:turn|put|bring)\s+{_SOUND}\s+(?P<way>up|down){_BIT}$", re.I),
+    re.compile(rf"^turn\s+(?P<way>up|down)\s+{_SOUND}{_BIT}$", re.I),
+    re.compile(r"^(?:computer\s+)?volume\s+(?P<way>up|down)$", re.I),
+]
+_VOLUME_TO = re.compile(
+    rf"^(?:(?:set|turn|put|change|bring)\s+)?{_SOUND}(?:\s+(?:up|down))?\s+(?:to\s+|at\s+)?(?P<level>\d{{1,3}}|[a-z]+(?:[\s-][a-z]+)?)"
+    r"(?:\s*%|\s+per\s*cent)?$", re.I)
+_MUTE = re.compile(rf"^(?P<un>un)?mute\s+(?:{_SOUND}|(?:the\s+|my\s+)?(?:computer|laptop|pc))$", re.I)
+_LOCK = re.compile(r"^lock\s+(?:(?:the|my|this)\s+)?(?:computer|laptop|pc|screen)$", re.I)
+_OPEN_APP = re.compile(r"^(?:open|launch|start\s+up)\s+(?:up\s+)?(?:the\s+)?(?P<app>\S+(?:\s+\S+){0,4}?)(?:\s+(?:app|application|program))?$", re.I)
+
+
+def _computer(s: str) -> Command | None:
+    for pat, action in _MEDIA:
+        if pat.match(s):
+            return Command("media", power=action)
+    for pat in _VOLUME_MOVE:
+        if m := pat.match(s):
+            return Command("volume", change=10 if m["way"].lower() == "up" else -10)
+    if m := _VOLUME_TO.match(s):
+        tokens = m["level"].lower().split()
+        if tokens in (["max"], ["maximum"], ["full"]):
+            return Command("volume", level=100)
+        level, used = _number(tokens, 0)
+        if level is not None and used == len(tokens) and level <= 100:
+            return Command("volume", level=int(level))
+        return None
+    if m := _MUTE.match(s):
+        return Command("mute", power="on" if m["un"] else "off")
+    if _LOCK.match(s):
+        return Command("lock")
+    if m := _OPEN_APP.match(s):
+        return Command("open_app", which=m["app"])
+    return None
+
+
+def computer_done(command: Command, result: dict) -> str:
+    if result.get("status") == "nothing_to_do":
+        return str(result.get("detail") or "")
+    if command.action == "media":
+        return {"pause": "Paused.", "play": "Playing.", "next": "Skipped.", "previous": "Went back."}[command.power]
+    if command.action == "mute" and result.get("muted"):
+        return "The sound is off."
+    if command.action in {"volume", "mute"}:
+        return f"The volume is at {result.get('volume')}%."
+    if command.action == "open_app":
+        return f"Opening {result.get('opened')}."
+    return "Locked."
+
+
 # ---------------------------------------------------------------------------- a ringing alarm (#390)
 _RING_LEAD = r"(?:(?:ok(?:ay)?|alright|all\s+right|oh|ugh|yes|yeah|fine)\s+)*"
 _RING_IT = r"(?:it|that|this|alarm|(?:the|my|that|this)\s+(?:(?P<which>[a-z0-9:' ]{1,30}?)\s+)?alarm)"
@@ -733,7 +795,7 @@ def parse(text: str, now: datetime, names: Sequence[str] = ()) -> Command | None
     listed = _lists(text, names)
     if listed is not None:
         return listed
-    for read in (_timer, _cancel, _list, _calendar):
+    for read in (_timer, _cancel, _list, _calendar, _computer):
         cmd = read(s)
         if cmd is not None:
             return cmd

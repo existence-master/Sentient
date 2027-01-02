@@ -184,9 +184,9 @@ def approval_question(label: str, arguments: dict, target: str | None = None, ru
     return f"This task wants to use {label}{f' ({detail})' if detail else ''}. {why} OK to go ahead?"
 
 
-# Apps whose "internal" changes turn into outside actions later (a task runs its plan on its own), so work nobody
-# asked for can't use them either (ADR 0017).
-UNPROMPTED_BLOCKED_PLUGINS = frozenset({"tasks"})
+# Apps whose "internal" changes turn into outside actions later (a task runs its plan on its own), or are seen and
+# heard by the user at once (the music stops, #699), so work nobody asked for can't use them either (ADR 0017).
+UNPROMPTED_BLOCKED_PLUGINS = frozenset({"tasks", "computer"})
 
 
 def unprompted_allows(tool: Tool, risk: Risk) -> bool:
