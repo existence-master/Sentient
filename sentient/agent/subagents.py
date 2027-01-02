@@ -608,7 +608,7 @@ class SubagentManager(Service):
     async def _save(self, sub_id: str, job: _Job, ctx: Any, result: LoopResult, budget: Budget, before: int) -> None:
         """Save how far a worker got, so a restart loses nothing it finished (#577)."""
         job.untrusted = ctx.untrusted
-        if job.untrusted and job.files and job.background and job.session_id:
+        if job.untrusted and job.files and job.session_id and await self._nobody_waits(job):
             await self.app.agent.mark_helper_read(job.session_id)  # its files can be read before its report arrives (#666)
         job.steps, job.tokens, job.cost_usd = budget.steps, budget.tokens, budget.cost_usd
         job.tool_calls = before + result.tool_calls
@@ -616,6 +616,13 @@ class SubagentManager(Service):
             sub_id, messages=json.dumps(job.messages, ensure_ascii=False, default=str), state=job.state(),
             events=json.dumps(job.events, default=str), tool_calls=job.tool_calls,
         )
+
+    async def _nobody_waits(self, job: _Job) -> bool:
+        """Whether this helper, or the coordinator it works for, runs in the background: no reply gets its result."""
+        if job.background or not job.part_of:
+            return job.background
+        row = await self.app.store.fetchone("SELECT background FROM subagents WHERE id = ?", (job.part_of,))
+        return bool(row and row["background"])
 
     def _carry_on_messages(self, job: _Job) -> list[dict]:
         """The saved transcript, ready to continue. A look-up that was cut off is simply made again; anything else that

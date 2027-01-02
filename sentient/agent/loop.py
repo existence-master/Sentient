@@ -2103,6 +2103,8 @@ class Agent:
                 ctx.untrusted = saved  # a saved result or a download read back counts like the tool that brought it (#336)
             elif not is_error and not err and (clipped := result_outside_source(res)):
                 ctx.untrusted = clipped  # a web page clipped into the user's notes (ADR 0025)
+            elif ctx.session_id:  # a background helper saved a file since this turn began, and this may be it (#666)
+                ctx.untrusted = await self.chat_mark(ctx.session_id)
         if p.tool is not None and rule_levels.is_handed_off(res):
             result.handed_off.append(res)  # handed to the user, at planning or right before it ran (#140)
         check = await self._check_outcome(p, res, is_error, ctx) if ran else None
