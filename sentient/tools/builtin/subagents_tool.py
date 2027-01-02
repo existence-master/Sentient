@@ -7,7 +7,15 @@ from typing import Any
 
 from sentient.agent import reader
 from sentient.llm import claude_code
-from sentient.tools.base import Risk, ToolContext, ToolPlugin, effective_risk, is_unprompted, tool
+from sentient.tools.base import (
+    Risk,
+    ToolContext,
+    ToolPlugin,
+    effective_risk,
+    is_unprompted,
+    tool,
+    unknown_parameters,
+)
 from sentient.tools.rules import (
     OUTSIDE_KEY,
     address_carries_data,
@@ -152,6 +160,8 @@ async def read_with_reader(ctx: ToolContext, tool: str, fields: dict[str, str], 
         return {"error": refusal}
     source = app.registry.get(tool)
     args = dict(arguments or {})
+    if wrong := unknown_parameters(source, args):  # the call inside this one is checked as well (#711)
+        return {"error": wrong}
     risk = await effective_risk(source, args, ctx)
     if risk != Risk.read or sends_out(source, risk, args, ctx):
         return {"error": f"{tool} would change or send something with these arguments. The reader only reads."}

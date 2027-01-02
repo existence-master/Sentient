@@ -651,14 +651,33 @@ async def test_a_made_up_parameter_is_told_back_not_dropped(config, isolated_hom
 
 
 async def test_nobody_is_asked_to_approve_a_call_with_a_part_missing(config, isolated_home):
-    config.tools.approvals.mode = "ask"
+    config.tools.approvals.rules = {"file_write": "ask"}  # with the right arguments this asks
     args = {"name": "a.md", "content": "hi", "heading": "Boiler"}
     s = await start(config, isolated_home, FakeProvider(replies=[[tool_call("file_write", **args)], "I see."]), "asked")
     try:
         sid = await s.store.create_session(channel="cli")
-        events = [ev async for ev in s.agent.run_turn(sid, "write it down", channel="cli")]
-        assert not [ev for ev in events if "approval" in type(ev).__name__.lower()]
+        asked = []
+        async for ev in s.agent.run_turn(sid, "write it down", channel="cli"):
+            if isinstance(ev, ApprovalRequest):
+                asked.append(ev)
+                s.approvals.resolve(ev.approval_id, "deny")
+        assert asked == []
         assert "no parameter 'heading'" in json.dumps(s.llm.calls[-1]["messages"])
+    finally:
+        await s.stop()
+
+
+async def test_the_call_inside_the_reader_is_checked_too(config, isolated_home):
+    (isolated_home / "files").mkdir(parents=True, exist_ok=True)
+    (isolated_home / "files" / "report.txt").write_text("Total: 5", encoding="utf-8")
+    args = {"tool": "file_read", "arguments": {"name": "report.txt", "start": 1000}, "fields": {"total": "number"}}
+    s = await start(config, isolated_home, FakeProvider(replies=[[tool_call("read_with_reader", **args)], "I see."]), "inside")
+    try:
+        sid = await s.store.create_session(channel="cli")
+        async for _ in s.agent.run_turn(sid, "what is the total", channel="cli"):
+            pass
+        said = next(m["content"] for m in s.llm.calls[-1]["messages"] if m["role"] == "tool")
+        assert "file_read: it has no parameter 'start'" in said
     finally:
         await s.stop()
 
