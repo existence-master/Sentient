@@ -4689,11 +4689,13 @@ The user's own lists: shopping, packing, books to read. They stay in Sentient (t
   name when only one list has it ("packing" for "Goa packing"); adding never guesses like that and makes a new list.
 - Adding what is already there keeps one ("egg", "the eggs"). Adding something that was ticked off puts it back.
 - Taking something off ticks it. Only the Lists page deletes, and a deleted list or item can be restored for 30 days.
-- Something the model wrote in a run that had read outside content keeps where that came from (`source`, ADR 0018), and
-  `read_list` then marks its result as outside content, in any chat. Changing the text in the window clears it.
-- At most 100 lists, and 500 things on a list that aren't ticked.
+- An item the model wrote in a run that had read outside content keeps where that came from (`source`, ADR 0018), and so
+  does the name of a list made there, unless it is an everyday one ("Shopping"). Every tool result that repeats one is
+  marked as outside content, in any chat. Changing the text or the name in the window clears it.
+- At most 100 lists, and 500 things on a list that aren't ticked, also after restoring or unticking.
+- Restoring an item that is on the list again meanwhile changes nothing, so there is one of it.
 
-**Shapes.** List `{id, name, open, done, created_at, updated_at}` (`open` and `done` are counts). ListDetail = List +
+**Shapes.** List `{id, name, open, done, source, created_at, updated_at}` (`open` and `done` are counts). ListDetail = List +
 `items: [{id, text, done, done_at, created_at, source}]`, in the order they were added.
 
 ### Tools (plugin `lists`, "Lists"; the writes are `internal`, so nothing asks)
@@ -4709,10 +4711,12 @@ A list that isn't there is `{error}` with the names of the lists there are. Plai
 - `GET /api/lists` → `{lists: [List]}`, the one changed last first. `GET /api/lists/{id}` → ListDetail.
 - `POST /api/lists` `{name}` → ListDetail. `PATCH /api/lists/{id}` `{name}` → ListDetail. 400 with a plain `detail` for an
   empty name or one another list has.
-- `DELETE /api/lists/{id}` → `{ok}`. `POST /api/lists/{id}/restore` → ListDetail; 409 when a new list has its name.
+- `DELETE /api/lists/{id}` → `{ok}`. `POST /api/lists/{id}/restore` → ListDetail; 409 when a new list has its name or there
+  are 100 lists.
 - `POST /api/lists/{id}/items` `{items: [text]}` → `{list: ListDetail, added: [text], already: [text]}`. Each entry is one
   thing, taken as written.
 - `PATCH /api/lists/{id}/items/{item_id}` `{text?, done?}` → ListDetail.
 - `DELETE /api/lists/{id}/items/{item_id}` and `POST /api/lists/{id}/clear-done` (everything ticked off) → `{list:
-  ListDetail, deleted: [id]}`; `POST /api/lists/{id}/items/restore` `{ids}` → ListDetail brings them back.
+  ListDetail, deleted: [id]}`; `POST /api/lists/{id}/items/restore` `{ids}` → ListDetail brings them back;
+  409 when that is more than a list holds.
 - 404 when the list or the item is gone. Event `lists.updated` (section 1).

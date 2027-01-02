@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from datetime import datetime, time, timedelta
 
 from sentient.agent.fastpath.base import ALARM, ANY, LIGHT, REMINDER, SWITCH, TIMER, Command
-from sentient.lists.names import name_key, split_items
+from sentient.lists.names import COMMON, name_key, split_items
 
 code = "en"
 
@@ -540,14 +540,12 @@ _LIST_GOT = re.compile(r"^(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:just\s+|
                        r"(?:\s+(?:now|already))?$", re.I)
 _LIST_NAMES = re.compile(r"^(?:(?:show|read|tell)\s+(?:me\s+)?(?:all\s+)?(?:of\s+)?my\s+lists|(?:what|which)\s+lists\s+do\s+i\s+have|"
                          r"what\s+are\s+my\s+lists)$", re.I)
-_COMMON_LISTS = {
-    "shopping", "packing", "to do", "wish", "reading", "book", "books", "movie", "movies", "watch", "bucket", "gift", "gifts",
-    "books to read", "movies to watch", "chores", "ideas", "errands",
-}
 _AND_IS_TWO = {"shopping", "packing", "gift", "gifts"}  # "eggs and milk" are two things on these
 # what only the model can turn into things: words that point at something said before, or stand for several things
 _NOT_ITEMS = re.compile(r"\b(?:it|this|that|these|those|them|everything|all|ingredients?|stuff|things?|items?|something|anything|"
                         r"same|what|which|whatever|from|then|also|but|instead)\b", re.I)
+# "eggs to my shopping list and milk", "eggs to shopping and milk": two lists in one sentence
+_TWO_LISTS = re.compile(r"\blists?\b|\s(?:on|onto|to|in|into|from|off)\s.+\sand\s", re.I)
 _ITEM_WHEN = re.compile(r"\b(?:today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|next|by|before|until|at\s+\d)\b", re.I)
 
 
@@ -569,7 +567,7 @@ def _lists(text: str, names: Sequence[str]) -> Command | None:
         if m is None:
             continue
         said = m["items"]
-        if _NOT_ITEMS.search(said) or _ITEM_WHEN.search(said):
+        if _NOT_ITEMS.search(said) or _ITEM_WHEN.search(said) or _TWO_LISTS.search(said):
             return None
         items = split_items(said)
         if re.search(r"\sand\s", said, re.I) and name_key(m["name"] or "") not in _AND_IS_TWO:
@@ -581,7 +579,7 @@ def _lists(text: str, names: Sequence[str]) -> Command | None:
 
 
 def list_is_common(name: str) -> bool:
-    return name_key(name) in _COMMON_LISTS
+    return name_key(name) in COMMON
 
 
 def _list_name(name: str) -> str:

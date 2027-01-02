@@ -23,10 +23,16 @@ def _service(ctx: ToolContext) -> Any:
 _UNAVAILABLE = {"error": "Lists are not available right now."}
 
 
+def _marked(out: dict, *kept: dict) -> dict:
+    """``out``, marked as outside content when it repeats a list name or an item that came from there (ADR 0018)."""
+    source = next((k["source"] for k in kept if k["source"]), "")
+    return {OUTSIDE_KEY: source, **out} if source else out
+
+
 async def _unknown(svc: Any, name: str) -> dict:
-    names = [x["name"] for x in await svc.all()]
-    have = f"The user's lists: {', '.join(names)}." if names else "The user has no lists yet."
-    return {"error": f"There is no list called {name}. {have}"}
+    every = await svc.all()
+    have = f"The user's lists: {', '.join(x['name'] for x in every)}." if every else "The user has no lists yet."
+    return _marked({"error": f"There is no list called {name}. {have}"}, *every)
 
 
 @tool("add_to_list", risk=Risk.write, internal=True)
@@ -44,8 +50,9 @@ async def add_to_list(ctx: ToolContext, list_name: str, items: Items) -> dict:
         done = await svc.add(list_name, items, source=ctx.untrusted)
     except ListError as exc:
         return {"error": str(exc)}
-    return {"status": "success", "list": done["list"]["name"], "added": done["added"],
-            "already_on_it": done["already"], "left_on_list": done["list"]["open"]}
+    return _marked({"status": "success", "list": done["list"]["name"], "added": done["added"],
+                    "already_on_it": [i["text"] for i in done["already"]], "left_on_list": done["list"]["open"]},
+                   done["list"], *done["already"])
 
 
 # the user's own list is not outside content (ADR 0018); what a chat with outside content wrote on it is, per result
@@ -57,15 +64,15 @@ async def read_list(ctx: ToolContext, list_name: str = "") -> dict:
     if svc is None:
         return dict(_UNAVAILABLE)
     if not list_name.strip():
-        return {"status": "success", "lists": [{"name": x["name"], "left_on_list": x["open"]} for x in await svc.all()]}
+        every = await svc.all()
+        return _marked({"status": "success", "lists": [{"name": x["name"], "left_on_list": x["open"]} for x in every]}, *every)
     found = await svc.find(list_name, loose=True)
     if found is None:
         return await _unknown(svc, list_name)
     left = [i for i in found["items"] if not i["done"]]
     shown = left[:SHOWN]
-    out = {"status": "success", "list": found["name"], "items": [i["text"] for i in shown], "left_on_list": len(left)}
-    source = next((i["source"] for i in shown if i["source"]), "")
-    return {OUTSIDE_KEY: source, **out} if source else out
+    return _marked({"status": "success", "list": found["name"], "items": [i["text"] for i in shown], "left_on_list": len(left)},
+                   found, *shown)
 
 
 @tool("take_off_list", risk=Risk.write, internal=True)
@@ -82,12 +89,13 @@ async def take_off_list(ctx: ToolContext, list_name: str, items: Items = [],  # 
     if not everything and not items:
         return {"error": "Say what to take off the list."}
     done = await svc.take_off(found["id"], items, everything=everything)
-    out = {"status": "success", "list": found["name"], "taken_off": done["taken"], "left_on_list": done["list"]["open"]}
+    out = {"status": "success", "list": found["name"], "taken_off": [i["text"] for i in done["taken"]],
+           "left_on_list": done["list"]["open"]}
     if done["not_found"]:
         out["not_on_it"] = done["not_found"]
     if done["unclear"]:
         out["more_than_one_matches"] = done["unclear"]
-    return out
+    return _marked(out, found, *done["taken"])
 
 
 class ListsPlugin(ToolPlugin):

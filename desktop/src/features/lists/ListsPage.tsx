@@ -1,10 +1,12 @@
 /** Lists (#690): shopping, packing, books to read. What Sentient puts on them when you ask shows here at once. */
 import { IconAlertTriangle, IconCheck, IconChecklist, IconPencil, IconPlus, IconTrash, IconX } from '@tabler/icons-react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { Button, Dialog, EmptyState, Field, IconButton, Input, PageHeader, ScrollArea, Skeleton } from '@/components/ui'
 import { useList, useListChange, useLists, useTick } from '@/hooks/lists'
+import { qk } from '@/hooks/queryKeys'
 import { ApiError, api, errorMessage } from '@/lib/api'
 import type { ListDetail, ListItem, UserList } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -142,6 +144,7 @@ function NameDialog({ open, onOpenChange, list }: { open: boolean; onOpenChange:
 function ListView({ id }: { id: string }) {
   const { data: list, isLoading, error, refetch } = useList(id)
   const change = useListChange()
+  const qc = useQueryClient()
   const navigate = useNavigate()
   const [renaming, setRenaming] = useState(false)
   const [text, setText] = useState('')
@@ -153,7 +156,8 @@ function ListView({ id }: { id: string }) {
         <Skeleton className="h-24" />
       </div>
     )
-  if (!list && error instanceof ApiError && error.status === 404)
+  // also when it was deleted somewhere else: the last answer is still there then
+  if (error instanceof ApiError && error.status === 404)
     return <EmptyState icon={<IconChecklist />} title="This list is gone" description="It was deleted." />
   if (!list)
     return (
@@ -176,12 +180,14 @@ function ListView({ id }: { id: string }) {
     change.mutate(async () => {
       const { already } = await api.lists.addItems(id, [wanted])
       if (already.length) toast(`${already[0]} is already on this list`)
-      setText('')
+      setText((now) => (now.trim() === wanted ? '' : now)) // not what was typed meanwhile
     })
   }
   const remove = () =>
     change.mutate(async () => {
       await api.lists.remove(id)
+      // gone from the names first, or /lists would open it again
+      qc.setQueryData<{ lists: UserList[] }>(qk.lists, (d) => d && { ...d, lists: d.lists.filter((l) => l.id !== id) })
       navigate('/lists')
       undo(`${list.name} is deleted`, async () => {
         await api.lists.restore(id)
@@ -199,10 +205,15 @@ function ListView({ id }: { id: string }) {
       undo(deleted.length === 1 ? '1 ticked thing is deleted' : `${deleted.length} ticked things are deleted`, () => api.lists.restoreItems(id, deleted))
     })
 
+  const row = (i: ListItem) => <Item key={i.id} listId={id} item={i} onRemove={() => removeItem(i)} />
+
   return (
     <article className="mx-auto max-w-2xl space-y-4 px-8 py-6">
       <header className="flex items-center gap-1">
-        <h2 className="min-w-0 flex-1 truncate text-lg font-semibold text-fg">{list.name}</h2>
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-lg font-semibold text-fg">{list.name}</h2>
+          {list.source && <p className="text-xs text-fg-subtle">Made in a chat that had read {list.source}</p>}
+        </div>
         <IconButton label="Rename" icon={<IconPencil size={16} />} onClick={() => setRenaming(true)} />
         <IconButton label="Delete list" icon={<IconTrash size={16} />} onClick={remove} />
       </header>
@@ -217,31 +228,25 @@ function ListView({ id }: { id: string }) {
         onKeyDown={(e) => e.key === 'Enter' && add()}
       />
 
-      {left.length > 0 ? (
-        <ul>
-          {left.map((i) => (
-            <Item key={i.id} listId={id} item={i} onRemove={() => removeItem(i)} />
-          ))}
-        </ul>
-      ) : (
+      {left.length === 0 && (
         <p className="py-4 text-center text-sm text-fg-subtle">{done.length ? 'Everything here is ticked off.' : 'Nothing on this list yet.'}</p>
       )}
 
-      {done.length > 0 && (
-        <section>
-          <div className="flex items-center justify-between border-t border-border pt-3">
-            <h3 className="text-xs font-medium text-fg-subtle">Ticked off ({done.length})</h3>
-            <Button size="sm" variant="ghost" onClick={clearDone}>
-              Delete these
-            </Button>
-          </div>
-          <ul>
-            {done.map((i) => (
-              <Item key={i.id} listId={id} item={i} onRemove={() => removeItem(i)} />
-            ))}
-          </ul>
-        </section>
-      )}
+      {/* one array for both parts, so a ticked item moves down and keeps the keyboard focus */}
+      <ul>
+        {[
+          ...left.map(row),
+          done.length > 0 && (
+            <li key="ticked" className="mt-4 flex items-center justify-between border-t border-border pt-3">
+              <h3 className="text-xs font-medium text-fg-subtle">Ticked off ({done.length})</h3>
+              <Button size="sm" variant="ghost" onClick={clearDone}>
+                Delete these
+              </Button>
+            </li>
+          ),
+          ...done.map(row)
+        ]}
+      </ul>
       {renaming && <NameDialog open onOpenChange={setRenaming} list={list} />}
     </article>
   )

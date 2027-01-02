@@ -27,13 +27,18 @@ export function useListChange() {
 export function useTick(listId: string) {
   const qc = useQueryClient()
   const key = qk.list(listId)
+  const show = (id: string, done: boolean) =>
+    qc.setQueryData<ListDetail>(key, (l) => l && { ...l, items: l.items.map((i) => (i.id === id ? { ...i, done } : i)) })
   return useMutation({
     mutationFn: ({ id, done }: { id: string; done: boolean }) => api.lists.changeItem(listId, id, { done }),
     onMutate: async ({ id, done }) => {
       await qc.cancelQueries({ queryKey: key })
-      qc.setQueryData<ListDetail>(key, (l) => l && { ...l, items: l.items.map((i) => (i.id === id ? { ...i, done } : i)) })
+      show(id, done)
     },
-    onError: (e) => toast.error("Couldn't change the list", { description: errorMessage(e) }),
+    onError: (e, { id, done }) => {
+      show(id, !done)
+      toast.error("Couldn't change the list", { description: errorMessage(e) })
+    },
     onSettled: () => qc.invalidateQueries({ queryKey: qk.lists })
   })
 }

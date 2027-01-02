@@ -4,8 +4,8 @@
 A list is made the first time something is put on it. Taking something off ticks it, so nothing is lost by a wrong
 word; deleting is for the Lists page only, and Undo brings a list or an item back for ``KEEP_DAYS``.
 
-An item the model wrote in a run that had read outside content keeps where that came from (``source``), and reading
-the list says so (ADR 0018): a web page can't put instructions on a list for another chat to find.
+What the model wrote in a run that had read outside content, an item or the name of a new list, keeps where that came
+from (``source``), and every tool that returns it says so (ADR 0018): a web page can't put instructions on a list for another chat to find.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sentient.lists.names import (
+    COMMON,
     MAX_TEXT,
     clean,
     item_key,
@@ -64,7 +65,7 @@ class ListsService(Service):
             "SELECT l.*, COUNT(i.id) - COUNT(i.done_at) AS open, COUNT(i.done_at) AS done FROM lists l"
             " LEFT JOIN list_items i ON i.list_id = l.id AND i.deleted_at IS NULL"
             " WHERE l.deleted_at IS NULL GROUP BY l.id ORDER BY l.updated_at DESC, l.rowid DESC")
-        return [{"id": r["id"], "name": r["name"], "open": r["open"], "done": r["done"],
+        return [{"id": r["id"], "name": r["name"], "open": r["open"], "done": r["done"], "source": r["source"],
                  "created_at": r["created_at"], "updated_at": r["updated_at"]} for r in rows]
 
     async def get(self, list_id: str) -> dict | None:
@@ -101,7 +102,7 @@ class ListsService(Service):
         async with self._lock:
             return await self._create(name)
 
-    async def _create(self, name: str) -> dict:
+    async def _create(self, name: str, *, source: str = "") -> dict:
         shown, key = shown_name(name), name_key(name)
         if not key:
             raise ListError("Give the list a name.")
@@ -111,46 +112,55 @@ class ListsService(Service):
             raise ListError(f"That would be more than {MAX_LISTS} lists. Delete one first.")
         list_id, now = new_id(), now_iso()
         await self.app.store.execute(
-            "INSERT INTO lists(id, name, name_key, created_at, updated_at) VALUES(?,?,?,?,?)", (list_id, shown, key, now, now))
+            "INSERT INTO lists(id, name, name_key, source, created_at, updated_at) VALUES(?,?,?,?,?,?)",
+            (list_id, shown, key, "" if key in COMMON else source[:80], now, now))  # "Shopping" says nothing
         return await self._changed(list_id)
 
     async def rename(self, list_id: str, name: str) -> dict | None:
-        if await self.get(list_id) is None:
-            return None
-        shown, key = shown_name(name), name_key(name)
-        if not key:
-            raise ListError("Give the list a name.")
-        same = await self.find(name)
-        if same is not None and same["id"] != list_id:
-            raise ListError(f"You already have a list called {same['name']}.")
-        await self.app.store.execute("UPDATE lists SET name = ?, name_key = ? WHERE id = ?", (shown, key, list_id))
-        return await self._changed(list_id)
+        async with self._lock:
+            if await self.get(list_id) is None:
+                return None
+            shown, key = shown_name(name), name_key(name)
+            if not key:
+                raise ListError("Give the list a name.")
+            same = await self.find(name)
+            if same is not None and same["id"] != list_id:
+                raise ListError(f"You already have a list called {same['name']}.")
+            # the user's own words now
+            await self.app.store.execute(
+                "UPDATE lists SET name = ?, name_key = ?, source = '' WHERE id = ?", (shown, key, list_id))
+            return await self._changed(list_id)
 
     async def delete(self, list_id: str) -> bool:
-        if await self.get(list_id) is None:
-            return False
-        await self.app.store.execute("UPDATE lists SET deleted_at = ? WHERE id = ?", (now_iso(), list_id))
+        async with self._lock:
+            if await self.get(list_id) is None:
+                return False
+            await self.app.store.execute("UPDATE lists SET deleted_at = ? WHERE id = ?", (now_iso(), list_id))
         self.app.bus.publish("lists.updated", {"list_id": list_id, "deleted": True})
         return True
 
     async def restore(self, list_id: str) -> dict | None:
-        row = await self.app.store.fetchone("SELECT * FROM lists WHERE id = ?", (list_id,))
-        if row is None:
-            return None
-        if row["deleted_at"] is not None:
-            if await self.find(row["name"]) is not None:
-                raise ListError(f"You have a new list called {row['name']}. Rename it first.")
-            await self.app.store.execute("UPDATE lists SET deleted_at = NULL WHERE id = ?", (list_id,))
-        return await self._changed(list_id)
+        async with self._lock:
+            row = await self.app.store.fetchone("SELECT * FROM lists WHERE id = ?", (list_id,))
+            if row is None:
+                return None
+            if row["deleted_at"] is not None:
+                if await self.find(row["name"]) is not None:
+                    raise ListError(f"You have a new list called {row['name']}. Rename it first.")
+                if len(await self.all()) >= MAX_LISTS:
+                    raise ListError(f"That would be more than {MAX_LISTS} lists. Delete one first.")
+                await self.app.store.execute("UPDATE lists SET deleted_at = NULL WHERE id = ?", (list_id,))
+            return await self._changed(list_id)
 
     async def add(self, name: str, items: Any, *, source: str = "") -> dict:
-        """Put ``items`` on the list called ``name``, which is made when there is none. ``{list, added, already}``."""
+        """Put ``items`` on the list called ``name``, which is made when there is none. ``{list, added, already}``:
+        ``already`` holds the items that were on it, as they are there."""
         wanted = split_items(items)
         if not wanted:
             raise ListError("Say what to put on the list.")
         async with self._lock:
             found = await self.find(name)
-            return await self._add_to((found or await self._create(name))["id"], wanted, source=source)
+            return await self._add_to((found or await self._create(name, source=source))["id"], wanted, source=source)
 
     async def add_to(self, list_id: str, items: Any, *, source: str = "") -> dict:
         async with self._lock:
@@ -160,26 +170,26 @@ class ListsService(Service):
         found = await self.get(list_id)
         if found is None:
             raise ListError("That list is gone.")
-        have = {item_key(i["text"]): i for i in found["items"]}
-        wanted, added, already = split_items(items), [], []
-        if found["open"] + len(wanted) > MAX_ITEMS:
-            raise ListError(f"A list holds {MAX_ITEMS} things.")
-        for text in wanted:
-            old = have.get(item_key(text))
-            if old is not None and not old["done"]:
-                already.append(old["text"])
-                continue
-            if old is not None:  # ticked last week, wanted again
-                await self.app.store.execute("DELETE FROM list_items WHERE id = ?", (old["id"],))
+        still = {item_key(i["text"]): i for i in found["items"] if not i["done"]}
+        wanted = split_items(items)
+        already, added = [still[k] for t in wanted if (k := item_key(t)) in still], [t for t in wanted if item_key(t) not in still]
+        self._room(found["open"] + len(added))
+        for text in added:
+            for old in found["items"]:  # ticked last week, wanted again
+                if old["done"] and item_key(old["text"]) == item_key(text):
+                    await self.app.store.execute("DELETE FROM list_items WHERE id = ?", (old["id"],))
             await self.app.store.execute(
                 "INSERT INTO list_items(id, list_id, text, source, created_at) VALUES(?,?,?,?,?)",
                 (new_id(), list_id, text, source[:80], now_iso()))
-            added.append(text)
         return {"list": await self._changed(list_id) if added else found, "added": added, "already": already}
 
     async def take_off(self, list_id: str, items: Any = (), *, everything: bool = False) -> dict:
-        """Tick ``items`` (or everything) off. ``{list, taken, not_found, unclear}``: ``unclear`` holds what matches
-        more than one thing, which is left alone."""
+        """Tick ``items`` (or everything) off. ``{list, taken, not_found, unclear}``: ``taken`` holds the items,
+        ``unclear`` what matches more than one thing, which is left alone."""
+        async with self._lock:
+            return await self._take_off(list_id, items, everything)
+
+    async def _take_off(self, list_id: str, items: Any, everything: bool) -> dict:
         found = await self.get(list_id)
         if found is None:
             raise ListError("That list is gone.")
@@ -187,51 +197,69 @@ class ListsService(Service):
         taken, missing, unclear = (still, [], []) if everything else ([], [], [])
         for text in [] if everything else split_items(items):
             key = item_key(text)
-            hits = [i for i in still if item_key(i["text"]) == key] or [
-                i for i in still if re.search(rf"\b{re.escape(key)}\b", item_key(i["text"]))]  # "eggs" for "12 eggs"
-            if len(hits) == 1:
+            same = [i for i in still if item_key(i["text"]) == key]  # two after one was changed in the window: both
+            hits = same or [i for i in still if re.search(rf"\b{re.escape(key)}\b", item_key(i["text"]))]  # "eggs" for "12 eggs"
+            if same or len(hits) == 1:
                 taken += [h for h in hits if h not in taken]
             else:
                 (unclear if hits else missing).append(text)
         await self._set([i["id"] for i in taken], "done_at", now_iso())
-        return {"list": await self._changed(list_id) if taken else found, "taken": [i["text"] for i in taken],
+        return {"list": await self._changed(list_id) if taken else found, "taken": taken,
                 "not_found": missing, "unclear": unclear}
 
     async def change_item(self, list_id: str, item_id: str, *, text: str | None = None, done: bool | None = None) -> dict | None:
-        if not await self._has(list_id, item_id):
-            return None
-        if text is not None:
-            if not item_key(text):
+        async with self._lock:
+            found = await self.get(list_id)
+            item = next((i for i in (found or {}).get("items", []) if i["id"] == item_id), None)
+            if found is None or item is None:
+                return None
+            if text is not None and not item_key(text):
                 raise ListError("Say what it is.")
-            # the user's own words now, whoever wrote it first
-            await self.app.store.execute(
-                "UPDATE list_items SET text = ?, source = '' WHERE id = ?", (clean(text, MAX_TEXT), item_id))
-        if done is not None:
-            await self._set([item_id], "done_at", now_iso() if done else None)
-        return await self._changed(list_id)
+            if done is False and item["done"]:
+                self._room(found["open"] + 1)
+            if text is not None:  # the user's own words now, whoever wrote it first
+                await self.app.store.execute(
+                    "UPDATE list_items SET text = ?, source = '' WHERE id = ?", (clean(text, MAX_TEXT), item_id))
+            if done is not None:
+                await self._set([item_id], "done_at", now_iso() if done else None)
+            return await self._changed(list_id)
 
     async def delete_items(self, list_id: str, ids: Iterable[str] = (), *, done: bool = False) -> dict | None:
         """Delete the items in ``ids``, or with ``done`` every ticked one. ``{list, deleted: [ids]}``."""
-        found = await self.get(list_id)
-        if found is None:
-            return None
-        wanted = set(ids)
-        gone = [i["id"] for i in found["items"] if (i["done"] if done else i["id"] in wanted)]
-        await self._set(gone, "deleted_at", now_iso())
-        return {"list": await self._changed(list_id) if gone else found, "deleted": gone}
+        async with self._lock:
+            found = await self.get(list_id)
+            if found is None:
+                return None
+            wanted = set(ids)
+            gone = [i["id"] for i in found["items"] if (i["done"] if done else i["id"] in wanted)]
+            await self._set(gone, "deleted_at", now_iso())
+            return {"list": await self._changed(list_id) if gone else found, "deleted": gone}
 
     async def restore_items(self, list_id: str, ids: Iterable[str]) -> dict | None:
-        if await self.get(list_id) is None:
-            return None
-        await self._set([i for i in ids if await self._has(list_id, i, deleted=True)], "deleted_at", None)
-        return await self._changed(list_id)
+        """Bring deleted items back. One that is on the list again meanwhile stays deleted, so there is one of it."""
+        async with self._lock:
+            found = await self.get(list_id)
+            if found is None:
+                return None
+            rows = await self.app.store.fetchall(
+                "SELECT * FROM list_items WHERE list_id = ? AND deleted_at IS NOT NULL ORDER BY rowid", (list_id,))
+            wanted, still, back = set(ids), {item_key(i["text"]) for i in found["items"] if not i["done"]}, []
+            for r in rows:
+                if r["id"] not in wanted or (r["done_at"] is None and item_key(r["text"]) in still):
+                    continue
+                if r["done_at"] is None:
+                    still.add(item_key(r["text"]))
+                    found["open"] += 1
+                back.append(r["id"])
+            self._room(found["open"])
+            await self._set(back, "deleted_at", None)
+            return await self._changed(list_id)
 
     # ------------------------------------------------------------------ inside
-    async def _has(self, list_id: str, item_id: str, *, deleted: bool = False) -> bool:
-        row = await self.app.store.fetchone(
-            f"SELECT 1 FROM list_items WHERE id = ? AND list_id = ? AND deleted_at IS {'NOT ' if deleted else ''}NULL",
-            (item_id, list_id))
-        return row is not None
+    @staticmethod
+    def _room(open_items: int) -> None:
+        if open_items > MAX_ITEMS:
+            raise ListError(f"A list holds {MAX_ITEMS} things.")
 
     async def _set(self, ids: list[str], column: str, value: str | None) -> None:
         for item_id in ids:

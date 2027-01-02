@@ -225,6 +225,8 @@ async def _list_plan(app: SentientApp, out: QuickPlan) -> QuickPlan | None:
     if lists is None:
         return None
     if cmd.action == "list_names":
+        if any(x["source"] for x in await lists.all()):
+            return None
         out.calls = [_call("read_list", list_name="")]
         out.reply = lambda results: pack.list_read(results[0][0])
         return out
@@ -242,6 +244,8 @@ async def _list_plan(app: SentientApp, out: QuickPlan) -> QuickPlan | None:
         name = every[0]["name"]
     found = await lists.find(name, loose=cmd.action != "list_add")
     if found is None and not (cmd.action == "list_add" and pack.list_is_common(name)):
+        return None
+    if found and found["source"]:
         return None
     if cmd.action == "list_add":
         out.calls = [_call("add_to_list", list_name=name, items=cmd.items)]

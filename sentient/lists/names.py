@@ -10,6 +10,11 @@ MAX_NAME, MAX_TEXT = 60, 200
 # one list, whatever it is called today
 _SAME = {"grocery": "shopping", "groceries": "shopping", "supermarket": "shopping", "shop": "shopping", "grocery shopping": "shopping",
          "todo": "to do"}
+# names anyone would use, by ``name_key``
+COMMON = {
+    "shopping", "packing", "to do", "wish", "reading", "book", "books", "movie", "movies", "watch", "bucket", "gift", "gifts",
+    "books to read", "movies to watch", "chores", "ideas", "errands",
+}
 # said as one thing, not two
 _TOGETHER = re.compile(r"\b(?:mac(?:aroni)? and cheese|salt and pepper|fish and chips|half and half|peanut butter and jelly|"
                        r"gin and tonic|rice and beans|bread and butter pudding|salt and vinegar \w+|cookies and cream)\b", re.I)
@@ -32,7 +37,7 @@ def _single(word: str) -> str:
 
 def name_key(name: str) -> str:
     """What two names of the same list share: "My shopping list", "groceries" and "Shopping" are one."""
-    s = _words(name)
+    s = _words(shown_name(name))  # the name as it is kept, cut to its length
     s = re.sub(r"^(?:my|the|our|a|an)\s+", "", s)
     s = re.sub(r"\s+lists?$", "", s)
     return _SAME.get(s, s)
@@ -60,8 +65,8 @@ def split_items(value: Any) -> list[str]:
     if isinstance(value, list | tuple):
         parts = list(value)
     else:
-        text = _TOGETHER.sub(lambda m: m[0].replace(" and ", "\0"), str(value or ""))
-        parts = [p.replace("\0", " and ") for p in re.split(r"\s*[,;\n]\s*|\s+and\s+", text)]
+        text = _TOGETHER.sub(lambda m: re.sub(r"\s+(and)\s+", "\0\\1\0", m[0], flags=re.I), str(value or ""))
+        parts = [p.replace("\0", " ") for p in re.split(r"\s*[,;\n]\s*|\s+and\s+", text, flags=re.I)]
     out: dict[str, str] = {}
     for p in parts:
         text = clean(p.get("text") or p.get("name") or p.get("item") if isinstance(p, dict) else p, MAX_TEXT)

@@ -81,9 +81,10 @@ async def add_items(request: Request, list_id: str, body: ItemsBody):
     lists = get_core(request).lists
     _or_404(await lists.get(list_id))
     try:
-        return await lists.add_to(list_id, body.items)
+        done = await lists.add_to(list_id, body.items)
     except ListError as exc:
         raise HTTPException(400, str(exc)) from exc
+    return {**done, "already": [i["text"] for i in done["already"]]}
 
 
 @router.patch("/{list_id}/items/{item_id}")
@@ -96,7 +97,9 @@ async def change_item(request: Request, list_id: str, item_id: str, body: ItemBo
 
 @router.delete("/{list_id}/items/{item_id}")
 async def delete_item(request: Request, list_id: str, item_id: str):
-    return _or_404(await get_core(request).lists.delete_items(list_id, [item_id]))
+    done = _or_404(await get_core(request).lists.delete_items(list_id, [item_id]))
+    _or_404(done["deleted"], "item")
+    return done
 
 
 @router.post("/{list_id}/clear-done")
@@ -107,4 +110,7 @@ async def clear_done(request: Request, list_id: str):
 
 @router.post("/{list_id}/items/restore")
 async def restore_items(request: Request, list_id: str, body: IdsBody):
-    return _or_404(await get_core(request).lists.restore_items(list_id, body.ids))
+    try:
+        return _or_404(await get_core(request).lists.restore_items(list_id, body.ids))
+    except ListError as exc:
+        raise HTTPException(409, str(exc)) from exc

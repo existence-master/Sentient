@@ -3631,6 +3631,8 @@ export interface UserList {
   /** How many things are still on it, and how many are ticked off. */
   open: number
   done: number
+  /** As on ListItem, for a name that isn't an everyday one. */
+  source: string
   created_at: ISODate
   updated_at: ISODate
 }
