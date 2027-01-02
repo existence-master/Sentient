@@ -97,7 +97,7 @@ async def test_rewinding_takes_the_later_turns_out_of_what_the_model_sees_and_un
 
     res = await rewind.rewind(app, sid, await message(app, sid, "Post it"))
     await say(app, sid, "Never mind, Pune instead", "Pune it is.")
-    assert "Goa it is." in sent_to_model(app) and "Posted." not in sent_to_model(app) and "train" not in sent_to_model(app)
+    assert "Goa it is." in sent_to_model(app) and "Posted." not in sent_to_model(app) and "the train" not in sent_to_model(app)
     with pytest.raises(rewind.CantRewind, match="went on since"):
         await rewind.undo(app, sid, res["rewound_id"])
     await app.delete_chat(sid)
@@ -115,7 +115,7 @@ async def test_a_fork_is_a_new_chat_and_its_copies_count_only_once(app):
     assert forked["visited_hosts"] == '["a.example"]'
 
     await say(app, new, "Post it again", "Not twice.")
-    assert "Posted." in sent_to_model(app) and "train" not in sent_to_model(app)
+    assert "Posted." in sent_to_model(app) and "the train" not in sent_to_model(app)
     assert len(await did(app)) == 1
     assert [m["session_id"] for m in await app.store.search_messages("posted")] == [sid]
     assert not [m for _, chunk in await app.memory.episodic.pending_chunks() for m in chunk if m["session_id"] == new and m["content"] == "Posted."]

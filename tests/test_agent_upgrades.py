@@ -753,12 +753,13 @@ def test_capability_rules_follow_available_tools():
     base = dict(snapshot={}, facts=[], skills_index="", assistant_name="Sentient", user_name="Maya",
                 channel="desktop")
     plain = build_system_prompt(**base, tool_names=["memory_recall"])
-    assert "browser_ask_user" not in plain and "execute_code" not in plain
+    assert "browser_ask_user" not in plain and "execute_code" not in plain and "training is old" not in plain
     rich = build_system_prompt(
-        **base, tool_names=["browser_open", "execute_code", "delegate_task", "device_take_photo"],
+        **base, tool_names=["browser_open", "execute_code", "delegate_task", "device_take_photo", "web_search"],
         user_context="- Likes short answers",
     )
     assert "browser_ask_user" in rich and "Never type passwords" in rich
+    assert "training is old" in rich  # a question about something that changes is looked up (#695)
     assert "Use execute_code" in rich and "delegate_task" in rich and "device_*" in rich
     assert "## How the user likes things\n- Likes short answers" in rich
 

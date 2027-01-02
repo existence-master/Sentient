@@ -6,7 +6,7 @@ solved this with an extra LLM call per turn (the "Stage 1" router). v3 does it
 without an LLM call:
 
 - a few core tools are always offered (clock, memory recall/remember, skills,
-  task delegation);
+  task delegation), and web search with every question;
 - every other visible plugin is scored against the user's message by embedding
   similarity to its description and selection hint, plus a keyword boost;
 - plugins used recently in the same conversation stay available;
@@ -45,6 +45,8 @@ ALWAYS_TOOLS = (
 # Offered on every turn too, but only while their app is visible: folder_search exists once the user added folders
 # (#176), and their notes may answer anything.
 ALWAYS_WHEN_AVAILABLE = ("folder_search",)
+# Offered with every question: its answer may have changed since the model was trained, and only the model can tell (#695).
+SEARCH_TOOL = "web_search"
 # Offered with any tool that reads outside content (email, the web, messages): the tool-less reader that returns only
 # the fields asked for (#144, ADR 0031).
 READER_TOOL = "read_with_reader"
@@ -57,6 +59,18 @@ _STOP = {
 }
 
 
+# A question, also typed without "?" or an apostrophe ("whats the price of gold"). A request that only starts like one is
+# not ("can you do me a favor", "have the report sent", "when you get a minute"): search would take another tool's place.
+_ASKS = re.compile(
+    r"\?|^\W*(?:(?:hey|hi|hello|ok|okay|so|and|sentient|please|just|(?:can|could|would|will)\s+you|do\s+you\s+know|any\s+idea|"
+    r"tell\s+me|let\s+me\s+know|find\s+out|check|i\s+wonder|i(?:\s+want|'d\s+like)\s+to\s+know)\W+)*"
+    r"(?:(?:who|what|where|how)s?|whens|whom|whose|when(?!\s+(?:i|we|you)\b)|which|why|is|are|was|were|does|did|has|look\s+up|"
+    r"(?:do|have)\s+(?:i|we|they|you|people|any|most|all)|(?:can|will|should)\s+(?!you\b|do\b)|"
+    # "do banks open on Sundays", "have mortgage rates changed", never "do the dishes tonight" or "have the report sent"
+    r"do\s+(?:the\s+)?(?!this\b)(?:\w+\s+)?\w+s\s+(?!for\b|in\b|on\b|at\b|to\b|with\b|and\b|now\b|today\b|tonight\b|tomorrow\b|please\b)\w+|"
+    r"have\s+(?!the\b|my\b|this\b)(?:\w+\s+){0,2}\w+s\s+(?:\w+\s+)?(?:been|gone|\w+e[dn]))\b",
+    re.IGNORECASE,
+)
 # Trigger phrases for capabilities small embedding models match poorly. Keys are tool-name prefixes, so
 # the boost applies to whichever plugin registers those tools.
 # Other ways to say "email" (#623). They count as that word, not as a trigger: a boost would push out another app the
@@ -141,6 +155,7 @@ TOOL_TRIGGERS: dict[str, tuple[str, ...]] = {
 TRIGGER_BOOST = 0.45
 # A plugin with more tools than the room left keeps at least this many slots when it is offered partially.
 MIN_PARTIAL = 4
+MIN_ROOM = 2  # an app is offered with at least two tools: one to find something, one to act on it
 MAX_LAST_TOOLS = 4  # tools of the last reply that stay offered for the next message, whatever it says
 # Words that mark a server's discovery tools and its action tools (search-then-execute MCP servers).
 DISCOVER_WORDS = frozenset({"search", "list", "schema", "find", "discover"})
@@ -357,14 +372,18 @@ class ToolSelector:
         chosen += [n for n in last if n not in chosen][: room // 2 if named - going_on else room]
         # after the tools the user named, so those always fit first
         chosen += [n for n in ALWAYS_WHEN_AVAILABLE if n in visible_names and n not in chosen and len(chosen) < budget]
+        before_apps = set(chosen)
         scores: dict[str, float] = {}
         triggered: set[str] = set()
+        matched: set[str] = set()  # a word of the message is one of the app's: "inbox" is mail
         for p in plugins:
             score = _cos(qvec, self._plugin_vecs[p["id"]]) if qvec is not None and p["id"] in self._plugin_vecs else 0.0
             vocab = _words(
                 f"{p['id']} {p['display_name']} {p['selection_hint']} " + " ".join(t["name"] for t in p["tools"])
             )
             score += min(len(words & vocab), 3) * 0.15
+            if words & vocab:
+                matched.add(p["id"])
             if recent_plugins and p["id"] in recent_plugins:
                 score += 0.5
             if triggers and any(t["name"].startswith(prefix) for prefix in triggers for t in p["tools"]):
@@ -391,10 +410,11 @@ class ToolSelector:
                 chosen.extend(t["name"] for t in tools)
                 continue
             # too big for the room left: offer its best tools when it was named, is the best match, a trigger
-            # phrase points at it, or some of its tools match the message by name or description
+            # phrase points at it, or the message has one of its words or a word of one of its tools
             scored = _tool_scores({**p, "tools": tools}, stems)
-            if room < 2 or not (
-                p["id"] in named or p["id"] in triggered or p["id"] in going_on or i == 0 or any(s[0] > 0 for s in scored)
+            if room < MIN_ROOM or not (
+                p["id"] in named or p["id"] in triggered or p["id"] in going_on or p["id"] in matched or i == 0
+                or any(s[0] > 0 for s in scored)
             ):
                 continue
             # leave room for the smaller relevant plugins after it; a named plugin only for those also named
@@ -408,6 +428,17 @@ class ToolSelector:
                 if n and reserve + n <= room - keep:
                     reserve += n
             chosen.extend(_best_tools(tools, scored, room - reserve))
+        if SEARCH_TOOL in visible_names and SEARCH_TOOL not in chosen and _ASKS.search(text):
+            # every app the question is about keeps its place: a full list gives up the least fitting tool of the app
+            # with the most, never one of an app's last two (find it, then act on it)
+            if len(chosen) >= budget:
+                given = [[t for t in p["tools"] if t["name"] in chosen and t["name"] not in before_apps] for p in relevant]
+                p, most = max(zip(relevant, given, strict=True), key=lambda x: len(x[1]), default=(None, []))
+                if len(most) > MIN_ROOM:
+                    best = _best_tools(most, _tool_scores({**p, "tools": most}, stems), len(most) - 1)
+                    chosen = [n for n in chosen if n in best or n not in {t["name"] for t in most}]
+            if len(chosen) < budget:
+                chosen.append(SEARCH_TOOL)
         if READER_TOOL in visible_names and READER_TOOL not in chosen and any(
             (t := registry.get(n)) is not None and brings_untrusted(t)
             for n in chosen if n not in ALWAYS_TOOLS and n not in ALWAYS_WHEN_AVAILABLE
