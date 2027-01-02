@@ -4744,7 +4744,8 @@ registered. Nothing leaves the computer, and there is no REST route.
   players did it, or `{error}` when no player is open. It reaches every player
   that tells Windows what it plays. `pause` pauses all that play; the others act on one: the one that plays, else the one
   Windows puts first. It never returns a title. On macOS (#703) it reaches Music and Spotify only, as macOS has no open
-  way to control other players, and the error says so; with both open and paused, Spotify is the one it continues.
+  way to control other players, and the error says so; with both open and paused, `play` continues the
+  one that was last seen playing, else Spotify.
 - `media_now_playing()` (risk `read`; a result with a title is marked as outside content, as a web page sets its own) → `{status, playing: [{title,
   artist}], paused: [{title, artist}]}`.
 - `computer_volume(level?, change = 0, mute?)` (risk `write`, `internal`) → `{status, volume, muted}`. Choosing a volume
@@ -4756,7 +4757,8 @@ registered. Nothing leaves the computer, and there is no REST route.
 - `lock_computer()` (risk `write`, asks in mode "ask") → `{status}`.
 
 On macOS the system asks the user once whether Sentient may control Music or Spotify. After a no, the tools answer with
-where to allow it (System Settings, Privacy & Security, Automation). Volume, apps and the lock screen need no permission.
+where to allow it (System Settings, Privacy & Security, Automation), unless the other player is the one that plays.
+`pause` always says it, as the player it can't reach may still be playing. Volume, apps and the lock screen need no permission.
 
 `internal` here means no question: what it does is heard at once and undone with a word. Work nobody asked for (ADR 0017)
 can't use any of them but `media_now_playing`.

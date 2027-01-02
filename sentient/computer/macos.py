@@ -21,21 +21,25 @@ NO_PLAYER = "On a Mac I can only control Music and Spotify, and neither is open.
 NOT_ALLOWED = ("macOS doesn't let Sentient control {app}. You can allow it in System Settings, Privacy & Security, "
                "Automation.")
 
-# Asking an app that is closed for anything but running() would open it. Spotify first: macOS opens Music by itself
-# when a play key is pressed, so an idle Music says little.
+# Asking an app that is closed for anything but running() would open it. The player that was last seen playing goes first,
+# so "play" continues what "pause" stopped. Else Spotify: macOS opens Music by itself when a play key is pressed.
 _MEDIA = r"""
 function run(argv) {
-  const action = argv[0], open = [], out = {players: [], done: 0, refused: 0, denied: ''}
+  const action = argv[0], last = argv[1], open = [], out = {players: [], done: 0, refused: 0, denied: '', last}
   for (const [name, id] of [['Spotify', 'com.spotify.client'], ['Music', 'com.apple.Music']]) {
-    try { const app = Application(id); if (app.running()) open.push({name, app}) } catch (e) { }
+    try { const app = Application(id); if (app.running()) open[name === last ? 'unshift' : 'push']({name, app}) } catch (e) { }
   }
   const state = p => String(p.app.playerState())
   for (const p of open) {
     try { p.state = state(p) } catch (e) { if (e.errorNumber === -1743) out.denied = p.name; p.state = '' }
   }
   const known = open.filter(p => p.state)
-  if (known.length) out.denied = ''
   const playing = known.filter(p => p.state === 'playing')
+  if (playing.length) out.last = playing[0].name
+  // One that macOS keeps from us may be the one that plays. That doesn't matter when another one plays or can start,
+  // but "pause" can't say that all is quiet
+  if (action === 'play' ? known.length : action !== 'pause' && playing.length) out.denied = ''
+  if (out.denied && action !== 'pause') return JSON.stringify(out)
   if (action === 'players') {
     for (const p of playing.concat(known.filter(p => p.state === 'paused'))) {
       let title = '', artist = ''
@@ -59,7 +63,7 @@ function run(argv) {
         ok = true
       }
     } catch (e) { }
-    if (ok) out.done++; else out.refused++
+    if (ok) { out.done++; out.last = p.name } else out.refused++
   }
   return JSON.stringify(out)
 }
@@ -94,14 +98,14 @@ def _run(args: list[str], script: str = "") -> subprocess.CompletedProcess[str]:
         raise ComputerError("macOS didn't answer.") from exc
 
 
-def _media(action: str) -> dict[str, Any]:
-    done = _run(["/usr/bin/osascript", "-l", "JavaScript", "-", action], _MEDIA)
+def _media(action: str, last: str) -> dict[str, Any]:
+    done = _run(["/usr/bin/osascript", "-l", "JavaScript", "-", action, last], _MEDIA)
     try:
         out = json.loads(done.stdout)
     except ValueError as exc:
         raise ComputerError("macOS didn't allow that.") from exc
     if out["denied"]:
-        raise ComputerError(NOT_ALLOWED.format(app=out["denied"]))
+        raise ComputerError((f"{out['last']} is paused. " if out["done"] else "") + NOT_ALLOWED.format(app=out["denied"]))
     return out
 
 
@@ -110,14 +114,22 @@ def _folders() -> list[Path]:
 
 
 class MacOS:
+    def __init__(self) -> None:
+        self._last = ""  # the player that was last seen playing
+
+    def _ask(self, action: str) -> dict[str, Any]:
+        out = _media(action, self._last)
+        self._last = out["last"]
+        return out
+
     def players(self) -> list[Player]:
-        found = _media("players")["players"]
+        found = self._ask("players")["players"]
         if not found:
             raise ComputerError(NO_PLAYER)
         return [{"playing": bool(p["playing"]), "title": p["title"], "artist": p["artist"]} for p in found]
 
     def media(self, action: MediaAction) -> tuple[int, int]:
-        out = _media(action)
+        out = self._ask(action)
         return int(out["done"]), int(out["refused"])
 
     def volume(self, level: int | None = None, mute: bool | None = None) -> tuple[int, bool]:

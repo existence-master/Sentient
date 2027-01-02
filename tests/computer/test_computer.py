@@ -272,17 +272,18 @@ def mac(monkeypatch):
 
 
 def _heard(**what) -> str:
-    return json.dumps({"players": [], "done": 0, "refused": 0, "denied": ""} | what)
+    return json.dumps({"players": [], "done": 0, "refused": 0, "denied": "", "last": ""} | what)
 
 
 def test_mac_players(mac):
     system, calls, answers = mac
     song = {"playing": True, "title": "Blue in Green", "artist": "Miles Davis"}
-    answers += [_heard(players=[song]), _heard(done=1), _heard(done=1, refused=1)]
+    answers += [_heard(players=[song], last="Music"), _heard(done=1, last="Music"), _heard(done=1, refused=1)]
     assert system.players() == [song]
     assert system.media("next") == (1, 0)
     assert system.media("pause") == (1, 1)
-    assert [args[-1] for args, _ in calls] == ["players", "next", "pause"]
+    # "play" after "pause" goes on with the player that played last, not with any that is open
+    assert [args[-2:] for args, _ in calls] == [["players", ""], ["next", "Music"], ["pause", "Music"]]
     assert len({kw["input"] for _, kw in calls}) == 1  # one fixed script, the action is an argument
 
 
@@ -328,6 +329,52 @@ def test_mac_apps_start_without_the_engines_keys(mac, monkeypatch, tmp_path):
     assert not {"OPENAI_API_KEY", "SENTIENT_HOME"} & set(kw["env"])
     with pytest.raises(ComputerError, match="couldn't open Spotify"):
         system.open_app(apps[1])
+
+
+STAND_IN_PLAYERS = """
+const states = %s
+const StandIn = id => {
+  const name = id === 'com.apple.Music' ? 'Music' : 'Spotify'
+  return {
+    running: () => name in states,
+    playerState: () => { if (states[name] === 'denied') throw Object.assign(new Error(), {errorNumber: -1743}); return states[name] },
+    play: () => { states[name] = 'playing' }, pause: () => { states[name] = 'paused' }, nextTrack: () => { }, previousTrack: () => { },
+    currentTrack: {name: () => 'on ' + name, artist: () => ''},
+  }
+}
+"""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+@pytest.mark.parametrize("states, action, expected", [
+    ({"Spotify": "paused", "Music": "playing"}, "pause", ((1, 0), "Music")),
+    ({"Spotify": "paused", "Music": "paused"}, "play", ((1, 0), "Spotify")),
+    ({"Spotify": "playing", "Music": "playing"}, "pause", ((2, 0), "Music")),
+    ({"Spotify": "denied", "Music": "paused"}, "play", ((1, 0), "Music")),
+    ({"Spotify": "denied", "Music": "playing"}, "next", ((1, 0), "Music")),
+    ({"Spotify": "denied", "Music": "playing"}, "pause", "Music is paused. macOS doesn't let Sentient control Spotify"),
+    ({"Spotify": "denied", "Music": "paused"}, "pause", "macOS doesn't let Sentient control Spotify"),
+    ({"Spotify": "denied", "Music": "paused"}, "next", "macOS doesn't let Sentient control Spotify"),
+    ({"Spotify": "denied", "Music": "paused"}, "players", "macOS doesn't let Sentient control Spotify"),
+    ({"Spotify": "denied", "Music": "playing"}, "players", ([{"playing": True, "title": "on Music", "artist": ""}], "Music")),
+])
+def test_macos_script_picks_the_right_player(monkeypatch, states, action, expected):
+    """The real script with stand-ins for both players, so no music is touched."""
+    from sentient.computer import macos
+
+    script = macos._MEDIA.replace("Application(id)", "StandIn(id)")
+    assert "Application(" not in script
+    monkeypatch.setattr(macos, "_MEDIA", STAND_IN_PLAYERS % json.dumps(states) + script)
+    system = macos.MacOS()
+
+    def ask():
+        return system.players() if action == "players" else system.media(action)
+
+    if isinstance(expected, str):
+        with pytest.raises(ComputerError, match="^" + expected):
+            ask()
+    else:
+        assert (ask(), system._last) == expected
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")

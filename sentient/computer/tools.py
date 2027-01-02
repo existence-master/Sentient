@@ -20,7 +20,7 @@ def _service(ctx: ToolContext) -> Any:
 @tool(risk=Risk.write, internal=True)
 async def media_control(ctx: ToolContext, action: MediaAction) -> dict:
     """Pause, resume or skip the music or video playing on the user's computer, in whatever app or browser tab it
-    plays. It can't choose what to play."""
+    plays (on a Mac only in Music and Spotify). It can't choose what to play."""
     try:
         done, refused = await _service(ctx).media(action)
         if done and refused:  # only pausing reaches several
