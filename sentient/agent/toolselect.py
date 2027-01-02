@@ -343,17 +343,18 @@ class ToolSelector:
         chosen += [n for n in last if n not in chosen][: room // 2 if named - going_on else room]
         # after the tools the user named, so those always fit first
         chosen += [n for n in ALWAYS_WHEN_AVAILABLE if n in visible_names and n not in chosen and len(chosen) < budget]
-        if SEARCH_TOOL in visible_names and SEARCH_TOOL not in chosen and _ASKS.search(text) \
-                and len(chosen) + 1 + MIN_ROOM <= budget:  # an app needs two places (find it, then act on it)
-            chosen.append(SEARCH_TOOL)
+        before_apps = set(chosen)
         scores: dict[str, float] = {}
         triggered: set[str] = set()
+        matched: set[str] = set()  # a word of the message is one of the app's: "inbox" is mail
         for p in plugins:
             score = _cos(qvec, self._plugin_vecs[p["id"]]) if qvec is not None and p["id"] in self._plugin_vecs else 0.0
             vocab = _words(
                 f"{p['id']} {p['display_name']} {p['selection_hint']} " + " ".join(t["name"] for t in p["tools"])
             )
             score += min(len(words & vocab), 3) * 0.15
+            if words & vocab:
+                matched.add(p["id"])
             if recent_plugins and p["id"] in recent_plugins:
                 score += 0.5
             if triggers and any(t["name"].startswith(prefix) for prefix in triggers for t in p["tools"]):
@@ -380,10 +381,11 @@ class ToolSelector:
                 chosen.extend(t["name"] for t in tools)
                 continue
             # too big for the room left: offer its best tools when it was named, is the best match, a trigger
-            # phrase points at it, or some of its tools match the message by name or description
+            # phrase points at it, or the message has one of its words or a word of one of its tools
             scored = _tool_scores({**p, "tools": tools}, stems)
             if room < MIN_ROOM or not (
-                p["id"] in named or p["id"] in triggered or p["id"] in going_on or i == 0 or any(s[0] > 0 for s in scored)
+                p["id"] in named or p["id"] in triggered or p["id"] in going_on or p["id"] in matched or i == 0
+                or any(s[0] > 0 for s in scored)
             ):
                 continue
             # leave room for the smaller relevant plugins after it; a named plugin only for those also named
@@ -397,8 +399,17 @@ class ToolSelector:
                 if n and reserve + n <= room - keep:
                     reserve += n
             chosen.extend(_best_tools(tools, scored, room - reserve))
-        if SEARCH_TOOL in visible_names and SEARCH_TOOL not in chosen and len(chosen) < budget and _ASKS.search(text):
-            chosen.append(SEARCH_TOOL)  # a small budget: after the apps the question is about
+        if SEARCH_TOOL in visible_names and SEARCH_TOOL not in chosen and _ASKS.search(text):
+            # every app the question is about keeps its place: a full list gives up the least fitting tool of the app
+            # with the most, never one of an app's last two (find it, then act on it)
+            if len(chosen) >= budget:
+                given = [[t for t in p["tools"] if t["name"] in chosen and t["name"] not in before_apps] for p in relevant]
+                p, most = max(zip(relevant, given, strict=True), key=lambda x: len(x[1]), default=(None, []))
+                if len(most) > MIN_ROOM:
+                    best = _best_tools(most, _tool_scores({**p, "tools": most}, stems), len(most) - 1)
+                    chosen = [n for n in chosen if n in best or n not in {t["name"] for t in most}]
+            if len(chosen) < budget:
+                chosen.append(SEARCH_TOOL)
         if READER_TOOL in visible_names and READER_TOOL not in chosen and any(
             (t := registry.get(n)) is not None and brings_untrusted(t)
             for n in chosen if n not in ALWAYS_TOOLS and n not in ALWAYS_WHEN_AVAILABLE

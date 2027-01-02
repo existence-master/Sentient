@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from sentient.agent.toolselect import ALWAYS_TOOLS, ToolSelector, is_local_model, tools_of_last_turn
 from sentient.config.schema import SentientConfig
 from sentient.tools.base import Risk, ToolContext, ToolPlugin, tool
@@ -114,6 +116,16 @@ async def test_web_search_doesnt_take_the_last_place_from_the_app_asked_about():
     mail = await pick("What did Priya email me?", model="ollama_chat/qwen3:8b")
     assert {"gmail_search", "gmail_send"} <= set(mail) and "web_search" not in mail
     assert "web_search" in await pick("who won Wimbledon?", model="ollama_chat/qwen3:8b")  # no app is meant
+
+
+@pytest.mark.parametrize(("places", "mail", "search"), [(4, 2, False), (5, 2, True), (6, 3, True)])
+async def test_web_search_leaves_every_app_asked_about(places, mail, search):
+    o = owner(budget_local=len(ALWAYS_TOOLS) + places)
+    o.registry.register(plugin("internet_search", "search the internet", "web_search"))
+    names = await ToolSelector(o).select("What is new in my email inbox, and what is the weather forecast?", model="ollama_chat/qwen3:8b")
+    assert len(names) <= len(ALWAYS_TOOLS) + places
+    assert {"weather_current", "weather_forecast"} <= set(names) and sum(n.startswith("gmail_") for n in names) == mail
+    assert ("web_search" in names) is search
 
 
 # ---------------------------------------------------------------------------- large MCP servers
