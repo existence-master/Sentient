@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 from datetime import UTC, datetime
 
@@ -248,3 +250,91 @@ def test_windows_finds_its_own_apps():
     assert all(set(a) == {"name", "id"} for a in windows.Windows().apps())
     with pytest.raises(ComputerError, match="didn't allow"):
         windows._powershell("throw 'no'")
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    """The Mac's side with a stand-in for the programs it runs: what each call was, and what comes back."""
+    from sentient.computer import macos
+
+    calls: list = []
+    answers: list = []
+
+    def run(args, **kw):
+        calls.append((args, kw))
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return subprocess.CompletedProcess(args, 0 if answer is not None else 1, answer or "", "")
+
+    monkeypatch.setattr(macos.subprocess, "run", run)
+    return macos.MacOS(), calls, answers
+
+
+def _heard(**what) -> str:
+    return json.dumps({"players": [], "done": 0, "refused": 0, "denied": ""} | what)
+
+
+def test_mac_players(mac):
+    system, calls, answers = mac
+    song = {"playing": True, "title": "Blue in Green", "artist": "Miles Davis"}
+    answers += [_heard(players=[song]), _heard(done=1), _heard(done=1, refused=1)]
+    assert system.players() == [song]
+    assert system.media("next") == (1, 0)
+    assert system.media("pause") == (1, 1)
+    assert [args[-1] for args, _ in calls] == ["players", "next", "pause"]
+    assert len({kw["input"] for _, kw in calls}) == 1  # one fixed script, the action is an argument
+
+
+def test_mac_says_why_it_cannot_reach_a_player(mac):
+    system, _, answers = mac
+    answers += [_heard(), _heard(denied="Spotify"), None, subprocess.TimeoutExpired("osascript", 30)]
+    with pytest.raises(ComputerError, match="only control Music and Spotify, and neither is open"):
+        system.players()
+    with pytest.raises(ComputerError, match=r"doesn't let Sentient control Spotify.*Automation"):
+        system.media("pause")
+    with pytest.raises(ComputerError, match="didn't allow"):
+        system.media("pause")
+    with pytest.raises(ComputerError, match="allow it and try again"):
+        system.media("pause")
+
+
+def test_mac_volume(mac):
+    system, calls, answers = mac
+    answers += ["44 false\n", "30 false\n", "30 true\n", "missing value false\n"]
+    assert system.volume() == (44, False)
+    assert system.volume(30) == (30, False)
+    assert system.volume(mute=True) == (30, True)
+    assert [args[-2:] for args, _ in calls] == [["", ""], ["30", ""], ["", "true"]]
+    with pytest.raises(ComputerError, match="don't let macOS change their volume"):  # a screen with its own volume
+        system.volume(10)
+
+
+def test_mac_apps_start_without_the_engines_keys(mac, monkeypatch, tmp_path):
+    system, calls, answers = mac
+    from sentient.computer import macos
+
+    for app in ("Spotify.app/Contents/Helper.app", "Utilities/Terminal.app", "notes.txt"):
+        (tmp_path / app).mkdir(parents=True)
+    monkeypatch.setattr(macos, "_folders", lambda: [tmp_path, tmp_path / "missing"])
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setenv("SENTIENT_HOME", "/somewhere")
+    apps = system.apps()
+    assert [a["name"] for a in apps] == ["Finder", "Spotify", "Terminal"]
+    answers += ["", None]
+    system.open_app(apps[1])
+    args, kw = calls[0]
+    assert args == ["/usr/bin/open", "-a", str(tmp_path / "Spotify.app")]
+    assert not {"OPENAI_API_KEY", "SENTIENT_HOME"} & set(kw["env"])
+    with pytest.raises(ComputerError, match="couldn't open Spotify"):
+        system.open_app(apps[1])
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+def test_macos_finds_its_own_apps():
+    """Reads only: nothing is paused, opened or changed."""
+    from sentient.computer import macos
+
+    assert {"Finder", "Calculator", "Terminal"} <= {a["name"] for a in macos.MacOS().apps()}
+    with pytest.raises(ComputerError, match="couldn't open"):
+        macos.MacOS().open_app({"name": "Nothing", "id": "/Applications/No such app.app"})

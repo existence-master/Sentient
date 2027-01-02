@@ -75,8 +75,8 @@ async def computer_volume(ctx: ToolContext, level: int | None = None, change: in
 
 @tool(risk=Risk.write, describe_fn=lambda a, ctx: {"risk_label": "Opens an app", "target": str((a or {}).get("name") or "")})
 async def open_app(ctx: ToolContext, name: str) -> dict:
-    """Open an app that is installed on the user's computer, by its name in the Start menu: "Spotify", "Word". It only
-    opens the app: it can't click or type in it. For a website use the browser tools."""
+    """Open an app that is installed on the user's computer, by its name in the Start menu or the Applications folder:
+    "Spotify", "Word". It only opens the app: it can't click or type in it. For a website use the browser tools."""
     try:
         opened, several = await _service(ctx).open_app(name)
     except ComputerError as exc:
