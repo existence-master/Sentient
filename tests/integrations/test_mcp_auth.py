@@ -318,6 +318,35 @@ async def test_oauth_sign_in_with_pkce_and_dynamic_registration(app, ctx, keycha
     assert access not in config_text and "rt-" not in config_text and "client-1" not in config_text
 
 
+async def test_saved_headers_refused_after_a_restart_are_told_once(app, monkeypatch):
+    """The server worked before the restart, so this is news, and a notification that fails doesn't end the runner."""
+    monkeypatch.setattr(mcp_mod, "MIN_BACKOFF_S", 0.05)
+    mcp, mock = app.integrations.mcp, MockServer(oauth=False)
+    mcp.http_transport = mock.transport()
+    await mcp.add("Notes", {"transport": "http", "url": URL, "headers": {"Authorization": "Bearer static-secret"}})
+    await _wait(app, "Notes", "connected")
+    conn = mcp.servers["Notes"]
+    conn.listed = []  # as after a restart
+    mock.valid.clear()
+    real, calls = app.notify, 0
+
+    async def notify(*a, **k):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("database is locked")
+        return await real(*a, **k)
+
+    monkeypatch.setattr(app, "notify", notify)
+    conn.broken.set()
+    for _ in range(300):
+        if [n for n in await app.notifications.list() if n["title"] == "Notes is signed out"]:
+            break
+        conn.broken.set()
+        await asyncio.sleep(0.02)
+    assert calls == 2 and [n["title"] for n in await app.notifications.list() if n["payload"].get("event") == "signed_out"] == ["Notes is signed out"]
+
+
 async def test_oauth_refreshes_expired_and_rejected_tokens(app, keychain, monkeypatch):
     monkeypatch.setattr(mcp_mod, "MIN_BACKOFF_S", 0.05)
     mock = MockServer(oauth=True)

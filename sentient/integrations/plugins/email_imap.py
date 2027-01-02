@@ -110,7 +110,8 @@ in a file. New email reaches Sentient within seconds (IMAP push), and watching y
 
 
 # A refused login that isn't about the password (RFC 5530 codes, and Gmail's "Too many simultaneous connections")
-_BUSY = re.compile(r"\[(?:UNAVAILABLE|INUSE|LIMIT|SERVERBUG|CONTACTADMIN)\]|too many|temporar", re.I)
+_BUSY = re.compile(r"\[(?:UNAVAILABLE|INUSE|LIMIT|SERVERBUG|CONTACTADMIN)\]|too many|temporar|\bbusy\b|overload"
+                   r"|try again (?:later|in\b)", re.I)
 
 
 class ImapAuthError(SignedOut):
@@ -992,6 +993,7 @@ class EmailImapPlugin(IntegrationPlugin):
                 folders = c.get("folders") or ["INBOX"]  # already a list: validate() parsed it once
                 primary = folders[0]
                 session = await open_session(c, primary)
+                await mgr.works(PID)
                 for mailbox in folders:
                     if session.mailbox != mailbox:
                         await session.select(mailbox)
@@ -1015,7 +1017,7 @@ class EmailImapPlugin(IntegrationPlugin):
             except Exception as exc:
                 res = await mgr.feeds.record_failure(PID, exc, base=BACKOFF_BASE_S)
                 if isinstance(exc, ImapAuthError):
-                    await mgr.signed_out(PID, str(exc), sure=True)
+                    await mgr.signed_out(PID, str(exc), used=c)
                 await asyncio.sleep(res["retry_in_s"])
             finally:
                 if session is not None:

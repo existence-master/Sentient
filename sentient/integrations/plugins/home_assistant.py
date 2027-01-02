@@ -52,6 +52,12 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 PID = "home_assistant"
+
+
+class Refused(IntegrationError):
+    """Home Assistant turned this computer away, whatever the token."""
+
+
 TOKEN_REFUSED = ("Home Assistant didn't accept the saved token. Make a new long-lived access token and reconnect "
                  "Home Assistant.")
 STATES_TTL_S = 10.0
@@ -149,8 +155,11 @@ async def rest(c: dict, method: str, path: str, *, body: Any = None) -> Any:
     headers = {"Authorization": f"Bearer {c['token']}", "Content-Type": "application/json"}
     async with http_client(timeout=20.0, headers=headers, verify=_ssl_context()) as http:
         r = await http.request(method, f"{c['url']}{path}", content=None if body is None else json.dumps(body))
-    if r.status_code in (401, 403):
+    if r.status_code == 401:
         raise SignedOut(TOKEN_REFUSED)
+    if r.status_code == 403:  # a new token wouldn't help: it bans an address after wrong sign-ins, for one
+        raise Refused("Home Assistant doesn't let this computer in. It may have blocked its address after failed "
+                      "sign-ins: look in ip_bans.yaml in Home Assistant's configuration folder.")
     if r.status_code == 404 and path.startswith("/api/states/"):
         raise IntegrationError("Home Assistant has no device with that id. Use home_assistant_find_entities first.")
     if r.status_code == 400 and path.startswith("/api/services/"):
@@ -876,9 +885,11 @@ class HomeAssistantPlugin(IntegrationPlugin):
         c = {"url": url, "token": token}
         try:
             info = await rest(c, "GET", "/api/config")
-        except IntegrationError:
-            raise IntegrationError("Home Assistant didn't accept that token. Create a new long-lived access token "
-                                   "in your profile, on the Security tab, and paste it here.") from None
+        except Refused:
+            raise
+        except IntegrationError as exc:
+            raise type(exc)("Home Assistant didn't accept that token. Create a new long-lived access token "
+                            "in your profile, on the Security tab, and paste it here.") from None
         except Exception as exc:
             raise IntegrationError(f"Couldn't reach Home Assistant at {url}. Check the address, and that this "
                                    f"computer is on the same network ({type(exc).__name__}).") from None
@@ -915,7 +926,9 @@ class HomeAssistantPlugin(IntegrationPlugin):
             except Exception as exc:
                 failure = exc
                 if isinstance(exc, SignedOut):
-                    await mgr.signed_out(PID, str(exc), sure=True)
+                    await mgr.signed_out(PID, str(exc), used=c)
+                elif isinstance(exc, Refused):
+                    await mgr.set_error(PID, str(exc))
             res = await mgr.feeds.record_failure(PID, failure, base=BACKOFF_BASE_S)
             await asyncio.sleep(res["retry_in_s"])
 
@@ -926,6 +939,7 @@ class HomeAssistantPlugin(IntegrationPlugin):
         async with Socket(c) as ws:
             await ws.call({"type": "subscribe_events", "event_type": "state_changed"})
             await mgr.feeds.record_success(PID, cursor="live", note="Listening for changes")
+            await mgr.works(PID)
             log.info("Home Assistant live updates on (%d devices)", len(by_id))
             async for event in ws.events():
                 eid = str((event.get("data") or {}).get("entity_id") or "")

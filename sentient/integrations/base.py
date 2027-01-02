@@ -208,7 +208,7 @@ def itool(
             try:
                 res = await fn(ctx, **kwargs)
                 if not (isinstance(res, dict) and res.get("error")):
-                    await manager_from(ctx).works(plugin_id)
+                    await manager_from(ctx).seems_fine(plugin_id)
                 return res
             except SignedOut as exc:
                 await manager_from(ctx).signed_out(plugin_id, str(exc))

@@ -1593,7 +1593,7 @@ in Settings > Tasks (`tasks.email`):
   had a sign-in or worked before). Google, mail and Home Assistant say so clearly; for the others the plugin's `test` is
   asked first, as a service can have a bad minute. It comes once per sign-out, also across restarts (`meta`
   `signed_out:<id>`), goes to paired chats with `channels.deliver_task_results`, and is removed when the app is connected
-  again, disconnected, or a call goes through (`status` is then `connected` again). Never for a limit, a missing
+  again, disconnected, or the service accepts the sign-in again (`status` is then `connected`). Never for a limit, a missing
   permission or a server that is down.
 - `PUT /api/integrations/{id}/access` `{access: "read"|"read_write"}` → `Integration` (also emits `integration.updated`;
   404 unknown integration, 422 any other value)
