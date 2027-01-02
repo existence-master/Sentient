@@ -72,7 +72,7 @@ _MONEY = (
         f"{country}{name}{end}"
         for countries, name in (
             (("us ", "american ", "australian ", "canadian ", "hong kong ", "new zealand ", "singapore ",
-              "aussie ", "kiwi ", "united states ", "u.s. "), "dollar"),
+              "aussie ", "kiwi ", "nz ", "united states ", "u.s. "), "dollar"),
             (("british ", "uk "), "pound"), (("indian ",), "rupee"), (("swiss ",), "franc"), (("mexican ", "philippine ", "filipino "), "peso"),
             (("czech ", "danish ", "icelandic ", "norwegian ", "swedish "), "crown"), (("israeli ", "new ", "israeli new "), "shekel"), ((), "euro"), ((), "buck"),
         )
