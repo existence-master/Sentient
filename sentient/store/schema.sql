@@ -210,7 +210,8 @@ CREATE TABLE IF NOT EXISTS subagents (
     finished_at    TEXT,
     run_id         TEXT,                          -- task run that spawned it (#577)
     messages       TEXT,                          -- JSON transcript while it isn't finished, so it can carry on (#577)
-    state          TEXT                           -- JSON of what else it needs to carry on: limits, tools, counters (#577)
+    state          TEXT,                          -- JSON of what else it needs to carry on: limits, tools, counters (#577)
+    untrusted      TEXT                           -- app whose content it or whoever started it read, '' for none (#666); NULL: not known
 );
 CREATE INDEX IF NOT EXISTS idx_subagents_session ON subagents(session_id, started_at);
 

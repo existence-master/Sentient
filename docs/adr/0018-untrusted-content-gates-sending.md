@@ -49,6 +49,8 @@ How long the mark lasts:
   existing ask-the-user machinery (#121): "This task read content from Gmail, so it checks with you before anything
   leaves Sentient. OK to use "Send" in Gmail (to: ...)?" with "Yes, go ahead" and "No, stop the task". Yes runs
   exactly that held call once and the run carries on; any other answer fails the run.
+- **A helper in the background** marks the chat when its report arrives, not when it starts (#666). The mark is saved
+  before the report. If it saves a file first, which the chat could read, the chat is marked before that.
 - **Subagents** inherit their parent's mark; swarm workers and subagents cannot ask, so held calls are refused
   with a plain message.
 

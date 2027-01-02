@@ -51,6 +51,7 @@ from sentient.llm.jobs import detached
 from sentient.services import Service, cancel_tasks
 from sentient.store.db import new_id, now_iso
 from sentient.tools.base import MEMORY_TOOLS, Risk, Tool
+from sentient.tools.rules import HELPERS_SOURCE
 
 log = logging.getLogger(__name__)
 
@@ -119,6 +120,8 @@ class _Job:
     cost_usd: float = 0.0
     tool_calls: int = 0
     files: list[str] = field(default_factory=list)
+    files_marked: int = 0  # so many of them have marked the chat (#666)
+    may_be_saving: bool = False  # a call that isn't a look-up has started and not finished
     messages: list[dict] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)
 
@@ -604,15 +607,31 @@ class SubagentManager(Service):
             now=f"{now.strftime('%A %Y-%m-%d %H:%M')} ({now.tzinfo})",
         )
 
-    async def _save(self, sub_id: str, job: _Job, ctx: Any, result: LoopResult, budget: Budget, before: int) -> None:
-        """Save how far a worker got, so a restart loses nothing it finished (#577)."""
+    async def _save(self, sub_id: str, job: _Job, ctx: Any, result: LoopResult, budget: Budget, before: int,
+                    calling: str = "") -> None:
+        """Save how far a worker got, so a restart loses nothing it finished (#577). ``calling``: the tool about to run."""
         job.untrusted = ctx.untrusted
+        if job.untrusted and job.session_id:
+            # the chat can read its files before its report arrives (#666), also one whose helper is stopped while saving
+            tool = self.app.registry.get(calling) if calling else None
+            writes = bool(calling) and (tool is None or tool.risk > Risk.read)
+            job.may_be_saving = writes or (job.may_be_saving and bool(job.open_calls))
+            if (writes or len(job.files) > job.files_marked) and await self._nobody_waits(job):
+                await self.app.agent.mark_helper_read(job.session_id)
+                job.files_marked = len(job.files)
         job.steps, job.tokens, job.cost_usd = budget.steps, budget.tokens, budget.cost_usd
         job.tool_calls = before + result.tool_calls
         await self._update(
             sub_id, messages=json.dumps(job.messages, ensure_ascii=False, default=str), state=job.state(),
             events=json.dumps(job.events, default=str), tool_calls=job.tool_calls,
         )
+
+    async def _nobody_waits(self, job: _Job) -> bool:
+        """Whether this helper, or the coordinator it works for, runs in the background: no reply gets its result."""
+        if job.background or not job.part_of:
+            return job.background
+        row = await self.app.store.fetchone("SELECT background FROM subagents WHERE id = ?", (job.part_of,))
+        return bool(row and row["background"])
 
     def _carry_on_messages(self, job: _Job) -> list[dict]:
         """The saved transcript, ready to continue. A look-up that was cut off is simply made again; anything else that
@@ -638,6 +657,7 @@ class SubagentManager(Service):
         result = LoopResult()
         before = job.tool_calls
         status, error = "completed", None
+        ctx = None
         out_of_steps = f"Stopped after {cfg.max_rounds} steps without finishing."
         if job.messages and job.steps >= cfg.max_rounds:  # cut off in its last step
             await asyncio.shield(self._finish(sub_id, job, "error", out_of_steps, result))
@@ -721,7 +741,7 @@ class SubagentManager(Service):
                                 f"Using {event.name}",
                             )
                             job.open_calls.append(event.call_id)  # saved before it runs: it may have happened (#577)
-                            await self._save(sub_id, job, ctx, result, budget, before)
+                            await self._save(sub_id, job, ctx, result, budget, before, calling=event.name)
                         elif isinstance(event, ToolResultEvent):
                             if not event.is_error:
                                 job.files.extend(_files_from(event.result))
@@ -752,6 +772,8 @@ class SubagentManager(Service):
             log.exception("subagent %s failed", sub_id)
             status, error = "error", f"{type(exc).__name__}: {exc}"
         job.tool_calls = before + result.tool_calls
+        if ctx is not None:  # also what it read just before it was stopped
+            job.untrusted = ctx.untrusted or job.untrusted
         await self._finish(sub_id, job, status, error, result)
 
     async def _run_coordinator(self, sub_id: str, job: _Job, on_update: UpdateFn | None) -> None:
@@ -801,6 +823,9 @@ class SubagentManager(Service):
             working = [asyncio.create_task(work(part, before.get(part))) for part in job.parts]
             await asyncio.gather(*working)
             rows = await helpers()
+            # what a helper read counts for the answer made of it; one that can't say counts as having read something
+            job.untrusted = job.untrusted or next(
+                (r["untrusted"] or HELPERS_SOURCE for r in rows.values() if r["untrusted"] != ""), "")
             results = [
                 {"goal": p, "status": rows[p]["status"], "summary": rows[p]["summary"], "error": rows[p]["error"],
                  "files": _loads(rows[p]["files_created"], [])}
@@ -829,6 +854,9 @@ class SubagentManager(Service):
         if result.hit_step_limit and summary.startswith("I reached the step limit"):
             summary = ""
         events, files = job.events, sorted(set(job.files))
+        if job.may_be_saving and job.session_id and await self._nobody_waits(job):
+            # stopped in the middle of a call: its file may be there, and the chat may have been trusted since it began
+            await self.app.agent.mark_helper_read(job.session_id)
         if status == "completed":
             events.append({"timestamp": now_iso(), "message": {"type": "final_answer", "content": summary}})
         elif status == "error":
@@ -845,13 +873,15 @@ class SubagentManager(Service):
                 files_created=json.dumps(files),
                 events=json.dumps(events[-MAX_EVENTS:], default=str),
                 finished_at=now_iso(),
+                untrusted=job.untrusted,
                 messages=None,  # finished: nothing to carry on
                 state=None,
             )
             sub = await self.get(sub_id, events=False)
             self._publish(sub)
             if job.background and job.session_id and status != "cancelled":
-                await self._report_to_chat(sub_id, job.goal, job.session_id, status, summary, error, files)
+                await self._report_to_chat(sub_id, job.goal, job.session_id, status, summary, error, files,
+                                           untrusted=job.untrusted)
         except Exception:
             log.exception("could not record the end of subagent %s", sub_id)
 
@@ -936,8 +966,10 @@ class SubagentManager(Service):
         return out
 
     async def _report_to_chat(
-        self, sub_id: str, goal: str, session_id: str, status: str, summary: str, error: str | None, files: list[str]
+        self, sub_id: str, goal: str, session_id: str, status: str, summary: str, error: str | None, files: list[str],
+        *, untrusted: str = "",
     ) -> None:
+        """``untrusted``: whose content the helper, or whoever started it, had read. The report then marks the chat."""
         short_goal = goal if len(goal) <= 120 else goal[:117] + "..."
         if status == "completed":
             body = f"**Background work finished:** {short_goal}\n\n{summary or '(no summary)'}"
@@ -951,7 +983,10 @@ class SubagentManager(Service):
             body += "\n\nFiles: " + ", ".join(files[:20])
         if await self.app.store.get_session(session_id) is None:
             return
-        await self.app.store.add_message(session_id, "assistant", body)
+        if untrusted:
+            await self.app.agent.add_outside_report(session_id, body)
+        else:
+            await self.app.store.add_message(session_id, "assistant", body)
         with contextlib.suppress(Exception):
             await self.app.notify(
                 "info",

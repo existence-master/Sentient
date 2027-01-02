@@ -214,6 +214,12 @@ TRUSTED_PLUGINS = frozenset({
 })
 
 
+# ... and of those, the apps whose results never hold a file's text, so never one a background helper saved (#666).
+NEVER_READ_FILES = frozenset({
+    "time", "weather", "currency", "charts", "reminders", "lists", "memory", "tasks", "task_questions", "task_notepad",
+})
+
+
 def brings_untrusted(tool: Tool) -> bool:
     """True when ``tool``'s result can carry content someone else wrote (an email, a web page, a message).
 
@@ -224,6 +230,20 @@ def brings_untrusted(tool: Tool) -> bool:
     if tool.internal or tool.plugin in TRUSTED_PLUGINS:
         return False
     return Risk(tool.risk) == Risk.read
+
+
+def only_started(tool: Tool, result: Any) -> bool:
+    """True for the answer of a helper that has only been started in the background (#666): nobody has read anything
+    yet. ``result`` is the dict or its stored JSON; anything that can't be read as such an answer is not one. Its
+    report marks the chat later (``Agent.add_outside_report``)."""
+    if tool.plugin != "subagents":
+        return False
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return False
+    return isinstance(result, dict) and result.get("status") == "running" and not result.get("summary")
 
 
 def sends_out(tool: Tool, risk: Risk, arguments: dict | None = None, ctx: Any = None) -> bool:
@@ -294,10 +314,13 @@ def untrusted_source(tool: Tool, registry: Any = None) -> str:
 UNAVAILABLE_SOURCE = "a tool that is no longer available"
 # API user rows keep this engine-owned name so later trust checks and history reads retain their provenance.
 API_SOURCE = "another app (API)"
+# What a background helper reported after reading outside content: an assistant message with this name (#666).
+REPORT_NAME = "helper_report"
+HELPERS_SOURCE = "Helpers"
 
 
 def untrusted_in(messages: list[dict] | None, registry: Any) -> str:
-    """The source of the first API message or tool result that brought outside content in, else "".
+    """The source of the first API message, tool result or helper's report that brought outside content in, else "".
 
     A result whose tool is no longer registered (an MCP server that was removed) counts as outside content, since
     its kind can't be checked any more; only the engine's own "unknown tool" refusal for a made-up name does not.
@@ -335,6 +358,8 @@ def outside_source(message: Any, registry: Any) -> str:
         return ""
     if message.get("role") == "user" and message.get("name") == API_SOURCE:
         return API_SOURCE
+    if message.get("role") == "assistant" and message.get("name") == REPORT_NAME:
+        return HELPERS_SOURCE
     if message.get("role") != "tool":
         return ""
     name = str(message.get("name") or "")
@@ -344,7 +369,7 @@ def outside_source(message: Any, registry: Any) -> str:
             return UNAVAILABLE_SOURCE
         return ""
     if brings_untrusted(t):
-        return untrusted_source(t, registry)
+        return "" if only_started(t, message.get("content")) else untrusted_source(t, registry)
     return result_outside_source(message.get("content"))
 
 
@@ -432,9 +457,11 @@ OTHER_ROLE = "other"
 # A chat's log of something the user did to it (``messages.role``), never sent to the model. ``trusted``: the user
 # cleared the chat's outside-content mark ("I've checked it, trust this chat again", ADR 0029). ``turn_failed``: a
 # reply failed before it said anything, and why, so the chat still shows it after it is reopened (#582).
+# ``helper_file``: a background helper that read outside content saved a file, or was about to (#666).
 EVENT_ROLE = "event"
 TRUSTED_EVENT = "trusted"
 FAILED_EVENT = "turn_failed"
+HELPER_FILE_EVENT = "helper_file"
 
 
 def group_source(sender: str) -> str:

@@ -128,11 +128,15 @@ from sentient.tools.rules import (
     EVENT_ROLE,
     FAILED_EVENT,
     HAND_OFF,
+    HELPER_FILE_EVENT,
+    HELPERS_SOURCE,
     IF_ASKED,
     NEVER,
+    NEVER_READ_FILES,
     OPENS_HOME,
     OTHER_ROLE,
     PURCHASE_LABEL,
+    REPORT_NAME,
     SELECTION_SOURCE,
     TASK_ASKS,
     TRUSTED_EVENT,
@@ -150,6 +154,7 @@ from sentient.tools.rules import (
     is_screen_capture,
     is_selection,
     never_message,
+    only_started,
     opens_home,
     outside_source,
     pending_card_message,
@@ -1043,11 +1048,11 @@ class Agent:
         turns that left the history window but are not in the summary yet (#576)."""
         kept, rest = chat_summary.split(session.get("context_summary"))
         window = self.config.chat.history_window
-        if session.get("id") and await self.store.count_messages(session["id"]) > window:
+        if session.get("id") and await self.store.count_messages(session["id"], events=False) > window:
             rows = await self._unfolded(session["id"], session.get("context_upto") or "")
             # the window counts tool messages too, so it can start later than the last ``window`` rows here
             recent = await self.store.fetchall(
-                "SELECT rowid FROM messages WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                "SELECT rowid FROM messages WHERE session_id = ? AND role != 'event' ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (session["id"], window),
             )
             shown = {r["rowid"] for r in recent}
@@ -2094,12 +2099,14 @@ class Agent:
         if tc.name == "memory_remember":  # a near-duplicate it skipped or a fact sent to Review worked too (#526)
             result.memory_saves.append({"ok": ran and not is_error and not err and outcomes.result_problem(res) is None})
         if ran and p.tool is not None and not ctx.untrusted:
-            if brings_untrusted(p.tool):
+            if brings_untrusted(p.tool) and not only_started(p.tool, res):
                 ctx.untrusted = untrusted_source(p.tool, self.registry)
             elif not is_error and not err and (saved := saved_outside_source(tc.name, tc.arguments)):
                 ctx.untrusted = saved  # a saved result or a download read back counts like the tool that brought it (#336)
             elif clipped := result_outside_source(res):  # an error too: "no such list" names the lists there are (#690)
                 ctx.untrusted = clipped  # a web page clipped into the user's notes (ADR 0025)
+            elif ctx.session_id and p.tool.plugin not in NEVER_READ_FILES:  # a helper may have saved this file since (#666)
+                ctx.untrusted = await self.chat_mark(ctx.session_id)
         if p.tool is not None and rule_levels.is_handed_off(res):
             result.handed_off.append(res)  # handed to the user, at planning or right before it ran (#140)
         check = await self._check_outcome(p, res, is_error, ctx) if ran else None
@@ -2174,7 +2181,7 @@ class Agent:
         ``chat.mark_outside_content`` is on (ADR 0023)."""
         if not self.config.chat.mark_outside_content:
             return content
-        if brings_untrusted(tool):
+        if brings_untrusted(tool) and not only_started(tool, content):
             return mark_outside(content, untrusted_source(tool, self.registry))
         source = saved_outside_source(tool.name, arguments) or result_outside_source(content)
         return mark_outside(content, source) if source else content
@@ -2429,14 +2436,14 @@ class Agent:
             if offers is not None and not from_app and (ids := await offers.find(user_text)):
                 offer = await offers.fresh(ids, session_id) if channel == "desktop" else []
                 system += "\n\n" + connect_offer.prompt_note(offers.names(offer or ids), card=bool(offer))
-            history = await self.store.recent_messages(session_id, self.config.chat.history_window)
+            history = await self.store.recent_messages(session_id, self.config.chat.history_window, events=False)
             waiting = await self._waiting_turns(session_id, session, history)
             convo = self.mark_outside_messages(history_to_openai([*waiting, *history], api_turn=bool(api_source)))
             result.browser_click_history.extend(browser_click_history(history))
             result.action_call_history.extend(action_call_history(history, self.registry))
             # the history window may not reach the session's first message: a missing record is then "unsure",
             # never proof the action never happened (#492 review)
-            result.action_history_complete = await self.store.count_messages(session_id) <= len(history)
+            result.action_history_complete = await self.store.count_messages(session_id, events=False) <= len(history)
 
             # Replace the just-stored user message with the rich version (attachments inlined).
             # Keep the stored user message unchanged. Add the current time to the
@@ -2478,6 +2485,8 @@ class Agent:
             # outside content read earlier in this chat still counts until a new chat starts (ADR 0018); an API
             # turn keeps its own mark even if the user trusted the stored chat during this turn
             ctx.untrusted = api_source or await self._chat_untrusted(session_id, session)
+            # a helper's report or a group message may have come in between reading the chat and its messages (#666)
+            ctx.untrusted = ctx.untrusted or await self.chat_mark(session_id)
             if channel == "mcp" and not ctx.untrusted:
                 # the app's name, when it gave one, so the user sees who is asking; it is the
                 # app's own text, so it is cleaned (capped, no control characters) first
@@ -2752,7 +2761,7 @@ class Agent:
         session = await self.store.get_session(session_id)
         if session is None:
             return None
-        rows = await self.store.recent_messages(session_id, self.config.chat.history_window)
+        rows = await self.store.recent_messages(session_id, self.config.chat.history_window, events=False)
         history = self.mark_outside_messages(history_to_openai(rows))
 
         # Keep recent context useful on small models. Quote tool results as text so no tool definitions are needed.
@@ -2880,6 +2889,33 @@ class Agent:
         self._publish_mark(session_id, source)
         return source
 
+    async def add_outside_report(self, session_id: str, text: str) -> None:
+        """Add what a background helper reported after it read outside content (#666). The chat is marked first, and
+        nobody can trust it in between, so a report is never there without its mark."""
+        async with self._mark_locks.setdefault(session_id, asyncio.Lock()):
+            session = await self.store.get_session(session_id)
+            if session is None:
+                return
+            if not session.get("untrusted"):
+                await self.store.execute("UPDATE sessions SET untrusted = ? WHERE id = ?", (HELPERS_SOURCE, session_id))
+                self._publish_mark(session_id, HELPERS_SOURCE)
+            await self.store.add_message(session_id, "assistant", text, name=REPORT_NAME)
+
+    async def mark_helper_read(self, session_id: str) -> str:
+        """Mark a chat before its helper's report: the helper read outside content and saves a file this chat can read.
+        A row in the chat says when, so "trust this chat again" from a window that hasn't seen it doesn't cover it."""
+        async with self._mark_locks.setdefault(session_id, asyncio.Lock()):
+            session = await self.store.get_session(session_id)
+            if session is None:
+                return ""
+            await self.store.add_message(
+                session_id, EVENT_ROLE, json.dumps({"event": HELPER_FILE_EVENT}), name=HELPER_FILE_EVENT)
+            if session.get("untrusted"):
+                return str(session["untrusted"])
+            await self.store.execute("UPDATE sessions SET untrusted = ? WHERE id = ?", (HELPERS_SOURCE, session_id))
+        self._publish_mark(session_id, HELPERS_SOURCE)
+        return HELPERS_SOURCE
+
     async def last_message_id(self, session_id: str) -> str | None:
         """The id of the newest message stored in a chat, None when it has none."""
         row = await self.store.fetchone(
@@ -2888,18 +2924,21 @@ class Agent:
         return str(row["id"]) if row else None
 
     async def _newer_outside(self, session_id: str, upto: str) -> tuple[str, str] | None:
-        """(source, writer) of the newest outside content after ``upto``: a group member, API input or a tool result.
+        """(source, writer) of the newest outside content after ``upto``: a group member, API input, a tool result,
+        a helper's report or a file it saved.
         None when there is none. ValueError for a message that isn't in this chat."""
         row = await self.store.fetchone("SELECT rowid FROM messages WHERE id = ? AND session_id = ?", (upto, session_id))
         if row is None:
             raise ValueError("that message isn't in this chat")
         rows = await self.store.fetchall(
             "SELECT role, name, content FROM messages WHERE session_id = ? AND rowid > ?"
-            " AND (role IN (?, 'tool') OR (role = 'user' AND name = ?))"
-            " ORDER BY rowid DESC",
-            (session_id, row[0], OTHER_ROLE, API_SOURCE),
+            " AND (role IN (?, 'tool') OR (role = 'user' AND name = ?) OR (role = 'assistant' AND name = ?)"
+            " OR (role = ? AND name = ?)) ORDER BY rowid DESC",
+            (session_id, row[0], OTHER_ROLE, API_SOURCE, REPORT_NAME, EVENT_ROLE, HELPER_FILE_EVENT),
         )
         for r in rows:
+            if r["role"] == EVENT_ROLE:
+                return HELPERS_SOURCE, ""
             if r["role"] == OTHER_ROLE:
                 return group_source(str(r["name"] or "")), " ".join(str(r["name"] or "").split())[:40] or "Someone"
             if source := outside_source(dict(r), self.registry):
@@ -3226,7 +3265,7 @@ class Agent:
         still to come (#576): what was said, without tool calls and their results. Bounded, so a model that keeps
         failing can't fill a small context; what is left out is still stored and waits for the next summary."""
         # without the message this turn just stored: it can't have been summarised yet
-        if not self._summary_due(await self.store.count_messages(session_id) - 1):
+        if not self._summary_due(await self.store.count_messages(session_id, events=False) - 1):
             return []
         shown = {r["id"] for r in recent}
         rows = await self._unfolded(session_id, (session or {}).get("context_upto") or "")
@@ -3249,7 +3288,7 @@ class Agent:
             return
         self._compressing.add(session_id)
         try:
-            if not self._summary_due(await self.store.count_messages(session_id)):
+            if not self._summary_due(await self.store.count_messages(session_id, events=False)):
                 return
             session = await self.store.get_session(session_id)
             upto = (session or {}).get("context_upto") or ""

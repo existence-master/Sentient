@@ -320,6 +320,9 @@ async def test_a_restart_keeps_what_was_done(config, isolated_home):
         assert {s["status"] for s in subs} == {"completed"} and len(subs) == 3
         assert len(llm.seen) == 1 and PARTS[1] in llm.seen[0].splitlines()[0]  # the finished part isn't done again
         assert f"Report on: {PARTS[0]}" in llm.text_calls[-1]["messages"][1]["content"]
+        # a part cut off half-way couldn't say what it had read; once all have ended, nothing outside was (#666)
+        marks = await app.store.fetchall("SELECT untrusted FROM subagents")
+        assert [m["untrusted"] for m in marks] == ["", "", ""] and await app.agent.chat_mark(sid) == ""
     finally:
         await app.stop()
 
