@@ -8,6 +8,10 @@ Everything Sentient keeps lives in `~/.sentient` on your own disk: chats, memori
 you, tasks and their results, skills, files it creates, and settings. Keys and tokens are kept in your operating
 system's keychain, not in that folder. **Sentient itself sends no analytics or telemetry.**
 
+On Windows and Linux, Electron may download spell-check dictionaries for your preferred languages from the
+Chromium dictionary service. Spell checking runs on your computer; choosing **Add to dictionary** saves the word
+in a local custom dictionary (on Windows and macOS also in the operating system’s dictionary).
+
 To erase everything, quit Sentient and delete `~/.sentient`. Remove saved keys from your system keychain under the
 service name `sentient`.
 

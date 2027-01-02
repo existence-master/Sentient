@@ -11,6 +11,7 @@ import { BrowserWindow, clipboard, nativeTheme, screen } from 'electron'
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { pathToFileURL } from 'node:url'
 import type { AskState } from '../../src/types/bridge'
 import {
   acceleratorKeyCode,
@@ -30,6 +31,7 @@ import {
 } from './ask-logic'
 import { CH } from './channels'
 import { restoreClipboard, saveClipboard } from './clipboard-keep'
+import { installContextMenu } from './contextMenu'
 import { encodePowerShell, RESTORE_CLIPBOARD_MS } from './dictation-logic'
 import { resolvedTheme, shellState, THEME_BG } from './prefs'
 
@@ -385,7 +387,11 @@ export class AskController {
       win.webContents.once('did-finish-load', () => resolve())
       win.webContents.once('did-fail-load', (_e, code, description) => reject(new Error(`${code} ${description}`)))
     })
-    if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(`${process.env.ELECTRON_RENDERER_URL}/ask.html`)
+    const appURL = process.env.ELECTRON_RENDERER_URL
+      ? `${process.env.ELECTRON_RENDERER_URL}/ask.html`
+      : pathToFileURL(join(__dirname, '../renderer/ask.html')).href
+    installContextMenu(win, appURL)
+    if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(appURL)
     else void win.loadFile(join(__dirname, '../renderer/ask.html'))
     return this.loaded.then(
       () => win,

@@ -46,6 +46,7 @@ import { AskController } from './ask'
 import { BackendManager } from './backend'
 import { CH } from './channels'
 import { closeAction } from './close-logic'
+import { canOpenExternalUrl } from './context-menu-logic'
 import { DictationController, dictationSettingsFromConfig } from './dictation'
 import { DesktopNode } from './node'
 import { liveSensors, LOCAL_MIC_ID, type LiveSensors } from './sensors-logic'
@@ -443,7 +444,7 @@ function registerIpc(): void {
   ipcMain.handle(CH.getBackendStatus, () => backend.status)
   ipcMain.handle(CH.restartBackend, () => backend.restart())
   ipcMain.handle(CH.openExternal, (_e, url: string) => {
-    if (typeof url === 'string' && /^(https?:|mailto:)/i.test(url)) return shell.openExternal(url)
+    if (typeof url === 'string' && canOpenExternalUrl(url)) return shell.openExternal(url)
     return undefined
   })
   ipcMain.handle(CH.openPath, async (_e, target: OpenPathTarget) => {
