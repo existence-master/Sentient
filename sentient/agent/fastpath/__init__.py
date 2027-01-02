@@ -1,5 +1,6 @@
 """Quick commands (#150, #359): timers, reminders, alarms, "what's next on my calendar" and, with Home Assistant
-connected, lights (#175), done at once without the model.
+connected, lights (#175), done at once without the model. Also the user's own lists (#690): "add eggs to my shopping
+list", "what's on my packing list".
 
 ``Agent.run_turn`` asks ``plan`` first. When a message is *only* a plain timer or reminder command ("set a timer for
 10 minutes", "remind me at 6 pm to call Ravi", "cancel the pasta timer", "what timers do I have"), the plan holds the
@@ -11,7 +12,7 @@ they are not quick commands.
 
 A quick command never sends, buys or deletes anything: it only starts, lists or cancels Sentient's own timers,
 reminders and alarms, reads the connected calendar (``gcal_list_events``; with no calendar connected the model
-answers), or turns lights and switches on and off ("turn off the living room lights", "dim the bedroom lamp to 30%")
+answers), changes the user's own lists, or turns lights and switches on and off ("turn off the living room lights", "dim the bedroom lamp to 30%")
 when the words name exactly which ones (``IntegrationManager.home_devices``). Locks, alarms, garage doors and anything
 that sounds like one never go through a home command. It runs only when its tool would run without asking
 (approvals mode, "Ask" and "Never" rules); a home command is the user's own words for exactly that change, so in
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from sentient.agent.fastpath import en
 from sentient.agent.fastpath.base import ALARM, ANY, REMINDER, TIMER, Command, Language
+from sentient.lists.names import item_key
 from sentient.llm.provider import ToolCall
 from sentient.store.db import new_id
 
@@ -124,6 +126,8 @@ async def plan(app: SentientApp, text: str, *, now: datetime | None = None) -> Q
     out = QuickPlan(cmd, pack, local)
     if cmd.action == "calendar_next":
         return await _calendar_plan(app, out)
+    if cmd.action.startswith("list_"):
+        return await _list_plan(app, out)
     if reminders is None:
         return None
     if cmd.action == "timer":
@@ -211,6 +215,54 @@ async def _home(app: SentientApp, cmd: Command, pack: Language, now: datetime) -
         call = _call(f"home_assistant_turn_{'on' if cmd.power == 'on' else 'off'}", entity_id=ids)
     out = QuickPlan(cmd, pack, now, calls=[call], asked=True)
     out.reply = lambda results: pack.home_done(cmd, len(found))
+    return out
+
+
+async def _list_plan(app: SentientApp, out: QuickPlan) -> QuickPlan | None:
+    """Put something on a list, read it, or take something off (#690). None when it isn't clear which list, or when
+    what is on it came from outside: the model reads that with its marks (ADR 0018)."""
+    cmd, pack = out.command, out.language
+    lists = getattr(app, "lists", None)
+    if lists is None:
+        return None
+    if cmd.action == "list_names":
+        if any(x["source"] for x in await lists.all()):
+            return None
+        out.calls = [_call("read_list", list_name="")]
+        out.reply = lambda results: pack.list_read(results[0][0])
+        return out
+    if cmd.action == "list_got":  # "I got the eggs": only when that is on exactly one list, else it is just news
+        holds = await lists.holding(cmd.items)
+        if holds is None:
+            return None
+        cmd = Command("list_take", list_name=holds["name"], items=cmd.items)
+        out.command = cmd
+    name = cmd.list_name
+    if not name:  # "my list": the only one there is
+        every = await lists.all()
+        if len(every) != 1:
+            return None
+        name = every[0]["name"]
+    found = await lists.find(name, loose=cmd.action != "list_add")
+    if found is None and not (cmd.action == "list_add" and pack.list_is_common(name)):
+        return None
+    if found and found["source"]:
+        return None
+    if cmd.action == "list_add":
+        keys = {item_key(i) for i in cmd.items}
+        if any(i["source"] and not i["done"] and item_key(i["text"]) in keys for i in (found or {}).get("items", [])):
+            return None  # the reply would repeat it
+        out.calls = [_call("add_to_list", list_name=name, items=cmd.items)]
+        out.reply = lambda results: pack.list_added(results[0][0])
+        return out
+    if any(i["source"] for i in (found or {}).get("items", []) if not i["done"]):
+        return None
+    if cmd.action == "list_read":
+        out.calls = [_call("read_list", list_name=name)]
+        out.reply = lambda results: pack.list_read(results[0][0])
+    else:
+        out.calls = [_call("take_off_list", list_name=name, items=cmd.items, everything=cmd.all)]
+        out.reply = lambda results: pack.list_taken(results[0][0], cmd.all)
     return out
 
 

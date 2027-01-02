@@ -111,6 +111,7 @@ Envelope: `{"type": "task.updated", "data": {...}, "ts": "..."}`
 | `import.updated` | **MemoryImportJob** (section 19): an import from ChatGPT, Claude or OpenClaw started, read a batch or finished |
 | `backup.updated` | `{what: "backup"\|"snapshot"\|"restore_staged"\|"restore_cancelled"\|"restore_dismissed", name?, source?}` (section 20): refetch `GET /api/backups` |
 | `folders.updated` | `{id, removed?: true, progress?: {done, total}}` (section 22): a folder was added, removed or queued, or a look through it started, moved on (at most once a second) or ended; refetch `GET /api/folders` |
+| `lists.updated` | `{list_id, deleted}` (section 27): a list changed, by anyone; refetch `GET /api/lists` and the open list |
 | `meetings.updated` | `{id, recording, removed?: true}` (section 25): a meeting changed; `recording` is the id of the meeting being recorded now, or null. Refetch `GET /api/meetings`; a client that records another id stops its microphone |
 | `reminder.updated` | **Reminder** (section 23): a timer or reminder was set, cancelled or went off, or a ringing alarm was stopped or snoozed |
 
@@ -4462,6 +4463,7 @@ language under `sentient/agent/fastpath/`, tried for `assistant.language` and th
 | list | "what timers do I have", "how much time is left", "what are my reminders" | |
 | cancel | "cancel the timer", "stop the pasta timer", "cancel the 10 minute timer", "cancel my reminder to stretch", "cancel all timers", "turn off the gym alarm" | two or more match and "all" was not said; nothing matches the words given; a plural without "all" |
 | home (#175) | "turn off the living room lights", "turn on the bedroom lamp", "living room lights off", "turn the lights in the kitchen off", "switch off all the lights", "dim the living room lights to 30%", "turn on the coffee maker" | Home Assistant not connected or not reachable; the words name no room or device exactly (one light named that, the lights of the room named that, or the lights whose names hold every word); "the bedroom light" when the bedroom has two; "the lights" without a room or "all"; a device left out by the entity picker; locks, alarms, doors, garage doors and gates, and switches that sound like one (never quick); a question ("is the porch light on") |
+| lists (#690) | "add eggs, milk and bread to my shopping list", "take milk off the shopping list", "I got the eggs", "what's on my packing list", "clear my shopping list", "what lists do I have" | a list with a name of your own that isn't there yet ("the guest list" may be in another app); "it", "the ingredients", "everything"; a day or time ("call Ravi tomorrow"); "a and b" for a list of your own naming (one thing or two?); "I got the eggs" when eggs are on no list, or on two; a list with something on it from outside content, so the model reads it with its marks |
 | alarm (#359) | "wake me at 7", "wake me up at 6:30 am", "set an alarm for 6:30", "set an alarm for 6:30 tomorrow", "set a 6:30 alarm", "set an alarm for 7 called gym", "wake me up in 20 minutes" | a repeating wish, a day name, "today" at a time that has passed, "tomorrow morning" |
 | stop or snooze a ringing alarm (#390) | only while a Sentient alarm rings: "stop", "stop the alarm", "turn it off", "turn off the gym alarm", "I'm up" (`stop_alarm`, "Alarm stopped."); "snooze", "snooze for 5 minutes", "snooze 10", "5 more minutes" (`snooze_alarm`, "Snoozed until 7:39 AM.") | nothing ringing ("stop the alarm" may mean a house alarm, #175: the usual commands and then the model have it); the words name another alarm ("stop the pasta alarm"); a snooze that is unclear ("snooze for a bit") or over 3 hours |
 | calendar (#359) | "what's next on my calendar", "what's my next meeting", "when is my next meeting", "what do I have next" | no calendar connected; anything more ("... and email it to Ravi"), another day ("what's on my calendar tomorrow"), a bare "what's next" |
@@ -4692,3 +4694,44 @@ Small pages in the chat: ones the assistant writes (`show_card`) and the pages M
   first) and `ui/request-display-mode` (always `inline`), and sends the tool's input, result and changes of the look. It
   refuses everything else, `ui/message` too: a page can't write in the chat.
 - **Diagrams.** A `mermaid` code block in a reply is drawn by the window and shown as an image.
+
+## 27. Lists (owner: lists, #690)
+
+The user's own lists: shopping, packing, books to read. They stay in Sentient (tables `lists` and `list_items`).
+
+- A list is made the first time something is put on it. Names are compared without "my", "the", "list", capitals and word
+  order: "groceries" is "Shopping", "Packing for Goa" is "Goa packing". Reading and taking off also accept a part of a
+  name when only one list has it ("packing" for "Goa packing"); adding never guesses like that and makes a new list.
+- Adding what is already there keeps one ("egg", "the eggs"). Adding something that was ticked off puts it back.
+- Taking something off ticks it. Only the Lists page deletes, and a deleted list or item can be restored for 30 days.
+- An item the model wrote in a run that had read outside content keeps where that came from (`source`, ADR 0018), and so
+  does the name of a list made there, unless it is an everyday one ("Shopping"). Every tool result that repeats one is
+  marked as outside content, in any chat. Changing the text or the name in the window clears it.
+- At most 100 lists, and 500 things on a list that aren't ticked, also after restoring or unticking.
+- Restoring an item that is on the list again meanwhile changes nothing, so there is one of it.
+
+**Shapes.** List `{id, name, open, done, source, created_at, updated_at}` (`open` and `done` are counts). ListDetail = List +
+`items: [{id, text, done, done_at, created_at, source}]`, in the order they were added.
+
+### Tools (plugin `lists`, "Lists"; the writes are `internal`, so nothing asks)
+- `add_to_list(list_name, items)` (risk `write`) → `{status, list, added, already_on_it, left_on_list}`.
+- `read_list(list_name = "")` (risk `read`) → `{status, list, items, left_on_list}`, at most 100 things; without a name
+  `{status, lists: [{name, left_on_list}]}`.
+- `take_off_list(list_name, items, everything = false)` (risk `write`) → `{status, list, taken_off, left_on_list,
+  not_on_it?, more_than_one_matches?}`. What matches two things on the list is left alone.
+
+A list that isn't there is `{error}` with the names of the lists there are. Plain requests are quick commands (section 23).
+
+### REST
+- `GET /api/lists` → `{lists: [List]}`, the one changed last first. `GET /api/lists/{id}` → ListDetail.
+- `POST /api/lists` `{name}` → ListDetail. `PATCH /api/lists/{id}` `{name}` → ListDetail. 400 with a plain `detail` for an
+  empty name or one another list has.
+- `DELETE /api/lists/{id}` → `{ok}`. `POST /api/lists/{id}/restore` → ListDetail; 409 when a new list has its name or there
+  are 100 lists.
+- `POST /api/lists/{id}/items` `{items: [text]}` → `{list: ListDetail, added: [text], already: [text]}`. Each entry is one
+  thing, taken as written.
+- `PATCH /api/lists/{id}/items/{item_id}` `{text?, done?}` → ListDetail.
+- `DELETE /api/lists/{id}/items/{item_id}` and `POST /api/lists/{id}/clear-done` (everything ticked off) → `{list:
+  ListDetail, deleted: [id]}`; `POST /api/lists/{id}/items/restore` `{ids}` → ListDetail brings them back;
+  409 when that is more than a list holds.
+- 404 when the list or the item is gone. Event `lists.updated` (section 1).

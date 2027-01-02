@@ -2101,7 +2101,7 @@ class Agent:
                 ctx.untrusted = untrusted_source(p.tool, self.registry)
             elif not is_error and not err and (saved := saved_outside_source(tc.name, tc.arguments)):
                 ctx.untrusted = saved  # a saved result or a download read back counts like the tool that brought it (#336)
-            elif not is_error and not err and (clipped := result_outside_source(res)):
+            elif clipped := result_outside_source(res):  # an error too: "no such list" names the lists there are (#690)
                 ctx.untrusted = clipped  # a web page clipped into the user's notes (ADR 0025)
             elif ctx.session_id:  # a background helper saved a file since this turn began, and this may be it (#666)
                 ctx.untrusted = await self.chat_mark(ctx.session_id)

@@ -1351,6 +1351,7 @@ export interface DomainEventMap {
   'backup.updated': BackupUpdated
   // §22
   'folders.updated': FoldersUpdated
+  'lists.updated': { list_id: string; deleted: boolean }
   // §25
   'meetings.updated': MeetingsUpdated
   // §23
@@ -3624,6 +3625,33 @@ export interface MeetingAction {
   due: string
   /** The task made from it, if any. */
   task_id: string | null
+}
+
+/** One of the user's own lists (#690): shopping, packing, books to read. */
+export interface UserList {
+  id: string
+  name: string
+  /** How many things are still on it, and how many are ticked off. */
+  open: number
+  done: number
+  /** As on ListItem, for a name that isn't an everyday one. */
+  source: string
+  created_at: ISODate
+  updated_at: ISODate
+}
+
+export interface ListItem {
+  id: string
+  text: string
+  done: boolean
+  done_at: ISODate | null
+  created_at: ISODate
+  /** Where outside content came from in the chat that wrote it ("Gmail"); '' for the user's own words. */
+  source: string
+}
+
+export interface ListDetail extends UserList {
+  items: ListItem[]
 }
 
 export interface Meeting {

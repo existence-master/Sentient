@@ -7,7 +7,7 @@ LLM provider and a temporary database.
 Start order (stop runs in reverse):
     store -> memory -> notifications -> integrations (registers plugins)
     -> builtin tools -> skills -> agent -> subagents -> sandbox -> terminal -> browser -> nodes
-    -> tasks -> reminders -> proactivity -> evolution -> user_model -> dreaming -> voice -> channels -> backups
+    -> tasks -> reminders -> lists -> proactivity -> evolution -> user_model -> dreaming -> voice -> channels -> backups
 
 Stop everything (``stop_all`` / ``resume``, docs/API.md section 17) is deterministic: it never
 asks the model. It cancels running chat replies, task runs, helpers, scripts, commands and browser
@@ -48,6 +48,7 @@ from sentient.events import EventBus
 from sentient.evolution import EvolutionService
 from sentient.folders import FolderService
 from sentient.integrations import IntegrationManager
+from sentient.lists import ListsService
 from sentient.llm import claude_code
 from sentient.llm.connect import ProviderConnections
 from sentient.llm.hardware import HardwareProbe
@@ -139,6 +140,7 @@ class SentientApp:
         self.integrations.oauth_owners.append(self.connections)
         self.tasks = TaskService(self)
         self.reminders = ReminderService(self)  # timers and one-off reminders (#150)
+        self.lists = ListsService(self)  # shopping, packing, books to read (#690)
         self.proactivity = ProactiveEngine(self)
         self.evolution = EvolutionService(self)
         self.voice = VoiceService(self)
@@ -170,7 +172,7 @@ class SentientApp:
     def services(self) -> list[Service]:
         return [
             self.notifications, self.integrations, self.snapshots, self.subagents, self.sandbox, self.terminal, self.browser, self.nodes,
-            self.tasks, self.reminders, self.proactivity, self.evolution, self.user_model, self.dreaming, self.voice, self.channels,
+            self.tasks, self.reminders, self.lists, self.proactivity, self.evolution, self.user_model, self.dreaming, self.voice, self.channels,
             self.backups, self.folders, self.meetings,
             self.incognito,
         ]

@@ -12,6 +12,8 @@
  *   engine does not have them yet; whenever the engine answers, its data is used.
  */
 import type {
+  ListDetail,
+  UserList,
   ForgetCounts,
   Forgotten,
   AwayStatus,
@@ -1058,6 +1060,23 @@ export const api = {
     remove: (id: string, forget = false) =>
       http.delete<{ removed: boolean } & Forgotten>(`/api/folders/${id}`, forget ? { query: { forget: true } } : undefined),
     rescan: (id: string) => http.post<{ queued: boolean }>(`/api/folders/${id}/rescan`, {})
+  },
+
+  // §27 lists (#690) ---------------------------------------------------------------------------
+  lists: {
+    all: () => http.get<{ lists: UserList[] }>('/api/lists'),
+    get: (id: string) => http.get<ListDetail>(`/api/lists/${id}`),
+    create: (name: string) => http.post<ListDetail>('/api/lists', { name }),
+    rename: (id: string, name: string) => http.patch<ListDetail>(`/api/lists/${id}`, { name }),
+    remove: (id: string) => http.delete<{ ok: boolean }>(`/api/lists/${id}`),
+    restore: (id: string) => http.post<ListDetail>(`/api/lists/${id}/restore`, {}),
+    addItems: (id: string, items: string[]) =>
+      http.post<{ list: ListDetail; added: string[]; already: string[] }>(`/api/lists/${id}/items`, { items }),
+    changeItem: (id: string, itemId: string, change: { text?: string; done?: boolean }) =>
+      http.patch<ListDetail>(`/api/lists/${id}/items/${itemId}`, change),
+    removeItem: (id: string, itemId: string) => http.delete<{ list: ListDetail; deleted: string[] }>(`/api/lists/${id}/items/${itemId}`),
+    restoreItems: (id: string, ids: string[]) => http.post<ListDetail>(`/api/lists/${id}/items/restore`, { ids }),
+    clearDone: (id: string) => http.post<{ list: ListDetail; deleted: string[] }>(`/api/lists/${id}/clear-done`, {})
   },
 
   // §25 meeting notes (#160) --------------------------------------------------------------------
