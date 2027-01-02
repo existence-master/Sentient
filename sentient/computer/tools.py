@@ -69,7 +69,7 @@ async def computer_volume(ctx: ToolContext, level: int | None = None, change: in
     return {"status": "success", "volume": now, "muted": muted}
 
 
-@tool(risk=Risk.write)
+@tool(risk=Risk.write, describe_fn=lambda a, ctx: {"risk_label": "Opens an app", "target": str((a or {}).get("name") or "")})
 async def open_app(ctx: ToolContext, name: str) -> dict:
     """Open an app that is installed on the user's computer, by its name in the Start menu: "Spotify", "Word". It only
     opens the app: it can't click or type in it. For a website use the browser tools."""
@@ -84,7 +84,7 @@ async def open_app(ctx: ToolContext, name: str) -> dict:
     return {"error": f"No app called {name} is installed on this computer."}
 
 
-@tool(risk=Risk.write)
+@tool(risk=Risk.write, describe_fn=lambda a, ctx: {"risk_label": "Locks this computer"})
 async def lock_computer(ctx: ToolContext) -> dict:
     """Lock the user's computer, so it needs their password or face again. Apps, music and Sentient keep running."""
     try:
