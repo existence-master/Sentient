@@ -85,7 +85,13 @@ export function IntegrationsPage() {
     const target =
       section === 'mcp' ? '#mcp-servers' : section === 'webhooks' ? '#webhooks' : section === 'sentient-mcp' ? '#sentient-mcp' : null
     if (!target || isLoading || mcp.isLoading) return
-    const t = window.setTimeout(() => scroller.current?.querySelector(target)?.scrollIntoView({ block: 'start' }), 120)
+    // a search or a category could hide it; the address is done once it is shown, so the same link works again
+    setQuery('')
+    setCategory('all')
+    const t = window.setTimeout(() => {
+      scroller.current?.querySelector(target)?.scrollIntoView({ block: 'start' })
+      setParam('section', null)
+    }, 120)
     return () => window.clearTimeout(t)
   }, [params, isLoading, mcp.isLoading])
 

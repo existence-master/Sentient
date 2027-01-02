@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from sentient.integrations import base as _base
 from sentient.integrations import google
-from sentient.integrations.base import IntegrationError, IntegrationPlugin
+from sentient.integrations.base import IntegrationError, IntegrationPlugin, SignedOut
 from sentient.integrations.common import (
     delete_secret,
     email_blocked,
@@ -56,6 +56,12 @@ if TYPE_CHECKING:  # pragma: no cover
     from sentient.app import SentientApp
 
 log = logging.getLogger(__name__)
+
+# what stops when an app is signed out, by its change feed
+_LOST = {
+    "gmail_history": "can't see new mail", "imap_idle": "can't see new mail",
+    "calendar_sync_token": "can't see your calendar", "home_assistant_live": "can't see or control your home",
+}
 
 OAUTH_FLOW_TTL_S = 15 * 60
 DEFAULT_POLL_LOOKBACK = timedelta(hours=1)
@@ -223,6 +229,75 @@ class IntegrationManager(Service):
         await self._save_state(plugin_id, status="error", error=message)
         await self.publish(plugin_id)
 
+    async def signed_out(self, plugin_id: str, message: str, *, used: dict | None = None) -> None:
+        """The service refused the saved sign-in while the app was in use (#709): show it on the app and tell the user
+        once, as watching it and every task that needs it have stopped. ``used``: the sign-in that was refused, from a
+        caller that is sure. Without it the service is asked once more, as it can have a bad minute. Either way it only
+        counts while that sign-in is still the saved one: the app may have been connected again meanwhile."""
+        p = self.plugin(plugin_id)
+        if p is None or p.is_builtin or not self._connected_sync(plugin_id):
+            return
+        if used is None:
+            used = await self.get_credentials(plugin_id)
+            try:
+                await p.test(used, self)
+            except SignedOut:
+                pass
+            except Exception as exc:
+                log.debug("%s refused the sign-in, and now can't be asked: %s", plugin_id, exc)
+                return
+            else:
+                await self.works(plugin_id)
+                return
+        async with self.lock(f"signed-out:{plugin_id}"):  # connecting and disconnecting tidy up under it
+            if used is None or await self.get_credentials(plugin_id) != used or not self._connected_sync(plugin_id):
+                return
+            await self.set_error(plugin_id, message)
+            lost = _LOST.get(getattr(p, "feed_kind", None) or "", "can't use it")
+            await self._tell_signed_out(
+                plugin_id, p.display_name, f"Sentient {lost} until you connect it again.", {"integration": plugin_id})
+
+    async def works(self, plugin_id: str) -> None:
+        """The service accepted the saved sign-in: an app that was marked as signed out or failing is fine again."""
+        if not self._connected_sync(plugin_id) or not await self._marked(plugin_id):
+            return
+        await self._save_state(plugin_id, status="connected", error=None)
+        await self.clear_signed_out(plugin_id)
+        await self.publish(plugin_id)
+
+    async def _marked(self, plugin_id: str) -> bool:
+        return self._get_state(plugin_id)["status"] == "error" or bool(await self.app.store.get_meta(f"signed_out:{plugin_id}"))
+
+    async def seems_fine(self, plugin_id: str) -> None:
+        """A tool gave a result. That can come from a cache, so an app marked as failing is asked before it is cleared."""
+        p = self.plugin(plugin_id)
+        if p is None or p.is_builtin or not self._connected_sync(plugin_id) or not await self._marked(plugin_id):
+            return
+        try:
+            await p.test(await self.get_credentials(plugin_id), self)
+        except Exception as exc:
+            log.debug("%s gave a result, but its sign-in doesn't work yet: %s", plugin_id, exc)
+            return
+        await self.works(plugin_id)
+
+    async def tell_signed_out(self, key: str, name: str, message: str, payload: dict) -> None:
+        """One notification for each time ``key`` (an app, or "mcp:<server>") is signed out, also across restarts."""
+        async with self.lock(f"signed-out:{key}"):
+            await self._tell_signed_out(key, name, message, payload)
+
+    async def _tell_signed_out(self, key: str, name: str, message: str, payload: dict) -> None:
+        if await self.app.store.get_meta(f"signed_out:{key}"):
+            return
+        note = await self.app.notify("info", message, title=f"{name} is signed out", payload={"event": "signed_out", **payload})
+        await self.app.store.set_meta(f"signed_out:{key}", note["id"])
+
+    async def clear_signed_out(self, key: str) -> None:
+        """It is connected again, or gone: take the notification away."""
+        async with self.lock(f"signed-out:{key}"):
+            if note_id := await self.app.store.get_meta(f"signed_out:{key}"):
+                await self.app.store.set_meta(f"signed_out:{key}", "")
+                await self.app.notifications.delete(note_id)
+
     async def publish(self, plugin_id: str) -> None:
         if self.plugin(plugin_id) is not None:
             self.app.bus.publish("integration.updated", await self.integration(plugin_id))
@@ -352,6 +427,7 @@ class IntegrationManager(Service):
         previous = self._get_state(plugin_id)
         await self._save_state(plugin_id, connected=True, account_label=account_label, status="connected",
                                error=None, connected_at=now_iso())
+        await self.clear_signed_out(plugin_id)
         self.sync_registry()
         await self._restart_feed(plugin_id, account_changed=previous.get("account_label") != account_label
                                  or not previous.get("connected"))
@@ -382,6 +458,7 @@ class IntegrationManager(Service):
                 self._pending_oauth.pop(state, None)
         await self._save_state(plugin_id, connected=False, account_label=None, status="disconnected", error=None,
                                connected_at=None)
+        await self.clear_signed_out(plugin_id)
         self.sync_registry()
         await self.feeds.stop_watch(plugin_id)
         await self.feeds.reset(plugin_id)
@@ -424,8 +501,7 @@ class IntegrationManager(Service):
             return {"ok": False, "detail": msg}
         st = self._get_state(plugin_id)
         if not p.is_builtin and st["status"] == "error":
-            await self._save_state(plugin_id, status="connected", error=None)
-            await self.publish(plugin_id)
+            await self.works(plugin_id)
         return {"ok": True, "detail": detail}
 
     # ------------------------------------------------------------------ Google OAuth

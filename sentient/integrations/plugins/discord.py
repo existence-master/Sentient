@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sentient.integrations.base import IntegrationError, IntegrationPlugin, SetupField, creds, itool
+from sentient.integrations.base import (
+    IntegrationError,
+    IntegrationPlugin,
+    SetupField,
+    SignedOut,
+    creds,
+    itool,
+)
 from sentient.integrations.common import http_client
 from sentient.tools.base import Risk, ToolContext
 
@@ -21,7 +28,7 @@ async def dapi(ctx: ToolContext, method: str, path: str, *, params: dict | None 
     async with http_client(headers={"Authorization": f"Bot {token}"}) as http:
         r = await http.request(method, f"{API}{path}", params=params, json=json)
     if r.status_code == 401:
-        raise IntegrationError("Discord rejected the saved bot token. Reconnect Discord.")
+        raise SignedOut("Discord rejected the saved bot token. Reconnect Discord.")
     if r.status_code == 403:
         raise IntegrationError("The Sentient bot doesn't have permission for that channel. Check its role permissions.")
     r.raise_for_status()
@@ -94,7 +101,8 @@ class DiscordPlugin(IntegrationPlugin):
         async with http_client(headers={"Authorization": f"Bot {token}"}) as http:
             r = await http.get(f"{API}/users/@me")
         if r.status_code in (401, 403):
-            raise IntegrationError("Discord didn't accept that bot token. Reset it in the Developer Portal and paste the new one.")
+            raise (SignedOut if r.status_code == 401 else IntegrationError)(
+                "Discord didn't accept that bot token. Reset it in the Developer Portal and paste the new one.")
         r.raise_for_status()
         return {"token": token}, r.json().get("username")
 

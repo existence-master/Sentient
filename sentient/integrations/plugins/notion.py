@@ -5,7 +5,14 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from sentient.integrations.base import IntegrationError, IntegrationPlugin, SetupField, creds, itool
+from sentient.integrations.base import (
+    IntegrationError,
+    IntegrationPlugin,
+    SetupField,
+    SignedOut,
+    creds,
+    itool,
+)
 from sentient.integrations.common import http_client, truncate
 from sentient.tools.base import Risk, ToolContext
 
@@ -32,7 +39,7 @@ async def notion(ctx: ToolContext | None, method: str, path: str, *, token: str 
         raise IntegrationError("Notion couldn't find that page. Share it with the Sentient integration "
                                "(page menu → Connections → Sentient) and try again.")
     if r.status_code == 401:
-        raise IntegrationError("Notion rejected the saved token. Reconnect Notion.")
+        raise SignedOut("Notion rejected the saved token. Reconnect Notion.")
     if r.status_code == 400:
         raise IntegrationError(f"Notion refused the request: {r.json().get('message', r.text[:200])}")
     r.raise_for_status()
@@ -278,7 +285,8 @@ class NotionPlugin(IntegrationPlugin):
         async with http_client(headers=_headers(token)) as http:
             r = await http.get(f"{API}/users/me")
         if r.status_code in (401, 403):
-            raise IntegrationError("Notion didn't accept that secret. Copy it again from the integration page.")
+            raise (SignedOut if r.status_code == 401 else IntegrationError)(
+                "Notion didn't accept that secret. Copy it again from the integration page.")
         r.raise_for_status()
         me = r.json()
         label = (me.get("bot") or {}).get("workspace_name") or me.get("name")

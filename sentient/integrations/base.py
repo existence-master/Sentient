@@ -54,6 +54,11 @@ class NotConnected(IntegrationError):
     pass
 
 
+class SignedOut(IntegrationError):
+    """The service refused the saved sign-in (token, key or password): only connecting again helps (#709). Not for a
+    missing permission, a limit or a server that is down."""
+
+
 @dataclass
 class SetupField:
     key: str
@@ -201,7 +206,13 @@ def itool(
         @functools.wraps(fn)
         async def safe(ctx: ToolContext, **kwargs: Any) -> Any:
             try:
-                return await fn(ctx, **kwargs)
+                res = await fn(ctx, **kwargs)
+                if not (isinstance(res, dict) and res.get("error")):
+                    await manager_from(ctx).seems_fine(plugin_id)
+                return res
+            except SignedOut as exc:
+                await manager_from(ctx).signed_out(plugin_id, str(exc))
+                return {"error": str(exc)}
             except NotConnected:
                 d = _display(plugin_id)
                 return {"error": f"{d} isn't connected yet. Connect it from Integrations."}

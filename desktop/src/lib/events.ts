@@ -57,6 +57,7 @@ import { meetingEnded } from '@/features/meetings/recorder'
 import { useChat } from '@/stores/chat'
 import { useNotificationStore } from '@/stores/notifications'
 import { isAlarm, useAlarm } from '@/stores/alarm'
+import { clickRoute } from '@/features/notifications/utils'
 import { useUI } from '@/stores/ui'
 import { getBridge } from './bridge'
 import { approvalTarget, settledApprovalRun } from './nativeApproval'
@@ -68,6 +69,7 @@ export function notificationRoute(n: Notification): string {
   if (n.kind === 'skill') return '/skills'
   if (n.payload && typeof n.payload === 'object' && 'meeting_id' in n.payload) return `/meetings/${encodeURIComponent(String(n.payload.meeting_id))}`
   if (n.payload && typeof n.payload === 'object' && 'mcp_review' in n.payload) return '/integrations?section=mcp'
+  if (n.payload?.event === 'signed_out') return clickRoute(n) ?? '/integrations'
   return '/notifications'
 }
 

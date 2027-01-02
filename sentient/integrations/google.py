@@ -173,8 +173,12 @@ async def access_token(mgr: IntegrationManager, plugin_id: str, *, force_refresh
         if not force_refresh and float(rec.get("expires_at", 0)) > time.time() + 60:
             return rec["access_token"]
         client = get_client()
-        if client is None or not rec.get("refresh_token"):
-            await mgr.set_error(plugin_id, "Google sign-in expired. Reconnect this integration.")
+        if client is None:  # not the account's fault: the keychain can't be read just now, or the client is gone
+            problem = "Couldn't read the Google client ID from your system keychain. Try again, or reconnect this integration."
+            await mgr.set_error(plugin_id, problem)
+            raise IntegrationError(problem)
+        if not rec.get("refresh_token"):
+            await mgr.signed_out(plugin_id, "Google sign-in expired. Reconnect this integration.", used=rec)
             raise IntegrationError("Google sign-in expired. Reconnect it from Integrations.")
         async with http_client() as http:
             r = await http.post(TOKEN_URL, data={
@@ -182,11 +186,12 @@ async def access_token(mgr: IntegrationManager, plugin_id: str, *, force_refresh
                 "refresh_token": rec["refresh_token"], "grant_type": "refresh_token",
             })
         if r.status_code in (400, 401):
-            await mgr.set_error(plugin_id, "Google sign-in expired or was revoked. Reconnect this integration.")
+            await mgr.signed_out(plugin_id, "Google sign-in expired or was revoked. Reconnect this integration.", used=rec)
             raise IntegrationError("Google sign-in expired or was revoked. Reconnect it from Integrations.")
         r.raise_for_status()
         new = _token_record(r.json(), rec)
         await mgr.store_credentials(plugin_id, new)
+        await mgr.works(plugin_id)
         return new["access_token"]
 
 

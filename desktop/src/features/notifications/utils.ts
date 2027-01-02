@@ -84,6 +84,7 @@ export function clickRoute(n: Notification): string | null {
   if (sessionId) return `/chat/${encodeURIComponent(sessionId)}`
   const taskId = n.task_id ?? (typeof p.task_id === 'string' ? p.task_id : null)
   if (taskId) return taskRoute(taskId)
+  if (p.event === 'signed_out') return typeof p.integration === 'string' ? `/integrations?connect=${encodeURIComponent(p.integration)}` : '/integrations?section=mcp'
   if (typeof p.integration === 'string') return `/integrations?open=${encodeURIComponent(p.integration)}`
   return null
 }

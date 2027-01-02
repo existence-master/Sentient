@@ -10,7 +10,14 @@ import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from sentient.integrations.base import IntegrationError, IntegrationPlugin, SetupField, creds, itool
+from sentient.integrations.base import (
+    IntegrationError,
+    IntegrationPlugin,
+    SetupField,
+    SignedOut,
+    creds,
+    itool,
+)
 from sentient.integrations.common import http_client, truncate
 from sentient.tools.base import Risk, ToolContext
 
@@ -35,7 +42,7 @@ async def gh(ctx: ToolContext, method: str, path: str, *, params: dict | None = 
     async with http_client(headers=_headers(c["token"])) as http:
         r = await http.request(method, f"{API}{path}", params=params, json=json)
     if r.status_code == 401:
-        raise IntegrationError("GitHub rejected the saved token (it may have expired). Reconnect GitHub.")
+        raise SignedOut("GitHub rejected the saved token (it may have expired). Reconnect GitHub.")
     if r.status_code == 404:
         raise IntegrationError("GitHub couldn't find that (or the token has no access to it).")
     r.raise_for_status()
@@ -232,7 +239,8 @@ class GitHubPlugin(IntegrationPlugin):
         async with http_client(headers=_headers(token)) as http:
             r = await http.get(f"{API}/user")
         if r.status_code in (401, 403):
-            raise IntegrationError("GitHub didn't accept that token. Check it was copied completely and hasn't expired.")
+            raise (SignedOut if r.status_code == 401 else IntegrationError)(
+                "GitHub didn't accept that token. Check it was copied completely and hasn't expired.")
         r.raise_for_status()
         return {"token": token}, r.json().get("login")
 

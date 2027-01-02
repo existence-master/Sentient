@@ -461,6 +461,8 @@ class ChannelService(Service):
                         md += f"\n\n{summary}"
                 return md, None
             return None
+        if payload.get("event") == "signed_out":  # #709: tasks and watches that need the app have stopped
+            return (f"**{title}**\n{message}", None) if cfg.deliver_task_results else None
         if kind == "proactive":
             nid = note.get("id")
             if not cfg.deliver_suggestions or not isinstance(payload.get("suggestion"), dict) or not nid:

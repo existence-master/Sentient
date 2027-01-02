@@ -673,6 +673,8 @@ class MCPManager:
             if conn is not None:
                 self._cancel_sign_in(conn)
                 await self._shutdown(conn)
+            await self.mgr.clear_signed_out(f"mcp:{name}")
+            await self.app.store.set_meta(f"mcp_worked:{name}", "")
             cfg = self.app.config
             existed = name in cfg.integrations.mcp_servers
             spec = cfg.integrations.mcp_servers.get(name) or (conn.spec if conn else {})
@@ -1123,6 +1125,27 @@ class MCPManager:
                 break
         return tools
 
+    async def _worked(self, conn: ServerConn) -> None:
+        """Remembered for the server's address, also across restarts: from now on a refused sign-in is news (#709)."""
+        try:
+            key, where = f"mcp_worked:{conn.name}", str(conn.spec.get("url") or "")
+            if where and await self.app.store.get_meta(key) != where:
+                await self.app.store.set_meta(key, where)
+            await self.mgr.clear_signed_out(f"mcp:{conn.name}")
+        except Exception:
+            log.exception("noting that %s works failed", conn.name)
+
+    async def _signed_out(self, conn: ServerConn, had_sign_in: bool) -> None:
+        """Tell the user, once. Not for a server that is still being set up. Never raises: the runner goes on."""
+        try:
+            where = str(conn.spec.get("url") or "")
+            if had_sign_in or (where and await self.app.store.get_meta(f"mcp_worked:{conn.name}") == where):
+                await self.mgr.tell_signed_out(
+                    f"mcp:{conn.name}", conn.name, "Sentient can't use its tools until you sign in again.",
+                    {"mcp_server": conn.name})
+        except Exception:
+            log.exception("telling that %s is signed out failed", conn.name)
+
     async def _run(self, conn: ServerConn) -> None:
         backoff = MIN_BACKOFF_S
         while not conn.stop.is_set():
@@ -1144,6 +1167,7 @@ class MCPManager:
                     conn.status = "connected"
                     conn.refresh_tried = False
                     conn.ready.set()
+                    await self._worked(conn)
                     backoff = MIN_BACKOFF_S
                     log.info("mcp server %s connected with %d tools", conn.name, len(tools))
                     await conn.broken.wait()
@@ -1157,6 +1181,9 @@ class MCPManager:
                         retry_now = True
                     conn.status, conn.error = "needs_sign_in", SIGN_IN_MESSAGES[auth]
                     log.info("mcp server %s needs a sign-in", conn.name)
+                    had = auth == "oauth" and KeychainTokenStorage(conn.name, url=conn.spec.get("url")).has_tokens()
+                    if not retry_now:
+                        await self._signed_out(conn, had)
                 else:
                     conn.status, conn.error = "error", _err(exc)
                     log.warning("mcp server %s failed: %s", conn.name, conn.error)

@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sentient.integrations.base import IntegrationError, IntegrationPlugin, SetupField, creds, itool
+from sentient.integrations.base import (
+    IntegrationError,
+    IntegrationPlugin,
+    SetupField,
+    SignedOut,
+    creds,
+    itool,
+)
 from sentient.integrations.common import http_client
 from sentient.tools.base import Risk, ToolContext
 
@@ -21,7 +28,7 @@ async def tapi(ctx: ToolContext, method: str, path: str, *, params: dict | None 
     async with http_client() as http:
         r = await http.request(method, f"{API}{path}", params={**auth, **(params or {})})
     if r.status_code == 401:
-        raise IntegrationError("Trello rejected the saved key or token. Reconnect Trello.")
+        raise SignedOut("Trello rejected the saved key or token. Reconnect Trello.")
     r.raise_for_status()
     return r.json()
 
@@ -109,7 +116,8 @@ class TrelloPlugin(IntegrationPlugin):
         async with http_client() as http:
             r = await http.get(f"{API}/members/me", params={"key": key, "token": token, "fields": "username,fullName"})
         if r.status_code in (400, 401):
-            raise IntegrationError("Trello didn't accept that key and token. Generate the token again from your API key page.")
+            raise (SignedOut if r.status_code == 401 else IntegrationError)(
+                "Trello didn't accept that key and token. Generate the token again from your API key page.")
         r.raise_for_status()
         return c, r.json().get("username")
 
