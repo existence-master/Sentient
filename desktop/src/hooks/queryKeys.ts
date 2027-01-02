@@ -11,6 +11,8 @@ export const qk = {
   config: ['config'] as const,
   backups: ['backups'] as const,
   folders: ['folders'] as const,
+  lists: ['lists'] as const,
+  list: (id: string) => ['lists', id] as const,
   meetings: ['meetings'] as const,
   meeting: (id: string) => ['meetings', id] as const,
   configSchema: ['config-schema'] as const,

@@ -2098,7 +2098,7 @@ class Agent:
                 ctx.untrusted = untrusted_source(p.tool, self.registry)
             elif not is_error and not err and (saved := saved_outside_source(tc.name, tc.arguments)):
                 ctx.untrusted = saved  # a saved result or a download read back counts like the tool that brought it (#336)
-            elif not is_error and not err and (clipped := result_outside_source(res)):
+            elif clipped := result_outside_source(res):  # an error too: "no such list" names the lists there are (#690)
                 ctx.untrusted = clipped  # a web page clipped into the user's notes (ADR 0025)
         if p.tool is not None and rule_levels.is_handed_off(res):
             result.handed_off.append(res)  # handed to the user, at planning or right before it ran (#140)

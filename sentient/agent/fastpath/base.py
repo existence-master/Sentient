@@ -9,7 +9,7 @@ that exist and runs it.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
@@ -22,7 +22,8 @@ LIGHT, SWITCH = "light", "switch"
 @dataclass
 class Command:
     action: str                 # "timer" | "reminder" | "alarm" | "cancel" | "list" | "home" | "calendar_next" |
-                                # "alarm_stop" | "alarm_snooze" (only while an alarm rings, #390)
+                                # "alarm_stop" | "alarm_snooze" (only while an alarm rings, #390) |
+                                # "list_add" | "list_read" | "list_take" | "list_got" | "list_names" (#690)
     seconds: float | None = None  # a timer's length, a reminder or alarm "in 20 minutes", or a snooze's length
     at: datetime | None = None  # a reminder or alarm at a clock time (aware, in the user's timezone)
     message: str = ""           # what to remind about ("call Ravi")
@@ -37,6 +38,8 @@ class Command:
     level: int | None = None    # home: a light's brightness, 1 to 100 percent ("dim the lamp to 30%")
     device: str = ""            # home: LIGHT, SWITCH or "" when no kind was named ("turn off the coffee maker")
     plural: bool = False        # home: several were asked for ("lights")
+    list_name: str = ""         # list_*: which list ("shopping"), "" for "my list"
+    items: list[str] = field(default_factory=list)  # list_add, list_take: what to put on or take off
 
 
 class Language(Protocol):
@@ -86,6 +89,23 @@ class Language(Protocol):
     def unconfirmed(self, detail: str) -> str:
         """What to say when the call said it worked but reading it back shows it didn't (#386): ``detail`` is
         "Hallway light still reports off"."""
+        ...
+
+    def list_is_common(self, name: str) -> bool:
+        """True for a name anyone would know is a list of Sentient's own ("shopping", "packing"): adding to it makes
+        it. Another name ("Trello", "guest") is a quick command only when the user has that list (#690)."""
+        ...
+
+    def list_added(self, result: dict) -> str:
+        """What to say after ``add_to_list``, from its result."""
+        ...
+
+    def list_read(self, result: dict) -> str:
+        """What is on a list, from ``read_list``'s result; its ``lists`` when every list was asked for."""
+        ...
+
+    def list_taken(self, result: dict, everything: bool) -> str:
+        """What to say after ``take_off_list``, from its result."""
         ...
 
     def home_done(self, command: Command, count: int) -> str:
