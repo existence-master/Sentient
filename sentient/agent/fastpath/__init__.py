@@ -236,7 +236,7 @@ async def _computer_plan(app: SentientApp, out: QuickPlan) -> QuickPlan | None:
     elif cmd.action == "lock":
         call = _call("lock_computer")
     else:
-        found = await computer.find(cmd.which)
+        found = await computer.find(cmd.which, look_again=True)
         if len(found) != 1:
             return None
         call = _call("open_app", name=found[0]["name"])

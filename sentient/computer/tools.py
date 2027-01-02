@@ -22,7 +22,11 @@ async def media_control(ctx: ToolContext, action: MediaAction) -> dict:
     """Pause, resume or skip the music or video playing on the user's computer, in whatever app or browser tab it
     plays. It can't choose what to play."""
     try:
-        done = await _service(ctx).media(action)
+        done, refused = await _service(ctx).media(action)
+        if done and refused:  # only pausing reaches several
+            return {"status": "partial", "action": action,
+                    "detail": f"Paused {done} of {done + refused} players. The other didn't stop." if refused == 1
+                    else f"Paused {done} of {done + refused} players. The others didn't stop."}
         if done:
             return {"status": "success", "action": action}
         players = await _service(ctx).players()

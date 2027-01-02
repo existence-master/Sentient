@@ -29,6 +29,7 @@ class Fake:
         self.did: list = []
         self.title = "Blue in Green"
         self.fails = ""
+        self.stubborn = 0  # so many players don't listen
 
     def players(self):
         return [{"playing": p, "title": self.title, "artist": "Miles Davis"} for p in self.playing]
@@ -38,9 +39,10 @@ class Fake:
             raise ComputerError(self.fails)
         self.did.append(action)
         if action in {"pause", "play"}:
-            was, self.playing = self.playing, [action == "play"] * len(self.playing)
-            return sum(a != b for a, b in zip(was, self.playing, strict=True))
-        return min(1, len(self.playing))
+            n = self.stubborn
+            was, self.playing = self.playing, self.playing[:n] + [action == "play"] * len(self.playing[n:])
+            return sum(a != b for a, b in zip(was, self.playing, strict=True)), n
+        return min(1, len(self.playing)), 0
 
     def volume(self, level=None, mute=None):
         self.level = self.level if level is None else level
@@ -130,6 +132,26 @@ async def test_done_at_once_without_a_model(s, pc):
     assert await say(s, "next song") == "I couldn't do that: Windows didn't answer."
 
 
+async def test_a_player_that_does_not_listen_is_said(s, pc):
+    pc.playing, pc.stubborn = [True, True, True], 1
+    assert await say(s, "pause the music") == "Paused 2 of 3 players. The other didn't stop."
+    pc.playing, pc.stubborn = [True, True, True], 2
+    assert await say(s, "pause the music") == "Paused 1 of 3 players. The others didn't stop."
+    pc.playing, pc.stubborn = [True], 1
+    assert await say(s, "pause the music") == "I couldn't do that: The player didn't do that."
+
+
+async def test_an_app_installed_a_moment_ago_needs_no_model(s, pc):
+    assert await fastpath.plan(s, "open word", now=NOW) is None
+    APPS.append({"name": "Word", "id": "w"})
+    s.computer._apps_at -= 60
+    try:
+        assert await say(s, "open word") == "Opening Word."
+    finally:
+        APPS.pop()
+    assert s.llm.calls == []
+
+
 async def test_only_an_app_that_is_there_is_a_quick_command(s, pc):
     for text in ("open the report", "open youtube", "open remote desktop now", "open zoom", "open telegram"):
         assert await fastpath.plan(s, text, now=NOW) is None, text
@@ -148,6 +170,14 @@ def test_which_app_a_name_means():
     assert names("calc") == ["Calculator"]
     assert names("remote") == ["Chrome Remote Desktop", "Remote Desktop Connection"]
     assert names("") == names("!") == names("word") == []
+
+
+def test_apps_whose_names_differ_only_by_a_sign():
+    apps = [{"name": n, "id": str(i)} for i, n in enumerate(("Notepad", "Notepad++", "C#", "C++", "Slack", "slack"))]
+    assert [a["name"] for a in find_apps("Notepad++", apps)] == ["Notepad++"]
+    assert [a["name"] for a in find_apps("notepad", apps)] == ["Notepad"]
+    assert [a["name"] for a in find_apps("C", apps)] == ["C#", "C++"]  # asked which, never a guess
+    assert [a["id"] for a in find_apps("Slack", apps)] == ["4"]  # in the Start menu twice
 
 
 async def test_the_volume_stays_between_nothing_and_full(s, pc):

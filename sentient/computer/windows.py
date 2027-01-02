@@ -46,9 +46,9 @@ _DO = {
     "previous": "$who = @(@($all | Where-Object { Test-Playing $_ }) + $all | Select-Object -First 1); $how = 'TrySkipPreviousAsync'",
 }
 _ACT = r"""
-$done = 0
-foreach ($s in $who) { if (Wait-Result ($s.$how()) ([bool])) { $done++ } }
-ConvertTo-Json -Compress -InputObject $done
+$done = 0; $not = 0
+foreach ($s in $who) { $ok = $false; try { $ok = Wait-Result ($s.$how()) ([bool]) } catch { }; if ($ok) { $done++ } else { $not++ } }
+ConvertTo-Json -Compress -InputObject @($done, $not)
 """
 _APPS = r"ConvertTo-Json -Compress -InputObject @(Get-StartApps | ForEach-Object { @{ name = [string]$_.Name; id = [string]$_.AppID } })"
 
@@ -140,8 +140,9 @@ class Windows:
     def players(self) -> list[Player]:
         return [{"playing": bool(p["playing"]), "title": p["title"], "artist": p["artist"]} for p in _powershell(_PLAYERS)]
 
-    def media(self, action: MediaAction) -> int:
-        return int(_powershell(_MEDIA + _DO[action] + _ACT))
+    def media(self, action: MediaAction) -> tuple[int, int]:
+        done, refused = _powershell(_MEDIA + _DO[action] + _ACT)
+        return int(done), int(refused)
 
     def volume(self, level: int | None = None, mute: bool | None = None) -> tuple[int, bool]:
         return _volume(level, mute)

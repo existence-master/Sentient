@@ -4740,7 +4740,8 @@ registered. Nothing leaves the computer, and there is no REST route.
 
 ### Tools (plugin `computer`, "This computer")
 - `media_control(action)` (`pause`, `play`, `next`, `previous`; risk `write`, `internal`) → `{status, action}`,
-  `{status: "nothing_to_do", detail}` when it is already so, or `{error}` when no player is open. It reaches every player
+  `{status: "nothing_to_do", detail}` when it is already so, `{status: "partial", action, detail}` when only some of the
+  players did it, or `{error}` when no player is open. It reaches every player
   that tells Windows what it plays. `pause` pauses all that play; the others act on one: the one that plays, else the one
   Windows puts first. It never returns a title.
 - `media_now_playing()` (risk `read`; a result with a title is marked as outside content, as a web page sets its own) → `{status, playing: [{title,

@@ -720,7 +720,7 @@ def _computer(s: str) -> Command | None:
 
 
 def computer_done(command: Command, result: dict) -> str:
-    if result.get("status") == "nothing_to_do":
+    if result.get("status") in {"nothing_to_do", "partial"}:
         return str(result.get("detail") or "")
     if command.action == "media":
         return {"pause": "Paused.", "play": "Playing.", "next": "Skipped.", "previous": "Went back."}[command.power]

@@ -49,8 +49,8 @@ class System(Protocol):
         """The music and video players that are open, the one the system puts first at the front."""
         ...
 
-    def media(self, action: MediaAction) -> int:
-        """Do it, and say how many players did. 0: none was in a state for it."""
+    def media(self, action: MediaAction) -> tuple[int, int]:
+        """Do it, and say how many players did and how many didn't. (0, 0): none was in a state for it."""
         ...
 
     def volume(self, level: int | None = None, mute: bool | None = None) -> tuple[int, bool]:
@@ -86,16 +86,19 @@ def _words(name: str) -> list[str]:
 
 
 def find_apps(name: str, apps: list[App]) -> list[App]:
-    """The apps ``name`` can mean: the one called that ("chrome" is Google Chrome, "what's app" is WhatsApp), else
-    every app with all of its words in the name."""
+    """The apps ``name`` can mean: the one with exactly that name, else those called that ("chrome" is Google Chrome,
+    "what's app" is WhatsApp), else every app with all of its words in the name."""
+    exact = [a for a in apps if a["name"].strip().casefold() == name.strip().casefold()]
+    if exact:  # Notepad++ isn't Notepad, though their words are the same
+        return exact[:1]
     asked = _words(name)
     joined = "".join(asked)
     joined = _SHORT.get(joined, joined)
     if not joined:
         return []
-    for app in apps:
-        if "".join(_words(app["name"])) == joined:
-            return [app]
+    called = [a for a in apps if "".join(_words(a["name"])) == joined]
+    if called:
+        return called[:1] if len({a["name"].strip().casefold() for a in called}) == 1 else called
     return [a for a in apps if set(asked) <= set(_words(a["name"]))]
 
 
@@ -127,7 +130,7 @@ class ComputerService(Service):
     async def players(self) -> list[Player]:
         return await asyncio.to_thread(self._system().players)
 
-    async def media(self, action: MediaAction) -> int:
+    async def media(self, action: MediaAction) -> tuple[int, int]:
         async with self._lock:
             return await asyncio.to_thread(self._system().media, action)
 
