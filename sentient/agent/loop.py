@@ -128,6 +128,7 @@ from sentient.tools.rules import (
     EVENT_ROLE,
     FAILED_EVENT,
     HAND_OFF,
+    HELPER_FILE_EVENT,
     HELPERS_SOURCE,
     IF_ASKED,
     NEVER,
@@ -2900,8 +2901,19 @@ class Agent:
             await self.store.add_message(session_id, "assistant", text, name=REPORT_NAME)
 
     async def mark_helper_read(self, session_id: str) -> str:
-        """Mark a chat before its helper's report: the helper read outside content and saved a file this chat can read."""
-        return await self._mark_chat(session_id, HELPERS_SOURCE)
+        """Mark a chat before its helper's report: the helper read outside content and saves a file this chat can read.
+        A row in the chat says when, so "trust this chat again" from a window that hasn't seen it doesn't cover it."""
+        async with self._mark_locks.setdefault(session_id, asyncio.Lock()):
+            session = await self.store.get_session(session_id)
+            if session is None:
+                return ""
+            await self.store.add_message(
+                session_id, EVENT_ROLE, json.dumps({"event": HELPER_FILE_EVENT}), name=HELPER_FILE_EVENT)
+            if session.get("untrusted"):
+                return str(session["untrusted"])
+            await self.store.execute("UPDATE sessions SET untrusted = ? WHERE id = ?", (HELPERS_SOURCE, session_id))
+        self._publish_mark(session_id, HELPERS_SOURCE)
+        return HELPERS_SOURCE
 
     async def last_message_id(self, session_id: str) -> str | None:
         """The id of the newest message stored in a chat, None when it has none."""
@@ -2911,19 +2923,21 @@ class Agent:
         return str(row["id"]) if row else None
 
     async def _newer_outside(self, session_id: str, upto: str) -> tuple[str, str] | None:
-        """(source, writer) of the newest outside content after ``upto``: a group member, API input, a tool result
-        or a helper's report.
+        """(source, writer) of the newest outside content after ``upto``: a group member, API input, a tool result,
+        a helper's report or a file it saved.
         None when there is none. ValueError for a message that isn't in this chat."""
         row = await self.store.fetchone("SELECT rowid FROM messages WHERE id = ? AND session_id = ?", (upto, session_id))
         if row is None:
             raise ValueError("that message isn't in this chat")
         rows = await self.store.fetchall(
             "SELECT role, name, content FROM messages WHERE session_id = ? AND rowid > ?"
-            " AND (role IN (?, 'tool') OR (role = 'user' AND name = ?) OR (role = 'assistant' AND name = ?))"
-            " ORDER BY rowid DESC",
-            (session_id, row[0], OTHER_ROLE, API_SOURCE, REPORT_NAME),
+            " AND (role IN (?, 'tool') OR (role = 'user' AND name = ?) OR (role = 'assistant' AND name = ?)"
+            " OR (role = ? AND name = ?)) ORDER BY rowid DESC",
+            (session_id, row[0], OTHER_ROLE, API_SOURCE, REPORT_NAME, EVENT_ROLE, HELPER_FILE_EVENT),
         )
         for r in rows:
+            if r["role"] == EVENT_ROLE:
+                return HELPERS_SOURCE, ""
             if r["role"] == OTHER_ROLE:
                 return group_source(str(r["name"] or "")), " ".join(str(r["name"] or "").split())[:40] or "Someone"
             if source := outside_source(dict(r), self.registry):

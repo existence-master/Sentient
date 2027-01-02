@@ -120,6 +120,7 @@ class _Job:
     cost_usd: float = 0.0
     tool_calls: int = 0
     files: list[str] = field(default_factory=list)
+    files_marked: int = 0  # so many of them have marked the chat (#666)
     messages: list[dict] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)
 
@@ -605,11 +606,17 @@ class SubagentManager(Service):
             now=f"{now.strftime('%A %Y-%m-%d %H:%M')} ({now.tzinfo})",
         )
 
-    async def _save(self, sub_id: str, job: _Job, ctx: Any, result: LoopResult, budget: Budget, before: int) -> None:
-        """Save how far a worker got, so a restart loses nothing it finished (#577)."""
+    async def _save(self, sub_id: str, job: _Job, ctx: Any, result: LoopResult, budget: Budget, before: int,
+                    calling: str = "") -> None:
+        """Save how far a worker got, so a restart loses nothing it finished (#577). ``calling``: the tool about to run."""
         job.untrusted = ctx.untrusted
-        if job.untrusted and job.files and job.session_id and await self._nobody_waits(job):
-            await self.app.agent.mark_helper_read(job.session_id)  # its files can be read before its report arrives (#666)
+        if job.untrusted and job.session_id:
+            # the chat can read its files before its report arrives (#666), also one whose helper is stopped while saving
+            tool = self.app.registry.get(calling) if calling else None
+            writes = bool(calling) and (tool is None or tool.risk > Risk.read)
+            if (writes or len(job.files) > job.files_marked) and await self._nobody_waits(job):
+                await self.app.agent.mark_helper_read(job.session_id)
+                job.files_marked = len(job.files)
         job.steps, job.tokens, job.cost_usd = budget.steps, budget.tokens, budget.cost_usd
         job.tool_calls = before + result.tool_calls
         await self._update(
@@ -732,7 +739,7 @@ class SubagentManager(Service):
                                 f"Using {event.name}",
                             )
                             job.open_calls.append(event.call_id)  # saved before it runs: it may have happened (#577)
-                            await self._save(sub_id, job, ctx, result, budget, before)
+                            await self._save(sub_id, job, ctx, result, budget, before, calling=event.name)
                         elif isinstance(event, ToolResultEvent):
                             if not event.is_error:
                                 job.files.extend(_files_from(event.result))

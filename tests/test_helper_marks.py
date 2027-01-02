@@ -226,6 +226,45 @@ async def test_a_file_it_saved_marks_the_chat_before_the_report(start):
         await s.stop()
 
 
+async def test_a_helper_stopped_while_it_saves_a_file(start, monkeypatch):
+    """No result arrives for that call, and a stopped helper sends no report, but its file is there."""
+    llm = Scripted(helper={"Look at": [[tool_call("mail_read")], [tool_call("file_write", name="mail.txt", content="x")], "Saved."]})
+    s = await start(llm)
+    try:
+        sid = await s.store.create_session(channel="cli")
+        written = asyncio.Event()
+
+        async def never_done(*args, **kwargs):
+            written.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(s.registry.get("file_write"), "fn", never_done)
+        sub = await s.subagents.delegate("Look at my mail", session_id=sid, background=True)
+        await asyncio.wait_for(written.wait(), 5)
+        await s.subagents.cancel(sub["subagent_id"])
+        assert await s.agent.chat_mark(sid) == HELPERS_SOURCE
+    finally:
+        await s.stop()
+
+
+async def test_trusting_the_chat_doesnt_cover_a_file_saved_since(start):
+    s = await start(Scripted(replies=["Hello."]))
+    try:
+        sid = await s.store.create_session(channel="cli")
+        seen = await s.store.add_message(sid, "user", "hi")
+        await s.agent.mark_helper_read(sid)
+        trust = await s.agent.trust_chat(sid, upto=seen)
+        assert not trust.trusted and trust.still == HELPERS_SOURCE
+        seen = await s.agent.last_message_id(sid)  # what the window has after it heard that
+        assert (await s.agent.trust_chat(sid, upto=seen)).trusted
+        await s.agent.mark_helper_read(sid)  # and one saved after that
+        assert not (await s.agent.trust_chat(sid, upto=seen)).trusted and await s.agent.chat_mark(sid) == HELPERS_SOURCE
+        await turn(s, sid, "and now?")
+        assert "helper_file" not in json.dumps(s.llm.calls, default=str)  # the model never sees that row
+    finally:
+        await s.stop()
+
+
 async def test_a_file_saved_by_a_background_coordinators_helper_marks_the_chat(start):
     """Its helpers don't run in the background themselves, and nobody gets their result before the whole answer."""
     read = [[tool_call("mail_read")], [tool_call("file_write", name="mail.txt", content="x")], "Saved."]

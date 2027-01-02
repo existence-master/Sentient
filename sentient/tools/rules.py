@@ -450,9 +450,11 @@ OTHER_ROLE = "other"
 # A chat's log of something the user did to it (``messages.role``), never sent to the model. ``trusted``: the user
 # cleared the chat's outside-content mark ("I've checked it, trust this chat again", ADR 0029). ``turn_failed``: a
 # reply failed before it said anything, and why, so the chat still shows it after it is reopened (#582).
+# ``helper_file``: a background helper that read outside content saved a file, or was about to (#666).
 EVENT_ROLE = "event"
 TRUSTED_EVENT = "trusted"
 FAILED_EVENT = "turn_failed"
+HELPER_FILE_EVENT = "helper_file"
 
 
 def group_source(sender: str) -> str:

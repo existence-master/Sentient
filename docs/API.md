@@ -2818,8 +2818,10 @@ Every new tool declares a `Risk`; approvals behave as in section 1.
 - A helper only started in the background (`{status: "running"}`, `rules.only_started`) marks nothing: nobody has read
   anything yet (#666). Its report marks the chat (source `rules.HELPERS_SOURCE`, `"Helpers"`) when the helper, or the
   turn that started it, had read outside content (`subagents.untrusted`; for a coordinator, any of its helpers). The
-  mark is saved before the report, and a file such a helper saves marks the chat at once. The report is an `assistant`
-  message with `name` `rules.REPORT_NAME`, so trusting the chat doesn't cover a report the user hasn't seen.
+  mark is saved before the report. The report is an `assistant` message with `name` `rules.REPORT_NAME`, so trusting the
+  chat doesn't cover a report the user hasn't seen. A file such a helper saves marks the chat at once: just before a call
+  that isn't a look-up starts, and again when a result names a file. Each adds an `event` row named `helper_file`
+  (`{"event": "helper_file"}`, never shown or sent to the model), so an older trust doesn't cover it either.
 - A chat turn with an attachment under `screens/` (`rules.is_screen_capture`, section 2 Files) starts marked with
   `rules.SCREEN_SOURCE` (`"your screen"`), and one under `selections/` (`rules.is_selection`) with
   `rules.SELECTION_SOURCE` (`"another app"`); the mark is saved on the session before the first model call, because
