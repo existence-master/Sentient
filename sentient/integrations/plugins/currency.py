@@ -36,7 +36,7 @@ CURRENCIES: dict[str, tuple[str, ...]] = {
     "MXN": ("Mexican peso", "mx$"),
     "MYR": ("Malaysian ringgit", "ringgit", "rm"),
     "NOK": ("Norwegian krone", "norwegian kroner", "norwegian crown"),
-    "NZD": ("New Zealand dollar", "kiwi dollar", "nz$"),
+    "NZD": ("New Zealand dollar", "nz dollar", "kiwi dollar", "nz$"),
     "PHP": ("Philippine peso", "filipino peso", "₱"),
     "PLN": ("Polish złoty", "polish zloty", "zloty", "złoty", "zł"),
     "RON": ("Romanian leu", "romanian lei", "leu", "lei"),
